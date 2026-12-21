@@ -24,6 +24,7 @@ from typing import Any, Callable
 from . import __app_name__, __version__, update
 from .analog import AnalogController
 from .config import StreamConfig, load_settings, save_settings
+from .custom_osd import OsdConfig, load_local_osd_config, sync_osd_to_goggles
 from .device import DeviceController, stop_bundled_adb_server
 from .diagnostics import RotatingLogWriter, export_support_bundle, log_file_path
 from .flow import Live, Model, Strip, app_update_notice, device_rows, last_line, side
@@ -32,12 +33,13 @@ from .hotkey import GlobalHotkey
 from .install import MIN_BATTERY, Goggles, Installer, Outcome, steps
 from .state import AppState, DeviceTaskRunner, StateMachine
 from .streamer import StreamStats, StreamWorker
+from .ui.osd_page import OsdPage
 from .ui.pages import AnalogPage, DevicePage, LogsPage, Page, SidePanel, StreamPage
 from .ui.theme import BG, Theme, make_dpi_aware
 from .ui.widgets import Button, Text
 from .usb_state import UsbState, goggles_on_usb
 
-PAGES = ("Analog", "Stream", "Device", "Logs")
+PAGES = ("Analog", "OSD", "Stream", "Device", "Logs")
 WATCH_MS = 1500
 CLIPS_DIR = Path.home() / "Videos" / "OpenN3Display"
 
@@ -171,10 +173,11 @@ class OpenN3DisplayApp(tk.Tk):
         self._holder.pack(side="left", fill="both", expand=True, padx=(px(14), px(16)), pady=(0, px(16)))
         self._analog = AnalogPage(self._holder, t, self._act, self._on_pick_channel)
         self._analog.choose("R", 5)
+        self._osd = OsdPage(self._holder, t, self._act, load_local_osd_config(), self._on_sync_osd, self._log)
         self._stream = StreamPage(self._holder, t, self._act, self._change_settings, self.cfg, monitor_count())
         self._logs = LogsPage(self._holder, t, self._act, self._on_read_goggles_logs)
         self._pages: dict[str, Page] = {
-            "Analog": self._analog, "Stream": self._stream,
+            "Analog": self._analog, "OSD": self._osd, "Stream": self._stream,
             "Device": DevicePage(self._holder, t, self._act), "Logs": self._logs,
         }
 
@@ -1293,6 +1296,21 @@ class OpenN3DisplayApp(tk.Tk):
             self._safe_after(0, done)
 
         self._tasks.submit_background("export-support-bundle", work)
+
+    def _on_sync_osd(self, osd_cfg: OsdConfig, font_bytes: bytes | None) -> None:
+        """Push Custom OSD, optional N3FN custom font, and Field Stream config to Goggles N3."""
+        def work() -> None:
+            dev = DeviceController(self.cfg, on_log=self._log)
+            if self.cfg.auto_enable_adb:
+                ok_adb, msg_adb = dev.enable_adb_session()
+                if not ok_adb:
+                    self._safe_after(0, lambda: self._osd.set_sync_feedback(f"ADB Fehler: {msg_adb}"))
+                    return
+            ok, msg = sync_osd_to_goggles(dev, osd_cfg, font_bytes)
+            self._log(msg)
+            self._safe_after(0, lambda: self._osd.set_sync_feedback(msg))
+
+        self._run_serialized_device_op("OSD-SYNC", work, refresh_after=False)
 
     # ------------------------------------------------------------ Close --
 

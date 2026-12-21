@@ -173,6 +173,32 @@ stop_glasses_clean() {
     sleep 0.5
 }
 
+ensure_media_tap() {
+    [ ! -f "$NO_MENU" ] && [ -f /vendor/mod_n3_menu.so ] || return 0
+    [ ! -f "$RUN_DIR/analog-on" ] && [ ! -d "$RUN_DIR/vendor_txn" ] || return 0
+    want_fs=1
+    if [ -f "$ANALOG_HOME/osd.conf" ]; then
+        fs_line="$(sed -n 's/^field_stream=\([0-9]*\).*/\1/p' "$ANALOG_HOME/osd.conf" 2>/dev/null | tail -n 1)"
+        [ "$fs_line" != "0" ] || want_fs=0
+    fi
+    [ "$want_fs" = 1 ] || return 0
+    mp="$(cat "$RUN_DIR/media_tap.pid" 2>/dev/null)"
+    if [ -n "$mp" ] && { kill -0 "$mp" 2>/dev/null || [ -d "/proc/$mp" ]; }; then
+        return 0
+    fi
+    rm -f "$RUN_DIR/media_tap_stop"
+    setprop dji.media_server 0 2>/dev/null || true
+    mi=0
+    while [ "$mi" -lt 15 ]; do
+        [ "$(getprop init.svc.dji_media_server 2>/dev/null)" = "stopped" ] && break
+        sleep 0.1
+        mi=$((mi + 1))
+    done
+    pkill -x dji_media_server 2>/dev/null || killall dji_media_server 2>/dev/null || true
+    sleep 0.2
+    LD_PRELOAD=/vendor/mod_n3_menu.so /system/bin/dji_media_server >/dev/null 2>&1 &
+}
+
 launch_glasses_with_menu() {
     if [ -f "$NO_MENU" ] || [ ! -f /vendor/mod_n3_menu.so ]; then
         setprop dji.glasses_service 1
@@ -182,6 +208,7 @@ launch_glasses_with_menu() {
     ctx="$(cat /proc/self/attr/current 2>/dev/null || true)"
     case "$ctx" in
         *start_dji_system*|*dji_services*)
+            ensure_media_tap
             LD_PRELOAD=/vendor/mod_n3_menu.so /system/bin/dji_glasses -g -f >/data/dji/glasses_menu.log 2>&1 &
             ;;
         *)
@@ -284,6 +311,9 @@ if [ "$1" = "helper" ]; then
             rm -f "$CMD_START"
             log "Helper: launching dji_glasses with Settings > Analog menu..."
             launch_glasses_with_menu_once
+        elif [ -f "$RUN_DIR/media_tap_start" ]; then
+            rm -f "$RUN_DIR/media_tap_start"
+            ensure_media_tap
         fi
         sleep 0.25
     done
@@ -346,7 +376,72 @@ case "$ctx" in
         ;;
 esac
 
+# Bring up USB-Host Ethernet/Tethering (usb0/eth0 for Motorola One & USB-C Ethernet adapters)
+# via BusyBox udhcpc, falling back to 192.168.60.2/24 if no upstream DHCP exists (direct adapter).
+ensure_usb_host_net() {
+    for nif in usb0 eth0; do
+        [ -d "/sys/class/net/$nif" ] || continue
+        ip link set "$nif" up 2>/dev/null || ifconfig "$nif" up 2>/dev/null || true
+        if ip addr show dev "$nif" 2>/dev/null | grep -q 'inet '; then
+            continue
+        fi
+        if [ ! -x "$RUN_DIR/n3_udhcpc.sh" ]; then
+            printf '#!/system/bin/sh\n[ "$1" = bound ] || [ "$1" = renew ] || exit 0\nifconfig "$interface" "$ip" netmask "${subnet:-255.255.255.0}" up 2>/dev/null || ip addr replace "$ip/24" dev "$interface" 2>/dev/null\n' > "$RUN_DIR/n3_udhcpc.sh"
+            chmod 755 "$RUN_DIR/n3_udhcpc.sh" 2>/dev/null || true
+        fi
+        if [ -x /sbin/busybox ]; then
+            /sbin/busybox udhcpc -i "$nif" -n -q -t 4 -T 1 -s "$RUN_DIR/n3_udhcpc.sh" >/dev/null 2>&1 || true
+        fi
+        if ! ip addr show dev "$nif" 2>/dev/null | grep -q 'inet '; then
+            ifconfig "$nif" 192.168.60.2 netmask 255.255.255.0 up 2>/dev/null ||
+                ip addr replace 192.168.60.2/24 dev "$nif" 2>/dev/null || true
+        fi
+    done
+}
+
+# Keep USB-C RNDIS/Host Plug & Play and standalone screen-stream daemon (`--field-stream`)
+# ready with minimal wakeups to preserve battery life.
+ensure_plugplay_stream() {
+    [ ! -f "$NO_MENU" ] || return 0
+    [ ! -d "$RUN_DIR/vendor_txn" ] || return 0
+    if [ -d /sys/class/net/rndis0 ]; then
+        if ! ip addr show dev rndis0 2>/dev/null | grep -q '192.168.60.2'; then
+            ifconfig rndis0 192.168.60.2 netmask 255.255.255.0 up 2>/dev/null ||
+                ip addr replace 192.168.60.2/24 dev rndis0 2>/dev/null || true
+        fi
+    fi
+    ensure_usb_host_net
+
+    want_fs=1
+    if [ -f "$ANALOG_HOME/osd.conf" ]; then
+        fs_line="$(sed -n 's/^field_stream=\([0-9]*\).*/\1/p' "$ANALOG_HOME/osd.conf" 2>/dev/null | tail -n 1)"
+        [ "$fs_line" != "0" ] || want_fs=0
+    fi
+    [ "$want_fs" = 1 ] || return 0
+
+    if [ -f "$RUN_DIR/field_stream.status" ]; then
+        fst_mt="$(stat -c %Y "$RUN_DIR/field_stream.status" 2>/dev/null || echo 0)"
+        fst_now="$(date +%s 2>/dev/null || echo 0)"
+        if grep -q '^active=1' "$RUN_DIR/field_stream.status" 2>/dev/null &&
+           [ "$((fst_now - fst_mt))" -le 18 ] 2>/dev/null; then
+            return 0
+        fi
+    fi
+
+    sctx="$(cat /proc/self/attr/current 2>/dev/null || true)"
+    case "$sctx" in
+        *":su:"*) fbin="$ANALOG_HOME/n3_analog_disp" ;;
+        *)
+            if [ -x "/vendor/odji_n3_analog_disp" ]; then fbin="/vendor/odji_n3_analog_disp"
+            else fbin="$ANALOG_HOME/n3_analog_disp"; fi
+            ;;
+    esac
+    [ -x "$fbin" ] || return 0
+    "$fbin" --field-stream >/dev/null 2>&1 </dev/null &
+}
+
 # Main trigger watch loop (~0% CPU)
+FS_TICK=0
 SUP_BOOT_ID="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
 while true; do
     # Stamp a UI this boot has not seen bind yet (cold boot, init respawn), so the
@@ -356,6 +451,29 @@ while true; do
     if [ "$sb" != "$SUP_BOOT_ID" ] && [ "$(grep -c 0x1c00 /proc/net/unix 2>/dev/null)" = 1 ]; then
         note_glasses_bound
     fi
+    # Check USB-Host interfaces quickly (2.4s) when usb0/eth0 appears; full check every ~10s
+    if [ -d /sys/class/net/usb0 ] || [ -d /sys/class/net/eth0 ]; then
+        [ "$((FS_TICK % 6))" != 0 ] || ensure_usb_host_net
+    fi
+    if [ "$FS_TICK" -eq 5 ] || { [ "$FS_TICK" -gt 5 ] && [ "$((FS_TICK % 25))" = 0 ]; }; then
+        ensure_plugplay_stream
+        if [ ! -f "$RUN_DIR/analog-on" ] && [ ! -d "$RUN_DIR/vendor_txn" ] && [ ! -f "$RUN_DIR/media_tap_stop" ]; then
+            case "$ctx" in
+                *start_dji_system*) ensure_media_tap ;;
+                *)
+                    if [ -f "$RUN_DIR/menu_helper.pid" ] && [ ! -f "$RUN_DIR/media_tap.pid" ]; then
+                        want_m=1
+                        if [ -f "$ANALOG_HOME/osd.conf" ]; then
+                            ml="$(sed -n 's/^field_stream=\([0-9]*\).*/\1/p' "$ANALOG_HOME/osd.conf" 2>/dev/null | tail -n 1)"
+                            [ "$ml" != "0" ] || want_m=0
+                        fi
+                        [ "$want_m" != 1 ] || echo 1 > "$RUN_DIR/media_tap_start" 2>/dev/null || true
+                    fi
+                    ;;
+            esac
+        fi
+    fi
+    FS_TICK=$((FS_TICK + 1))
     # A newer supervisor (or the installer) owns the pid file: retire, because
     # su cannot signal a start_dji_system supervisor (hidepid=2).
     if [ "$(cat "$PIDFILE" 2>/dev/null)" != "$$" ]; then

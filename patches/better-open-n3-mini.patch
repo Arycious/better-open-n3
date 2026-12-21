@@ -1,0 +1,1500 @@
+diff --git a/THIRD_PARTY_NOTICES.md b/THIRD_PARTY_NOTICES.md
+index 3fb100a..4886f94 100644
+--- a/THIRD_PARTY_NOTICES.md
++++ b/THIRD_PARTY_NOTICES.md
+@@ -27,10 +27,14 @@ corresponding source or a written offer for it (section 5).
+ - `device/video0-rx/`
+ - `device/analog-sdr/`: `n3_analog_disp.c`, `mod_n3_menu.c`, `n3_shm.h`,
+   `n3_conf.h`, `n3_menu.h`, `n3_hud.h`, `n3_channel.h`, `n3_ui_draw.h`,
++  `n3_custom_osd.h`, `n3_jpeg_enc.h`, `n3_dhcp_plugplay.h`, `n3_dji_tap.h`,
++  `n3_aoa_stream.h`, `n3_field_stream.h`, `n3_analog_boost.h`, `n3_ext_bridge.h`,
++  `n3_disp_policy.h`, `n3_lat_stats.h`,
+   `n3_overlay_yuv.h`, `n3_scale_yuv.h` (section 3.2), `n3_guard.h`, `n3_avc.h`,
+   `n3_avc_queue.h`, `n3_mp4.h`, `n3_dvr.h`, `n3_play.h`, `make_ui_font.ps1`,
+   `build_userspace.ps1`, `build_hooks.ps1`, `*.sh`, `n3_lk_load.c`,
+   `n3_lk_load.h`, `n3_lk_probe.py`, and the tests `test_n3_*.c`
++- `mobile-motorola/` (Android USB-AOA live viewer & iPhone/browser Wi-Fi hotspot relay)
+ - `tests/`, `tools/`, `build_exe.ps1`
+ - the documentation and pictures of this project
+ 
+@@ -107,8 +111,9 @@ earlier package count only when they belong to the same version of the program).
+ | `bin/n3_dxgi_nvenc.exe` | **GPL-3.0-or-later** with the linking permission of section 1.1 (includes the NVIDIA header, section 4.1) | `host/dxgi-nvenc-sender/` |
+ | `device/prebuilt/n3_video0_rx` | **GPL-3.0-or-later** with the linking permission of section 1.1 | `device/video0-rx/n3_video0_rx.c` |
+ | `device/prebuilt/mod_pc_display_exp.so` | MIT | `device/pc-display/` (OpenDJI MIT + Khronos OMX headers) |
+-| `device/prebuilt/analog/n3_analog_disp` | **GPL-3.0-or-later** with the linking permission of section 1.1, with the MIT `n3_mjdec.h` (section 4.2) and the Apache-2.0 font of section 1 | `n3_analog_disp.c`, `n3_shm.h`, `n3_menu.h`, `n3_hud.h`, `n3_channel.h`, `n3_ui_draw.h`, `n3_ui_font.h`, `n3_overlay_yuv.h`, `n3_dvr.h`, `n3_avc.h`, `n3_avc_queue.h`, `n3_mp4.h`, `n3_play.h`, `n3_mjdec.h`, `n3_scale_yuv.h` |
+-| `device/prebuilt/analog/mod_n3_menu.so` | **GPL-3.0-or-later** with the linking permission of section 1.1 | `mod_n3_menu.c`, `n3_conf.h`, `n3_guard.h` |
++| `device/prebuilt/analog/n3_analog_disp` | **GPL-3.0-or-later** with the linking permission of section 1.1, with the MIT `n3_mjdec.h` (section 4.2) and the Apache-2.0 font of section 1 | `n3_analog_disp.c`, `n3_shm.h`, `n3_menu.h`, `n3_hud.h`, `n3_channel.h`, `n3_ui_draw.h`, `n3_ui_font.h`, `n3_custom_osd.h`, `n3_jpeg_enc.h`, `n3_dhcp_plugplay.h`, `n3_dji_tap.h`, `n3_aoa_stream.h`, `n3_field_stream.h`, `n3_analog_boost.h`, `n3_ext_bridge.h`, `n3_disp_policy.h`, `n3_lat_stats.h`, `n3_overlay_yuv.h`, `n3_dvr.h`, `n3_avc.h`, `n3_avc_queue.h`, `n3_mp4.h`, `n3_play.h`, `n3_mjdec.h`, `n3_scale_yuv.h` |
++| `OpenN3Field-Android.apk` (GitHub Release asset) | **GPL-3.0-or-later** | `mobile-motorola/` (`AndroidManifest.xml`, `res/xml/accessory_filter.xml`, `src/com/openn3display/field/MainActivity.java`, `build_apk.ps1`) |
++| `device/prebuilt/analog/mod_n3_menu.so` | **GPL-3.0-or-later** with the linking permission of section 1.1 | `mod_n3_menu.c`, `n3_conf.h`, `n3_guard.h`, `n3_dji_tap.h` |
+ | `device/prebuilt/analog/n3_lk_load` | **GPL-3.0-or-later** | `n3_lk_load.c`, `n3_lk_load.h`; `build_userspace.ps1` |
+ | `device/prebuilt/analog/die_probe`, `s2_usb3_ctl` | MIT | OpenDJI `sdr/` (https://github.com/open-dji/OpenDJI); no source or build script in this repository |
+ | `device/prebuilt/analog/s2_sdr_daemon` | **GPL-3.0-or-later** | `s2_sdr_daemon_n3.c` + `sdr/**`; `build_userspace.ps1` |
+diff --git a/device/analog-sdr/mod_n3_menu.c b/device/analog-sdr/mod_n3_menu.c
+index 08907e0..031e7a1 100644
+--- a/device/analog-sdr/mod_n3_menu.c
++++ b/device/analog-sdr/mod_n3_menu.c
+@@ -52,6 +52,7 @@
+ #define ID_ANALOG_REC     0x407
+ #define ID_ANALOG_STATUS  0x408
+ #define ID_ANALOG_TEST    0x409
++#define ID_ANALOG_STREAM  0x40A
+ #define ID_OPTIONS        0x010   /* added to a list row's id: its page of options */
+ 
+ /* Row types, from DuThemedControlsMenuItemProvider_NewItem */
+@@ -70,6 +71,7 @@ enum { ROW_LABEL = 0x00, ROW_SWITCH = 0x02, ROW_LIST = 0x03, ROW_SUBMENU = 0x04,
+ #define PATH_MENU_LOG     "/data/local/tmp/odji/n3_menu.log"
+ #define PATH_CHOICE_CONF  "/data/dji/analog/choice.conf"
+ #define PATH_ANALOG_CONF  "/data/dji/analog/analog.conf"
++#define PATH_OSD_CONF     "/data/dji/analog/osd.conf"
+ 
+ #include "n3_conf.h"
+ 
+@@ -139,6 +141,7 @@ static uint64_t g_ds_vmt_ch[VMT_DS_QWORDS];
+ static uint64_t g_ds_vmt_shape[VMT_DS_QWORDS];
+ static uint64_t g_ds_vmt_rec[VMT_DS_QWORDS];
+ static uint64_t g_ds_vmt_status[VMT_DS_QWORDS];
++static uint64_t g_ds_vmt_stream[VMT_DS_QWORDS];
+ static uint64_t g_ds_vmt_obj[VMT_DS_QWORDS];
+ 
+ static int g_sel_band = 0; /* R */
+@@ -375,6 +378,16 @@ static void set_status(void *obj, int val)
+ static int get_status_idx(void *obj) { return !get_status(obj); }
+ static void set_status_idx(void *obj, int val) { set_status(obj, val == 0); }
+ 
++static int get_stream(void *obj) { (void)obj; return conf_get_int(PATH_OSD_CONF, "field_stream", 1) != 0; }
++static void set_stream(void *obj, int val)
++{
++    (void)obj;
++    (void)mkdir("/data/dji/analog", 0755);
++    (void)conf_set_int(PATH_OSD_CONF, "field_stream", val != 0);
++}
++static int get_stream_idx(void *obj) { return !get_stream(obj); }
++static void set_stream_idx(void *obj, int val) { set_stream(obj, val == 0); }
++
+ static void *make_ds(uint64_t *dst_vmt, void *fn_size, void *fn_name)
+ {
+     memcpy(dst_vmt, g_vmt_selds, sizeof(uint64_t) * VMT_DS_QWORDS);
+@@ -413,6 +426,8 @@ static const struct {
+       (void *)get_rec, (void *)set_rec },
+     { ID_ANALOG_STATUS, "Status line", g_ds_vmt_status, (void *)ds_status_size, (void *)ds_status_name,
+       (void *)get_status_idx, (void *)set_status_idx },
++    { ID_ANALOG_STREAM, "Stream screen", g_ds_vmt_stream, (void *)ds_status_size, (void *)ds_status_name,
++      (void *)get_stream_idx, (void *)set_stream_idx },
+ };
+ 
+ /* Each SubMenuSelectorMenuItem (ROW_LIST) MUST have a child submenu containing a
+@@ -488,6 +503,10 @@ static void hook_define_menu(void *tree)
+         g_add_item2(sub_analog, g_ew_str("Status line"), ID_ANALOG_STATUS);
+     else
+         add_list(sub_analog, "Status line", ID_ANALOG_STATUS);
++    if (g_switch4)
++        g_add_item2(sub_analog, g_ew_str("Stream screen"), ID_ANALOG_STREAM);
++    else
++        add_list(sub_analog, "Stream screen", ID_ANALOG_STREAM);
+     if (g_action4) g_add_item2(sub_analog, g_ew_str("Test picture"), ID_ANALOG_TEST);
+     mlog("Appended native Settings > Analog menu with RadioGroup submenus!");
+ }
+@@ -508,6 +527,10 @@ static void *hook_menu_item_data(void *coll, int id)
+         ew_ref_t ref = { make_obj(), (void *)get_status, (void *)set_status };
+         return g_switch4(coll, g_ew_str("Status line"), ROW_SWITCH, &ref, NULL, NULL);
+     }
++    if (id == ID_ANALOG_STREAM && g_switch4) {
++        ew_ref_t ref = { make_obj(), (void *)get_stream, (void *)set_stream };
++        return g_switch4(coll, g_ew_str("Stream screen"), ROW_SWITCH, &ref, NULL, NULL);
++    }
+     for (size_t i = 0; i < sizeof k_lists / sizeof k_lists[0]; i++) {
+         if ((id & ~ID_OPTIONS) != k_lists[i].id) continue;
+         void *ds = make_ds(k_lists[i].vmt, k_lists[i].size, k_lists[i].name);
+@@ -594,11 +617,17 @@ __attribute__((constructor))
+ static void mod_n3_menu_init(void)
+ {
+     if (g_inited) return;
+-    int resolved = guard_resolve();
+-    /* Only activate inside dji_glasses */
++    /* Only activate inside dji_glasses (full menu + guard) or dji_media_server (VIDEO0 tap only) */
+     char exe[128] = {0};
+     ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+-    if (n <= 0 || !strstr(exe, "dji_glasses")) return;
++    if (n <= 0) return;
++    if (strstr(exe, "dji_media_server")) {
++        g_inited = 1;
++        n3_dji_tap_start_media_mode();
++        return;
++    }
++    if (!strstr(exe, "dji_glasses")) return;
++    int resolved = guard_resolve();
+ 
+     g_inited = 1;
+     if (!check_crash_guard()) return;
+diff --git a/device/analog-sdr/n3_analog_disp.c b/device/analog-sdr/n3_analog_disp.c
+index 667bb35..a26d4fe 100644
+--- a/device/analog-sdr/n3_analog_disp.c
++++ b/device/analog-sdr/n3_analog_disp.c
+@@ -58,7 +58,9 @@
+ #define WAIT_LAST_WORD_US 2000000ULL    /* how long the reason for leaving stays on screen */
+ #define ANALOG_CONF_PATH  "/data/dji/analog/analog.conf"
+ #define CHOICE_CONF_PATH "/data/dji/analog/choice.conf" /* Settings > Analog: channel of the next start */
+-#define ANALOG_CONF_VERSION 2 /* 2: HYBRID default, rf_bw no longer saved */
++/* 2: HYBRID default. rf_bw (the menu's Bandwidth for the next start) is read only from a conf_v >= 2 conf: older
++ * confs saved the bandwidth of the moment, which is no choice. The receiver reads rf_bw from this file itself. */
++#define ANALOG_CONF_VERSION 2
+ #define BW5_ACTIVE_PATH "/data/local/tmp/odji/bw5_active" /* written by the daemon */
+ #define STATUS_PATH "/data/local/tmp/odji/analog.status"
+ #define SCAN_RESULTS_PATH "/data/local/tmp/odji/scan-results.txt"
+@@ -168,9 +170,10 @@ static int dvr_mode; /* 0: MP4, 1: AVI, 2: MP4 + HUD */
+ #define SATURATION_MAX 120
+ #define SATURATION_STEP 10
+ /* Picture tuning sent to the receiver (analog.cmd set-brightness / set-contrast / set-gamma / set-sharpness /
+- * set-despike / set-mono-comb). The receiver documents and clamps the ranges; its headers are not included here
+- * (linking permission, THIRD_PARTY_NOTICES.md 1.1), so they are repeated. 0 is neutral for the four levels; the
+- * Streak and Mono comb filters start on (MENU_DESPIKE_DEFAULT, MENU_MONO_COMB_DEFAULT in n3_menu.h). */
++ * set-despike / set-mono-comb / set-chroma-smooth / set-weak-adapt). The receiver documents and clamps the ranges;
++ * its headers are not included here (linking permission, THIRD_PARTY_NOTICES.md 1.1), so they are repeated. 0 is
++ * neutral for the four levels; the Streak, Mono comb, Chroma smooth and Weak-signal adapt filters start on
++ * (MENU_*_DEFAULT in n3_menu.h). */
+ #define PICTURE_ADJ_MAX 20   /* brightness, contrast, gamma: -20..20 */
+ #define PICTURE_ADJ_STEP 5
+ #define SHARPNESS_MAX 3      /* 0 = the receiver's soft filter, 1..3 = sharper */
+@@ -249,6 +252,8 @@ static inline uint8x16_t matrix_row(uint8x16_t a, uint8x16_t b, uint8x16_t c,
+ #include "n3_overlay_yuv.h"
+ #include "n3_ui_draw.h"
+ #include "n3_channel.h"
++#include "n3_lat_stats.h"
++#include "n3_disp_policy.h"
+ 
+ typedef struct {
+     uint8_t y[DISP_W], uv[DISP_W];
+@@ -595,10 +600,41 @@ static uint32_t submitted[NBUFS], recycled;
+ static uint64_t push_us[NBUFS];
+ static uint64_t recyc_us_sum;
+ static uint32_t recyc_n;
++/* Shortest push-to-recycle of the window (recyc_min_us=). A FIFO VOP recycles a frame only after it has been
++ * scanned out for a whole refresh (>= ~16.9 ms); a shorter one means VOP dropped a queued frame for a newer one
++ * (latest-wins), which decides whether exp_disp_latest can help (tools/overnight/sim_display_latency.py). */
++static uint64_t recyc_min_us = UINT64_MAX;
+ static uint32_t pushed_seq;          /* main thread: newest submitted[] sequence pushed */
+ static uint64_t inflight_sum;        /* main thread */
+ static uint32_t inflight_n;          /* main thread */
+ static fn_disp_push_t real_disp_push;
++/* lat_us= on the shm3: line: push - slot ts_us (the field's last samples in at the receiver), main thread */
++static n3_lat_stats g_lat;
++
++/* exp_disp_latest (n3_disp_policy.h): bounded VOP queue, latest field only. Off (cap 0) unless the flag file
++ * exists; read at start and at every 2 s report, so a bench can switch it without a restart. Main thread. */
++static n3_dp_cfg g_dl;
++static uint32_t g_dl_drops, g_dl_consec;
++static uint64_t g_dl_wait_us;
++
++static n3_dp_cfg exp_disp_latest_read(void)
++{
++    char buf[64];
++    const int fd = open(N3_DP_FLAG_PATH, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
++    if (fd < 0) return n3_dp_parse(0, NULL, 0);
++    const ssize_t n = read(fd, buf, sizeof buf);
++    close(fd);
++    return n3_dp_parse(1, buf, n > 0 ? (size_t)n : 0);
++}
++
++static void exp_disp_latest_update(void)
++{
++    const n3_dp_cfg c = exp_disp_latest_read();
++    if (c.cap != g_dl.cap || c.wait_us != g_dl.wait_us)
++        fprintf(stderr, "n3_analog_disp: exp_disp_latest %s cap=%u wait_us=%u\n", c.cap ? "on" : "off",
++                (unsigned)c.cap, (unsigned)c.wait_us);
++    g_dl = c;
++}
+ 
+ /* VIDEO0 may discard queued frames. A returned descriptor also retires
+  * earlier submissions. Never overwrite an ION surface still in scanout. */
+@@ -614,8 +650,11 @@ static int recycle_frame(void *inst, int8_t plane, void *fb, void *user)
+         const uint64_t pushed = __atomic_exchange_n(&push_us[i], 0, __ATOMIC_RELAXED);
+         if (pushed) {
+             const uint64_t now = now_us();
+-            __atomic_fetch_add(&recyc_us_sum, now > pushed ? now - pushed : 0, __ATOMIC_RELAXED);
++            const uint64_t d = now > pushed ? now - pushed : 0;
++            __atomic_fetch_add(&recyc_us_sum, d, __ATOMIC_RELAXED);
+             __atomic_fetch_add(&recyc_n, 1u, __ATOMIC_RELAXED);
++            uint64_t m = __atomic_load_n(&recyc_min_us, __ATOMIC_RELAXED);
++            while (d < m && !__atomic_compare_exchange_n(&recyc_min_us, &m, d, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
+         }
+         break;
+     }
+@@ -684,8 +723,8 @@ static void render_synth_frame(uint32_t *canvas, uint32_t frame)
+     }
+ }
+ 
+-static const char *k_ant_names[ANT_MODES] = { "AUTO", "ANT2", "ANT3", "DUAL" };
+-static const char *k_ant_cmds[ANT_MODES]  = { "set-antenna auto\n", "set-antenna ant2\n", "set-antenna ant3\n", "set-antenna dual\n" };
++static const char *k_ant_names[ANT_MODES] = { "AUTO", "ANT2", "ANT3", "DUAL", "QUAD" };
++static const char *k_ant_cmds[ANT_MODES]  = { "set-antenna auto\n", "set-antenna ant2\n", "set-antenna ant3\n", "set-antenna dual\n", "set-antenna quad\n" };
+ 
+ /* 5D Joystick / Back button control via /dev/input/event0..3 */
+ typedef struct {
+@@ -704,6 +743,8 @@ typedef struct {
+     int brightness, contrast, gamma; /* -PICTURE_ADJ_MAX..PICTURE_ADJ_MAX, 0 = neutral */
+     int sharpness;                   /* 0..SHARPNESS_MAX, 0 = default */
+     int despike, mono_comb;          /* 0 = off */
++    int chroma_smooth, weak_adapt;   /* 0 = off */
++    int rf_bw;                       /* bw code for the next start: 4 = 10 MHz, 5 = 20 MHz */
+     uint64_t back_down_us;
+     uint64_t reopen_at;   /* next retry for missing input devices */
+     const char *cmd_path;
+@@ -743,6 +784,7 @@ static void send_analog_cmd(const char *cmd_path, const char *line)
+ }
+ 
+ #include "n3_dvr.h"
++#include "n3_ext_bridge.h"
+ 
+ /* ---- Readings for the HUD ----
+  * The status file, the scan report and DJI's log are read on a background thread. */
+@@ -846,6 +888,7 @@ static void *ui_reader_main(void *arg)
+             log_at = now_us() + (log_reads++ ? 30000000ULL : 5000000ULL);
+         }
+         r.goggles_mv = batt_mv(&batt, now_us());
++        n3_ext_bg_poll();
+         pthread_mutex_lock(&reader.lock);
+         reader.r = r;
+         pthread_mutex_unlock(&reader.lock);
+@@ -891,8 +934,11 @@ static void input_init(input_ctl_t *ic, const char *cmd_path, int band_idx, int
+     ic->saturation = 60;
+     ic->brightness = ic->contrast = ic->gamma = 0;   /* picture tuning: levels neutral */
+     ic->sharpness = 0;
+-    ic->despike = MENU_DESPIKE_DEFAULT;               /* the two filters on, as in the receiver */
++    ic->despike = MENU_DESPIKE_DEFAULT;               /* the filters on, as in the receiver */
+     ic->mono_comb = MENU_MONO_COMB_DEFAULT;
++    ic->chroma_smooth = MENU_CHROMA_SMOOTH_DEFAULT;
++    ic->weak_adapt = MENU_WEAK_ADAPT_DEFAULT;
++    ic->rf_bw = MENU_RF_BW_DEFAULT;                   /* 10 MHz */
+     ic->back_down_us = 0;
+     ic->cmd_path = cmd_path;
+     for (int i = 0; i < 4; i++)
+@@ -909,11 +955,13 @@ static void save_analog_conf(const input_ctl_t *ic)
+     fprintf(fp,
+             "conf_v=%d\nband=%c\nch=%d\nstd=%d\nfast_bw=%d\npreset=%d\nauto_level=%d\n"
+             "vsign=%d\naspect169=%d\nosd=%d\nsaturation=%d\ndvr_mode=%d\n"
+-            "brightness=%d\ncontrast=%d\ngamma=%d\nsharpness=%d\ndespike=%d\nmono_comb=%d\n",
++            "brightness=%d\ncontrast=%d\ngamma=%d\nsharpness=%d\ndespike=%d\nmono_comb=%d\n"
++            "chroma_smooth=%d\nweak_adapt=%d\nrf_bw=%d\n",
+             ANALOG_CONF_VERSION, k_band_names[ic->band_idx], ic->ch_idx + 1, ic->std_mode,
+             ic->fast_bw, ic->preset, ic->auto_level,
+             ic->vsign_pos, ic->aspect_16_9, ic->show_osd, ic->saturation, dvr_mode,
+-            ic->brightness, ic->contrast, ic->gamma, ic->sharpness, ic->despike, ic->mono_comb);
++            ic->brightness, ic->contrast, ic->gamma, ic->sharpness, ic->despike, ic->mono_comb,
++            ic->chroma_smooth, ic->weak_adapt, ic->rf_bw);
+     fclose(fp);
+     (void)rename(tmp, ANALOG_CONF_PATH);
+ }
+@@ -1005,9 +1053,9 @@ static void picture_adj_text(char *out, size_t n, int value)
+     snprintf(out, n, value ? "%+d" : "%d", value);
+ }
+ 
+-/* At the start, only what differs from the receiver's own defaults (levels 0, the two filters on): with an old
++/* At the start, only what differs from the receiver's own defaults (levels 0, the filters on): with an old
+  * conf, or none, nothing more is sent than before, and a value a bench script gave the receiver is not undone.
+- * A saved despike=0 or mono_comb=0 is a choice and is sent. */
++ * A saved despike=0, mono_comb=0, chroma_smooth=0 or weak_adapt=0 is a choice and is sent. */
+ static void send_picture_tuning(const input_ctl_t *ic)
+ {
+     char cmd[192], *p = cmd;
+@@ -1020,6 +1068,10 @@ static void send_picture_tuning(const input_ctl_t *ic)
+         p += snprintf(p, (size_t)(end - p), "set-despike %d\n", ic->despike);
+     if (ic->mono_comb != MENU_MONO_COMB_DEFAULT)
+         p += snprintf(p, (size_t)(end - p), "set-mono-comb %d\n", ic->mono_comb);
++    if (ic->chroma_smooth != MENU_CHROMA_SMOOTH_DEFAULT)
++        p += snprintf(p, (size_t)(end - p), "set-chroma-smooth %d\n", ic->chroma_smooth);
++    if (ic->weak_adapt != MENU_WEAK_ADAPT_DEFAULT)
++        p += snprintf(p, (size_t)(end - p), "set-weak-adapt %d\n", ic->weak_adapt);
+     if (p != cmd) send_analog_cmd(ic->cmd_path, cmd);
+ }
+ 
+@@ -1028,7 +1080,7 @@ static void load_and_apply_analog_conf(input_ctl_t *ic, int cli_band_set, int cl
+     send_analog_cmd(ic->cmd_path, "renderer-yuv 1\n");
+     FILE *fp = fopen(ANALOG_CONF_PATH, "r");
+     const int have_conf = fp != NULL;
+-    int conf_v = 0, saved_preset = -1;
++    int conf_v = 0, saved_preset = -1, saved_rf_bw = 0;
+     char line[64];
+     while (fp && fgets(line, sizeof line, fp)) {
+         char *eq = strchr(line, '=');
+@@ -1053,8 +1105,9 @@ static void load_and_apply_analog_conf(input_ctl_t *ic, int cli_band_set, int cl
+         } else if (strcmp(k, "preset") == 0) {
+             saved_preset = atoi(v) ? 1 : 0;
+         } else if (strcmp(k, "rf_bw") == 0) {
+-            /* Never replayed: a bw change on a live radio is a site=5 trigger and
+-             * 20 MHz is experimental (audit P0-5). Each session starts at 10 MHz. */
++            /* Shown and saved only. Never sent: the receiver reads it at its next start (pick_startup_bw),
++             * because a bw change on a live radio is a site=5 trigger (audit P0-5). */
++            saved_rf_bw = atoi(v);
+         } else if (strcmp(k, "auto_level") == 0) {
+             ic->auto_level = atoi(v) ? 1 : 0;
+         } else if (strcmp(k, "vsign") == 0) {
+@@ -1082,14 +1135,20 @@ static void load_and_apply_analog_conf(input_ctl_t *ic, int cli_band_set, int cl
+             ic->despike = atoi(v) ? 1 : 0;
+         } else if (strcmp(k, "mono_comb") == 0) {
+             ic->mono_comb = atoi(v) ? 1 : 0;
++        } else if (strcmp(k, "chroma_smooth") == 0) {
++            ic->chroma_smooth = atoi(v) ? 1 : 0;
++        } else if (strcmp(k, "weak_adapt") == 0) {
++            ic->weak_adapt = atoi(v) ? 1 : 0;
+         }
+     }
+     if (fp) fclose(fp);
+     /* Confs written before conf_v=2 saved the old QUALITY default, not a choice:
+      * move them to HYBRID once; the next save records conf_v=2. */
+     if (saved_preset >= 0 && conf_v >= ANALOG_CONF_VERSION) ic->preset = saved_preset;
++    if (conf_v >= ANALOG_CONF_VERSION && (saved_rf_bw == 4 || saved_rf_bw == 5)) ic->rf_bw = saved_rf_bw;
+     /* Always push the decoder preferences (defaults when there is no conf), so the
+-     * daemon and this renderer agree from the first frame. Never set-bw here. */
++     * daemon and this renderer agree from the first frame. Never set-bw here: the
++     * receiver has read rf_bw itself before its first bandwidth write. */
+     char cmd[256];
+     snprintf(cmd, sizeof cmd,
+              "set-standard %d\n%sset-preset %d\nset-auto-level %d\n"
+@@ -1132,7 +1191,9 @@ static void apply_setting(input_ctl_t *ic, menu_setting_t set, int delta)
+         send_analog_cmd(ic->cmd_path, cmd);
+         break;
+     case SET_STATUS_LINE:
+-        ic->show_osd = !ic->show_osd;
++    case SET_PHONE_STREAM:
++    case SET_ANALOG_BOOST:
++        (void)n3_ext_handle_setting(ic, set, delta);
+         break;
+     case SET_FORMAT:
+         if (!worker && !avi_active) dvr_mode = (dvr_mode + 3 + delta) % 3;
+@@ -1186,6 +1247,23 @@ static void apply_setting(input_ctl_t *ic, menu_setting_t set, int delta)
+         snprintf(cmd, sizeof cmd, "set-mono-comb %d\n", ic->mono_comb);
+         send_analog_cmd(ic->cmd_path, cmd);
+         break;
++    case SET_CHROMA_SMOOTH:
++        ic->chroma_smooth = !ic->chroma_smooth;
++        snprintf(cmd, sizeof cmd, "set-chroma-smooth %d\n", ic->chroma_smooth);
++        send_analog_cmd(ic->cmd_path, cmd);
++        break;
++    case SET_WEAK_ADAPT:
++        ic->weak_adapt = !ic->weak_adapt;
++        snprintf(cmd, sizeof cmd, "set-weak-adapt %d\n", ic->weak_adapt);
++        send_analog_cmd(ic->cmd_path, cmd);
++        break;
++    case SET_RF_BW:
++        /* For the next Analog start only. The receiver never changes the bandwidth while it streams
++         * (CLAUDE.md section 4): set-bw only records the choice, and rf_bw in the conf keeps it. */
++        ic->rf_bw = ic->rf_bw == 5 ? 4 : 5;
++        snprintf(cmd, sizeof cmd, "set-bw %d\n", ic->rf_bw);
++        send_analog_cmd(ic->cmd_path, cmd);
++        break;
+     case SET_COUNT:
+         return;
+     }
+@@ -1315,11 +1393,15 @@ static void input_poll(input_ctl_t *ic)
+ /* What to draw now. frame_age: how long ago the last picture came. */
+ static ui_view ui_now(input_ctl_t *ic, const sdr_shm3_t *shm, uint64_t frame_age, uint64_t now)
+ {
+-    static const char *const std[3] = { "Auto", "NTSC", "PAL" }, *const ant[ANT_MODES] = { "Auto", "2", "3", "Dual" };
++    static const char *const std[3] = { "Auto", "NTSC", "PAL" }, *const ant[ANT_MODES] = { "Auto", "2", "3", "Dual", "Quad" };
+     static const char *const fmt[3] = { "MP4 clean", "AVI", "MP4 + HUD" };
+     static const char *const sharp[SHARPNESS_MAX + 1] = { "Off", "Low", "Medium", "High" };
+     static hud_view hud;
+     static char sat[8], trying[32], bright[8], contr[8], gam[8];
++    /* Bandwidth: the one running now, or the one picked for the next start */
++    const int wide_now = ic->read.wide_radio, wide_next = ic->rf_bw == 5;
++    const char *const rf_bw = wide_next == wide_now ? (wide_now ? "20 MHz" : "10 MHz")
++                            : wide_next ? "20 MHz next start" : "10 MHz next start";
+     const char *notice = dvr_notice_text();
+     const int scanning = shm->mode == 2u && frame_age < SCAN_STEP_US, searching = scanning || ic->chan.n_tries;
+     if (ic->chan.n_tries && !notice) {
+@@ -1337,14 +1419,14 @@ static ui_view ui_now(input_ctl_t *ic, const sdr_shm3_t *shm, uint64_t frame_age
+     picture_adj_text(bright, sizeof bright, ic->brightness);
+     picture_adj_text(contr, sizeof contr, ic->contrast);
+     picture_adj_text(gam, sizeof gam, ic->gamma);
+-    return (ui_view){
++    ui_view out_v = (ui_view){
+         .menu = &ic->menu, .hud = &hud, .channel = ic->chan.name, .mhz = ic->chan.mhz, .db = shm->signal_db,
+         .searching = scanning ? shm->freq_mhz : 0,
+         .rec_s = worker ? (int)((now - started) / 1000000u)
+                : shm->hud_meta & (1u << 10) ? (int)((shm->hud_meta >> 11) & 0x1fffu) : -1,
+         .goggles_mv = ic->read.goggles_mv, .status_line = ic->show_osd && !searching,
+         .notice = notice, .notice_bad = notice && notice != trying && dvr_notice_bad,
+-        .clip = clip_text(), .radio = ic->read.wide_radio ? "20 MHz (test)" : "10 MHz",
++        .clip = clip_text(),
+         .value = {
+             [SET_ASPECT] = ic->aspect_16_9 ? "16:9" : "4:3", [SET_SATURATION] = sat,
+             [SET_BW] = ic->fast_bw ? "On" : "Off", [SET_STANDARD] = std[ic->std_mode],
+@@ -1354,13 +1436,19 @@ static ui_view ui_now(input_ctl_t *ic, const sdr_shm3_t *shm, uint64_t frame_age
+             [SET_BRIGHTNESS] = bright, [SET_CONTRAST] = contr, [SET_GAMMA] = gam,
+             [SET_SHARPNESS] = sharp[ic->sharpness], [SET_DESPIKE] = ic->despike ? "On" : "Off",
+             [SET_MONO_COMB] = ic->mono_comb ? "On" : "Off",
++            [SET_CHROMA_SMOOTH] = ic->chroma_smooth ? "On" : "Off", [SET_WEAK_ADAPT] = ic->weak_adapt ? "On" : "Off",
++            [SET_RF_BW] = rf_bw,
+         },
+         .anim_ms = (unsigned)(now / 1000u),
+     };
++    n3_ext_augment_view(ic, &out_v, now);
++    return out_v;
+ }
+ 
+ int main(int argc, char **argv)
+ {
++    if (argc >= 2 && !strcmp(argv[1], "--field-stream"))
++        _exit(n3_field_stream_cli_main(argc, argv));
+     if (argc == 2 && !strcmp(argv[1], "--avc-test"))
+         _exit(avc_run(1, 1, 0));
+     if (argc == 4 && !strcmp(argv[1], "--avc"))
+@@ -1507,9 +1595,11 @@ int main(int argc, char **argv)
+             plane, synth_test ? "synth-test" : shm_path);
+ 
+     input_ctl_t ic = {0};
++    n3_ext_init(shm_path, cmd_path, !no_osd);
+     input_init(&ic, cmd_path, init_band, init_ch, !no_osd);
+     if (!synth_test) {
+         load_and_apply_analog_conf(&ic, cli_band_set, cli_ch_set);
++        n3_ext_load_startup_conf(&ic);
+         ui_reader_start();
+     }
+     menu_init(&ic.menu, ic.band_idx, ic.ch_idx, now_us());
+@@ -1633,6 +1723,7 @@ int main(int argc, char **argv)
+     int ui_rows = PRESTAGE_ROWS; /* display rows above the menu and HUD of the last frame */
+     channel_set_grid(&ic, ic.band_idx, ic.ch_idx, now_us());
+     ic.live = 1;
++    exp_disp_latest_update();
+     while (!g_stop) {
+         avi_active = !!(shm->hud_meta & (1u << 10));
+         avi_error = !!(shm->hud_meta & (1u << 28));
+@@ -1713,6 +1804,7 @@ int main(int argc, char **argv)
+         const sdr_shm3_slot_t *sl = &shm->slot[sidx];
+         uint32_t sgen = __atomic_load_n(&sl->gen, __ATOMIC_ACQUIRE);
+         uint32_t sw = sl->w, sh = sl->h, sstride = sl->stride, sfmt = sl->fmt;
++        const uint64_t sts = sl->ts_us;   /* set before the commit: stable until the slot is two commits old */
+         if (sw == 0 || sh == 0 || sw > SHM3_MAX_W || sh > SHM3_MAX_H ||
+             sstride < sw || sstride > SHM3_MAX_W ||
+             (uint64_t)sh * (uint64_t)sstride > (uint64_t)SHM3_MAX_W * (uint64_t)SHM3_MAX_H) {
+@@ -1733,7 +1825,7 @@ int main(int argc, char **argv)
+                              staged.w == sw && staged.h == sh && staged.stride == sstride &&
+                              staged.fmt == sfmt && staged.aspect == ic.aspect_16_9);
+             live_overlay overlay = { .strip = { .canvas = work_canvas }, .ui = &ui };
+-            ui_rows = overlay_first_row(ui.area, ui.areas, PRESTAGE_ROWS);
++            ui_rows = overlay_first_row(ui.area, ui.areas, n3_ext_prestage_limit(PRESTAGE_ROWS, DISP_H));
+             if (staged_ok && staged.done_y - ui_rows > RESTAGE_MAX) staged_ok = 0;
+             int y_from = staged_ok ? staged.done_y : 0;
+             uint32x4_t alpha = vdupq_n_u32(0);
+@@ -1762,11 +1854,32 @@ int main(int argc, char **argv)
+         }
+         staged.gen = 0; staged.done_y = 0;
+         blit_us += now_us() - start_blit;
++        if (g_dl.cap) {
++            /* exp_disp_latest: never stack a frame behind one already queued in VOP (n3_disp_policy.h) */
++            const uint64_t w0 = now_us();
++            n3_dp_action act;
++            for (;;) {
++                const int32_t depth = (int32_t)(pushed_seq - __atomic_load_n(&recycled, __ATOMIC_ACQUIRE));
++                const int newer = __atomic_load_n(&shm->commit_seq, __ATOMIC_ACQUIRE) != last_commit;
++                act = n3_dp_decide(g_dl, depth, newer, now_us() - w0, g_dl_consec);
++                if (act != N3_DP_WAIT || g_stop) break;
++                usleep(200);
++            }
++            g_dl_wait_us += now_us() - w0;
++            if (act == N3_DP_DROP) {
++                g_dl_drops++;
++                g_dl_consec++;
++                pending_slot = slot;   /* never pushed: the next field is drawn into the same surface */
++                continue;
++            }
++            g_dl_consec = 0;
++        }
+         rc = disp_push(disp_inst, plane, desc[slot]);
+         if (rc) {
+             fprintf(stderr, "VIDEO0 NV12 push failed ret=%d\n", rc);
+             _exit(1);
+         }
++        n3_lat_add(&g_lat, sts, now_us());
+         frames++;
+ 
+         uint64_t now = now_us();
+@@ -1782,13 +1895,26 @@ int main(int argc, char **argv)
+             /* Phase 0: frames VIDEO0 held after each push (mean), and push-to-recycle time (mean) */
+             const uint32_t n_rec = __atomic_exchange_n(&recyc_n, 0u, __ATOMIC_RELAXED);
+             const uint64_t rec_sum = __atomic_exchange_n(&recyc_us_sum, 0, __ATOMIC_RELAXED);
++            const uint64_t rec_min = __atomic_exchange_n(&recyc_min_us, UINT64_MAX, __ATOMIC_RELAXED);
+             const double inflight = inflight_n ? (double)inflight_sum / (double)inflight_n : 0.0;
+             inflight_sum = 0;
+             inflight_n = 0;
++            uint32_t lat50 = 0, lat95 = 0;
++            n3_lat_report(&g_lat, &lat50, &lat95);   /* capture (field arrival) to push, this window */
++            char dl[96] = "";   /* only with exp_disp_latest on: the default line is unchanged */
++            if (g_dl.cap)
++                snprintf(dl, sizeof dl, " exp_dl=%u/%u drop_late=%u dl_wait_us=%u", (unsigned)g_dl.cap,
++                         (unsigned)g_dl.wait_us, (unsigned)g_dl_drops,
++                         (unsigned)(g_dl_wait_us / (nrep + g_dl_drops)));
++            g_dl_drops = 0;
++            g_dl_wait_us = 0;
+             fprintf(stderr, "shm3: frames=%u fps=%.1f %ux%u freq=%uMHz rssi=%ddB hsync=%u%% mode=%u blit_us=%u fmt=0x%x scale_us=%u work_us=%u"
+-                            " inflight=%.2f recyc_us=%u recyc_n=%u\n",
++                            " inflight=%.2f recyc_us=%u recyc_n=%u recyc_min_us=%u lat_us=%u/%u%s\n",
+                     frames, cur_fps, sw, sh, shm->freq_mhz, shm->signal_db, shm->hsync_score, shm->mode, avg_blit, sfmt, avg_scale, avg_work,
+-                    inflight, n_rec ? (unsigned)(rec_sum / n_rec) : 0u, n_rec);
++                    inflight, n_rec ? (unsigned)(rec_sum / n_rec) : 0u, n_rec,
++                    rec_min == UINT64_MAX ? 0u : (unsigned)rec_min, (unsigned)lat50, (unsigned)lat95, dl);
++            exp_disp_latest_update();
++            n3_ext_update_vop_policy(&g_dl, exp_disp_latest_read(), n_rec, rec_min);
+             t_report = now;
+         }
+     }
+diff --git a/device/analog-sdr/n3_analog_launcher.sh b/device/analog-sdr/n3_analog_launcher.sh
+index a8541b4..7e73a95 100644
+--- a/device/analog-sdr/n3_analog_launcher.sh
++++ b/device/analog-sdr/n3_analog_launcher.sh
+@@ -84,6 +84,8 @@ sync_runtime() {
+             fi
+         done
+     fi
++    ifconfig rndis0 192.168.60.2 netmask 255.255.255.0 up 2>/dev/null ||
++        ip addr replace 192.168.60.2/24 dev rndis0 2>/dev/null || true
+ }
+ 
+ # Bundle stamp (audit P2-3). analog.stamp carries "set=<sha256>" over the five
+@@ -219,6 +221,14 @@ PERF_MARK="$RUN_DIR/sys_perf_log.saved"
+ MEDIA_MARK="$RUN_DIR/media_server.saved"
+ bg_services_restore() {
+     boot="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
++    if [ -f "$RUN_DIR/media_tap.saved" ]; then
++        rm -f "$RUN_DIR/media_tap_stop" "$RUN_DIR/media_tap.saved"
++        if [ -f "$RUN_DIR/menu_helper.pid" ]; then
++            echo 1 > "$RUN_DIR/media_tap_start" 2>/dev/null || true
++        elif [ ! -f "$RUN_DIR/menu_supervisor.pid" ]; then
++            setprop dji.media_server 1 2>/dev/null || true
++        fi
++    fi
+     if [ -s "$MEDIA_MARK" ]; then
+         saved_m="$(cat "$MEDIA_MARK" 2>/dev/null)"
+         if [ -n "$boot" ] && [ "${saved_m%:*}" = "$boot" ]; then
+@@ -263,6 +273,12 @@ bg_services_pause() {
+     [ "$(getprop dji.prop.external_version)" = 01.00.09.00 ] || return 0
+     boot="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
+     [ -n "$boot" ] || return 0
++    if [ "${N3_KEEP_MEDIA:-0}" != 1 ] && [ -f "$RUN_DIR/media_tap.pid" ] && [ ! -f "$RUN_DIR/media_tap.saved" ]; then
++        echo "$boot:$$" > "$RUN_DIR/media_tap.saved" 2>/dev/null || true
++        : > "$RUN_DIR/media_tap_stop" 2>/dev/null || true
++        sleep 0.35
++        echo "Analog RX: paused tapped dji_media_server"
++    fi
+     if [ "${N3_KEEP_MEDIA:-0}" != 1 ] && [ ! -f "$MEDIA_MARK" ] && [ "$(getprop init.svc.dji_media_server)" = running ] && [ "$(getprop dji.media_server)" = 1 ]; then
+         if echo "$boot:$$" > "$MEDIA_MARK" 2>/dev/null && setprop dji.media_server 0 2>/dev/null; then
+             tries=0
+diff --git a/device/analog-sdr/n3_avc.h b/device/analog-sdr/n3_avc.h
+index 3148cec..a845e99 100644
+--- a/device/analog-sdr/n3_avc.h
++++ b/device/analog-sdr/n3_avc.h
+@@ -367,6 +367,10 @@ static void avc_status(int active, const char *state) {
+         rename(AVC_STATUS ".tmp", AVC_STATUS);
+ }
+ 
++static n3_osd_config avc_osd_cfg;
++static n3_custom_font_store avc_font_store;
++static uint64_t avc_osd_start_us;
++
+ static void avc_render(buffer *b, const avc_raw *r, unsigned seq, int wide, int osd, uint64_t *ts_us) {
+     static uint32_t canvas[CANVAS_W * CANVAS_H];
+     static ui_list ui;
+@@ -381,9 +385,25 @@ static void avc_render(buffer *b, const avc_raw *r, unsigned seq, int wide, int
+     *ts_us = sl.ts_us ? sl.ts_us : now_us();
+     ui.areas = ui.count = 0;
+     if (osd) {
+-        char line[64];
+-        snprintf(line, sizeof line, "Analog  %u MHz  %d dB", r->freq_mhz, r->signal_db);
+-        ui_banner(&ui, line);
++        if (avc_osd_cfg.mode >= OSD_MODE_CUSTOM) {
++            n3_menu dm = { .page = MP_CLOSED };
++            hud_view dh = {
++                .bars = r->signal_db >= -45 ? 4 : r->signal_db >= -55 ? 3 : r->signal_db >= -62 ? 2 : r->signal_db >= -68 ? 1 : 0,
++                .warn = WARN_NONE, .card = 0
++            };
++            int elapsed = *ts_us >= avc_osd_start_us ? (int)((*ts_us - avc_osd_start_us) / 1000000ULL) : 0;
++            ui_view uv = {
++                .menu = &dm, .hud = &dh, .channel = "REC", .mhz = r->freq_mhz, .db = r->signal_db,
++                .rec_s = elapsed, .goggles_mv = 0, .status_line = 1,
++                .osd_mode = avc_osd_cfg.mode, .flight_s = elapsed,
++                .osd_cfg = &avc_osd_cfg, .value = { [SET_ANTENNA] = "Quad" }
++            };
++            ui_draw(&ui, &uv);
++        } else {
++            char line[64];
++            snprintf(line, sizeof line, "Analog  %u MHz  %d dB", r->freq_mhz, r->signal_db);
++            ui_banner(&ui, line);
++        }
+     }
+     if (sl.fmt & SHM3_FMT_YUV) {
+         live_overlay ov = { .strip = { .canvas = canvas }, .ui = &ui };
+@@ -569,6 +589,12 @@ static int avc_run(int synth, int wide, int osd) {
+     wr.quiet = synth;
+     wr.beat = now_us();
+     cap.osd = osd;
++    avc_osd_start_us = wr.beat;
++    if (osd) {
++        (void)n3_osd_load_conf_file(&avc_osd_cfg, OSD_CONF_PATH);
++        if (n3_custom_font_load_file(&avc_font_store, OSD_CUSTOM_FONT_PATH))
++            ui_active_custom_font = &avc_font_store.pack;
++    }
+     if (pthread_create(&wr.thread, NULL, avc_writer_main, NULL)) {
+         avc_close(f, &wr.original);
+         avc_status(0, "error:thread");
+diff --git a/device/analog-sdr/n3_guard.h b/device/analog-sdr/n3_guard.h
+index 60e42cc..1eb2b4e 100644
+--- a/device/analog-sdr/n3_guard.h
++++ b/device/analog-sdr/n3_guard.h
+@@ -289,7 +289,10 @@ static int lease_want(int lock_state, time_t age, const char *token, unsigned lo
+ 
+ #ifndef N3_GUARD_TEST
+ #include <errno.h>
++#include <stdlib.h>
+ #include <sys/file.h>
++#define N3_DJI_TAP_ENABLE_HOOK 1
++#include "n3_dji_tap.h"
+ static int lease_lock_state(int fd) {
+     if (!flock(fd, LOCK_EX | LOCK_NB)) {
+         flock(fd, LOCK_UN);
+@@ -318,7 +321,7 @@ static int read_lease(char token[96]) {
+ static void *guard_loop(void *unused) {
+     (void)unused;
+     char token[96], owner[96] = {0};
+-    unsigned tick = 0, misses = 0;
++    unsigned tick = 0, tap_tick = 0, misses = 0;
+     while (1) {
+         int want = read_lease(token);
+         pthread_mutex_lock(&ui_lock);
+@@ -346,6 +349,7 @@ static void *guard_loop(void *unused) {
+                 strcpy(owner, token);
+                 active = 1;
+                 tick = 0;
++                n3_dji_tap_poll_want(0);
+             }
+         }
+         if (active && !(tick++ % 10)) {
+@@ -357,8 +361,11 @@ static void *guard_loop(void *unused) {
+                     rename(ACK ".tmp", ACK);
+             }
+         }
++        int cur_active = active;
+         pthread_mutex_unlock(&ui_lock);
+-        usleep(active ? 50000 : 100000);
++        if (!(tap_tick++ % 3))
++            n3_dji_tap_poll_want(!cur_active && !want && access(PATH_NO_MENU, F_OK) != 0);
++        usleep(cur_active ? 50000 : 100000);
+     }
+     return NULL;
+ }
+diff --git a/device/analog-sdr/n3_menu.h b/device/analog-sdr/n3_menu.h
+index 86f6730..0f5c50a 100644
+--- a/device/analog-sdr/n3_menu.h
++++ b/device/analog-sdr/n3_menu.h
+@@ -11,11 +11,16 @@ typedef enum { SET_ASPECT, SET_SATURATION, SET_BW, SET_STANDARD, SET_STATUS_LINE
+                SET_FORMAT, SET_DECODER, SET_AUTOLEVEL, SET_ANTENNA, SET_VSIGN,
+                /* picture tuning: levels neutral, the two filters on by default (MENU_*_DEFAULT) */
+                SET_BRIGHTNESS, SET_CONTRAST, SET_SHARPNESS, SET_GAMMA, SET_DESPIKE, SET_MONO_COMB,
++               /* Advanced: radio bandwidth for the next start, and the two weak-signal decoder filters */
++               SET_RF_BW, SET_CHROMA_SMOOTH, SET_WEAK_ADAPT,
++               SET_PHONE_STREAM, SET_ANALOG_BOOST,
+                SET_COUNT } menu_setting_t;
+ typedef enum { ACT_NONE, ACT_TUNE, ACT_SCAN, ACT_LEAVE, ACT_RECORD, ACT_SET,
+                ACT_CLIPS_LIST, ACT_CLIP_STEP, ACT_CLIP_PLAY } menu_act_t;
+-/* Antenna setting, in the order the menu steps through. DUAL combines both antennas. */
+-enum { ANT_AUTO, ANT_2, ANT_3, ANT_DUAL, ANT_MODES, ANT_DEFAULT = ANT_DUAL };
++/* Antenna setting, in the order the menu steps through. DUAL combines ANT2+ANT3; QUAD combines all 4 chains and
++ * is the default. The receiver runs QUAD as DUAL with radio hooks that lack 4-antenna support, and on one antenna
++ * at 20 MHz; the setting itself is kept, so 10 MHz brings QUAD back (s2_sdr_daemon_n3.c ant_in_use). */
++enum { ANT_AUTO, ANT_2, ANT_3, ANT_DUAL, ANT_QUAD, ANT_MODES, ANT_DEFAULT = ANT_QUAD };
+ typedef struct { menu_act_t act; menu_setting_t set; int delta, band, ch; } menu_action;
+ typedef struct {
+     menu_page_t page; int row;        /* row: selected row on the page */
+@@ -34,15 +39,24 @@ typedef struct {
+  * (ANALOG_RESEARCH.md section 36). Brightness, contrast, gamma and sharpness start at 0. */
+ #define MENU_DESPIKE_DEFAULT 1
+ #define MENU_MONO_COMB_DEFAULT 1
++/* Weak-signal adapt starts on (g_weak_adapt=1); Chroma smooth starts off (g_chroma_smooth=0) to preserve CPU
++ * headroom at 60 fps and can be toggled on in Advanced. Bandwidth starts at 10 MHz (bw code 4); 20 MHz (5) is
++ * picked for the next start, never changed while streaming. */
++#define MENU_CHROMA_SMOOTH_DEFAULT 0
++#define MENU_WEAK_ADAPT_DEFAULT 1
++#define MENU_RF_BW_DEFAULT 4
++/* Rows a settings page shows at once: the panel ends above the HUD (n3_ui_draw.h, UI_ROW_H). Longer pages scroll. */
++#define MENU_PAGE_ROWS 8
+ 
+ /* What each row of a settings page changes; the main page's rows are MAIN_*. */
+-enum { ROW_CLIPS = SET_COUNT, ROW_RADIO_WIDTH };
+-/* At most 8 rows a page: the panel ends above the HUD (n3_ui_draw.h, UI_ROW_H). */
++enum { ROW_CLIPS = SET_COUNT };
++/* A page with more than MENU_PAGE_ROWS rows scrolls (menu_first_row). */
+ static const uint8_t k_menu_picture[] = { SET_ASPECT, SET_SATURATION, SET_BRIGHTNESS, SET_CONTRAST, SET_SHARPNESS,
+                                           SET_BW, SET_STANDARD, SET_STATUS_LINE };
+-static const uint8_t k_menu_recordings[] = { SET_FORMAT, ROW_CLIPS };
++static const uint8_t k_menu_recordings[] = { SET_FORMAT, ROW_CLIPS, SET_PHONE_STREAM };
+ static const uint8_t k_menu_advanced[] = { SET_DECODER, SET_AUTOLEVEL, SET_GAMMA, SET_DESPIKE, SET_MONO_COMB,
+-                                           SET_ANTENNA, SET_VSIGN, ROW_RADIO_WIDTH };
++                                           SET_CHROMA_SMOOTH, SET_WEAK_ADAPT, SET_ANTENNA, SET_RF_BW, SET_VSIGN,
++                                           SET_ANALOG_BOOST };
+ enum { MAIN_RECORD, MAIN_CHANNEL, MAIN_SCAN, MAIN_PICTURE, MAIN_RECORDINGS, MAIN_ADVANCED, MAIN_LEAVE, MAIN_ROWS };
+ 
+ /* Rows Up and Down move through. The channel page has its own cursor; the others have no rows. */
+@@ -58,7 +72,14 @@ static int menu_row_count(menu_page_t page)
+     }
+ }
+ 
+-/* A menu_setting_t, ROW_CLIPS or ROW_RADIO_WIDTH. Settings pages only. */
++/* First row on screen of a page with `rows` rows while `row` is selected: the top of the page, or, once the
++ * selection is past the first MENU_PAGE_ROWS, the window that ends on the selected row. */
++static int menu_first_row(int rows, int row)
++{
++    return rows <= MENU_PAGE_ROWS || row < MENU_PAGE_ROWS ? 0 : row - MENU_PAGE_ROWS + 1;
++}
++
++/* A menu_setting_t or ROW_CLIPS. Settings pages only. */
+ static int menu_row_kind(menu_page_t page, int row)
+ {
+     return page == MP_PICTURE ? k_menu_picture[row]
+diff --git a/device/analog-sdr/n3_menu_supervisor.sh b/device/analog-sdr/n3_menu_supervisor.sh
+index d1886f8..53de89d 100644
+--- a/device/analog-sdr/n3_menu_supervisor.sh
++++ b/device/analog-sdr/n3_menu_supervisor.sh
+@@ -173,6 +173,32 @@ stop_glasses_clean() {
+     sleep 0.5
+ }
+ 
++ensure_media_tap() {
++    [ ! -f "$NO_MENU" ] && [ -f /vendor/mod_n3_menu.so ] || return 0
++    [ ! -f "$RUN_DIR/analog-on" ] && [ ! -d "$RUN_DIR/vendor_txn" ] || return 0
++    want_fs=1
++    if [ -f "$ANALOG_HOME/osd.conf" ]; then
++        fs_line="$(sed -n 's/^field_stream=\([0-9]*\).*/\1/p' "$ANALOG_HOME/osd.conf" 2>/dev/null | tail -n 1)"
++        [ "$fs_line" != "0" ] || want_fs=0
++    fi
++    [ "$want_fs" = 1 ] || return 0
++    mp="$(cat "$RUN_DIR/media_tap.pid" 2>/dev/null)"
++    if [ -n "$mp" ] && { kill -0 "$mp" 2>/dev/null || [ -d "/proc/$mp" ]; }; then
++        return 0
++    fi
++    rm -f "$RUN_DIR/media_tap_stop"
++    setprop dji.media_server 0 2>/dev/null || true
++    mi=0
++    while [ "$mi" -lt 15 ]; do
++        [ "$(getprop init.svc.dji_media_server 2>/dev/null)" = "stopped" ] && break
++        sleep 0.1
++        mi=$((mi + 1))
++    done
++    pkill -x dji_media_server 2>/dev/null || killall dji_media_server 2>/dev/null || true
++    sleep 0.2
++    LD_PRELOAD=/vendor/mod_n3_menu.so /system/bin/dji_media_server >/dev/null 2>&1 &
++}
++
+ launch_glasses_with_menu() {
+     if [ -f "$NO_MENU" ] || [ ! -f /vendor/mod_n3_menu.so ]; then
+         setprop dji.glasses_service 1
+@@ -182,6 +208,7 @@ launch_glasses_with_menu() {
+     ctx="$(cat /proc/self/attr/current 2>/dev/null || true)"
+     case "$ctx" in
+         *start_dji_system*|*dji_services*)
++            ensure_media_tap
+             LD_PRELOAD=/vendor/mod_n3_menu.so /system/bin/dji_glasses -g -f >/data/dji/glasses_menu.log 2>&1 &
+             ;;
+         *)
+@@ -284,6 +311,9 @@ if [ "$1" = "helper" ]; then
+             rm -f "$CMD_START"
+             log "Helper: launching dji_glasses with Settings > Analog menu..."
+             launch_glasses_with_menu_once
++        elif [ -f "$RUN_DIR/media_tap_start" ]; then
++            rm -f "$RUN_DIR/media_tap_start"
++            ensure_media_tap
+         fi
+         sleep 0.25
+     done
+@@ -346,7 +376,72 @@ case "$ctx" in
+         ;;
+ esac
+ 
++# Bring up USB-Host Ethernet/Tethering (usb0/eth0 for Motorola One & USB-C Ethernet adapters)
++# via BusyBox udhcpc, falling back to 192.168.60.2/24 if no upstream DHCP exists (direct adapter).
++ensure_usb_host_net() {
++    for nif in usb0 eth0; do
++        [ -d "/sys/class/net/$nif" ] || continue
++        ip link set "$nif" up 2>/dev/null || ifconfig "$nif" up 2>/dev/null || true
++        if ip addr show dev "$nif" 2>/dev/null | grep -q 'inet '; then
++            continue
++        fi
++        if [ ! -x "$RUN_DIR/n3_udhcpc.sh" ]; then
++            printf '#!/system/bin/sh\n[ "$1" = bound ] || [ "$1" = renew ] || exit 0\nifconfig "$interface" "$ip" netmask "${subnet:-255.255.255.0}" up 2>/dev/null || ip addr replace "$ip/24" dev "$interface" 2>/dev/null\n' > "$RUN_DIR/n3_udhcpc.sh"
++            chmod 755 "$RUN_DIR/n3_udhcpc.sh" 2>/dev/null || true
++        fi
++        if [ -x /sbin/busybox ]; then
++            /sbin/busybox udhcpc -i "$nif" -n -q -t 4 -T 1 -s "$RUN_DIR/n3_udhcpc.sh" >/dev/null 2>&1 || true
++        fi
++        if ! ip addr show dev "$nif" 2>/dev/null | grep -q 'inet '; then
++            ifconfig "$nif" 192.168.60.2 netmask 255.255.255.0 up 2>/dev/null ||
++                ip addr replace 192.168.60.2/24 dev "$nif" 2>/dev/null || true
++        fi
++    done
++}
++
++# Keep USB-C RNDIS/Host Plug & Play and standalone screen-stream daemon (`--field-stream`)
++# ready with minimal wakeups to preserve battery life.
++ensure_plugplay_stream() {
++    [ ! -f "$NO_MENU" ] || return 0
++    [ ! -d "$RUN_DIR/vendor_txn" ] || return 0
++    if [ -d /sys/class/net/rndis0 ]; then
++        if ! ip addr show dev rndis0 2>/dev/null | grep -q '192.168.60.2'; then
++            ifconfig rndis0 192.168.60.2 netmask 255.255.255.0 up 2>/dev/null ||
++                ip addr replace 192.168.60.2/24 dev rndis0 2>/dev/null || true
++        fi
++    fi
++    ensure_usb_host_net
++
++    want_fs=1
++    if [ -f "$ANALOG_HOME/osd.conf" ]; then
++        fs_line="$(sed -n 's/^field_stream=\([0-9]*\).*/\1/p' "$ANALOG_HOME/osd.conf" 2>/dev/null | tail -n 1)"
++        [ "$fs_line" != "0" ] || want_fs=0
++    fi
++    [ "$want_fs" = 1 ] || return 0
++
++    if [ -f "$RUN_DIR/field_stream.status" ]; then
++        fst_mt="$(stat -c %Y "$RUN_DIR/field_stream.status" 2>/dev/null || echo 0)"
++        fst_now="$(date +%s 2>/dev/null || echo 0)"
++        if grep -q '^active=1' "$RUN_DIR/field_stream.status" 2>/dev/null &&
++           [ "$((fst_now - fst_mt))" -le 18 ] 2>/dev/null; then
++            return 0
++        fi
++    fi
++
++    sctx="$(cat /proc/self/attr/current 2>/dev/null || true)"
++    case "$sctx" in
++        *":su:"*) fbin="$ANALOG_HOME/n3_analog_disp" ;;
++        *)
++            if [ -x "/vendor/odji_n3_analog_disp" ]; then fbin="/vendor/odji_n3_analog_disp"
++            else fbin="$ANALOG_HOME/n3_analog_disp"; fi
++            ;;
++    esac
++    [ -x "$fbin" ] || return 0
++    "$fbin" --field-stream >/dev/null 2>&1 </dev/null &
++}
++
+ # Main trigger watch loop (~0% CPU)
++FS_TICK=0
+ SUP_BOOT_ID="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
+ while true; do
+     # Stamp a UI this boot has not seen bind yet (cold boot, init respawn), so the
+@@ -356,6 +451,29 @@ while true; do
+     if [ "$sb" != "$SUP_BOOT_ID" ] && [ "$(grep -c 0x1c00 /proc/net/unix 2>/dev/null)" = 1 ]; then
+         note_glasses_bound
+     fi
++    # Check USB-Host interfaces quickly (2.4s) when usb0/eth0 appears; full check every ~10s
++    if [ -d /sys/class/net/usb0 ] || [ -d /sys/class/net/eth0 ]; then
++        [ "$((FS_TICK % 6))" != 0 ] || ensure_usb_host_net
++    fi
++    if [ "$FS_TICK" -eq 5 ] || { [ "$FS_TICK" -gt 5 ] && [ "$((FS_TICK % 25))" = 0 ]; }; then
++        ensure_plugplay_stream
++        if [ ! -f "$RUN_DIR/analog-on" ] && [ ! -d "$RUN_DIR/vendor_txn" ] && [ ! -f "$RUN_DIR/media_tap_stop" ]; then
++            case "$ctx" in
++                *start_dji_system*) ensure_media_tap ;;
++                *)
++                    if [ -f "$RUN_DIR/menu_helper.pid" ] && [ ! -f "$RUN_DIR/media_tap.pid" ]; then
++                        want_m=1
++                        if [ -f "$ANALOG_HOME/osd.conf" ]; then
++                            ml="$(sed -n 's/^field_stream=\([0-9]*\).*/\1/p' "$ANALOG_HOME/osd.conf" 2>/dev/null | tail -n 1)"
++                            [ "$ml" != "0" ] || want_m=0
++                        fi
++                        [ "$want_m" != 1 ] || echo 1 > "$RUN_DIR/media_tap_start" 2>/dev/null || true
++                    fi
++                    ;;
++            esac
++        fi
++    fi
++    FS_TICK=$((FS_TICK + 1))
+     # A newer supervisor (or the installer) owns the pid file: retire, because
+     # su cannot signal a start_dji_system supervisor (hidepid=2).
+     if [ "$(cat "$PIDFILE" 2>/dev/null)" != "$$" ]; then
+diff --git a/device/analog-sdr/n3_ui_draw.h b/device/analog-sdr/n3_ui_draw.h
+index b87bb17..2abc570 100644
+--- a/device/analog-sdr/n3_ui_draw.h
++++ b/device/analog-sdr/n3_ui_draw.h
+@@ -50,20 +50,35 @@ typedef struct {
+     unsigned searching;                                   /* MHz the receiver looks at now; 0: no search */
+     int rec_s, goggles_mv, status_line;                   /* rec_s -1: not recording; mv 0: unknown */
+     const char *notice; int notice_bad;                   /* shown with WARN_NOTICE; bad: something failed */
+-    const char *clip, *radio;                             /* Play clips row; "10 MHz" */
++    const char *clip;                                     /* Play clips row */
++    int osd_mode, flight_s, phone_stream_on, phone_clients;
++    const void *osd_cfg;
+     const char *value[SET_COUNT];
+     unsigned anim_ms;
+ } ui_view;
+ 
++/* ---- Custom N3FN Font Pack & Text Style Flags ---- */
++#define UI_FLAG_OUTLINE     0x01u
++#define UI_FLAG_CUSTOM_FONT 0x02u
++
++typedef struct {
++    int16_t up[3], down[3];
++    ui_glyph glyphs[3][UI_GLYPHS];
++    const uint32_t *bits;
++    uint32_t word_count;
++} ui_font_pack;
++
++static const ui_font_pack *ui_active_custom_font = NULL;
++
+ /* ---- the list ---- */
+ 
+ typedef struct {
+     short x, y, w, h;             /* display pixels; for text y is the top of the tallest letter */
+-    uint8_t text, size, r;        /* r: corner radius of a box, in units */
++    uint8_t text, size, r, flags; /* r: corner radius of a box, in units; flags: UI_FLAG_* */
+     overlay_px color;
+     char s[96];
+ } ui_item;
+-#define UI_ITEMS 128
++#define UI_ITEMS 512
+ #define UI_AREAS 3
+ typedef struct {
+     overlay_rect area[UI_AREAS];  /* in units, topmost first; every item is inside one */
+@@ -118,7 +133,7 @@ static void ui_round(ui_list *l, int x, int y, int w, int h, uint32_t color)
+ /* ---- text ---- */
+ 
+ /* The next character that is in the font, or NULL at the end. UTF-8; others are skipped. */
+-static const ui_glyph *ui_next(const char **s, int size)
++static const ui_glyph *ui_next_ex(const char **s, int size, const ui_font_pack *fp)
+ {
+     for (const unsigned char *p = (const unsigned char *)*s; *p; p++) {
+         int at = -1, len = 1;
+@@ -129,18 +144,33 @@ static const ui_glyph *ui_next(const char **s, int size)
+         }
+         if (at < 0) continue;
+         *s = (const char *)p + len;
+-        return &ui_font[size][at];
++        return fp ? &fp->glyphs[size][at] : &ui_font[size][at];
+     }
+     return NULL;
+ }
+ 
+-static int ui_text_px(int size, const char *s)
++static inline const ui_glyph *ui_next(const char **s, int size)
++{
++    return ui_next_ex(s, size, NULL);
++}
++
++static int ui_text_px_ex(int size, const char *s, const ui_font_pack *fp)
+ {
+     int w = 0;
+-    for (const ui_glyph *g; (g = ui_next(&s, size)); ) w += g->adv;
++    for (const ui_glyph *g; (g = ui_next_ex(&s, size, fp)); ) w += g->adv;
+     return w;
+ }
+ 
++static int ui_text_px(int size, const char *s)
++{
++    return ui_text_px_ex(size, s, NULL);
++}
++
++static int ui_text_width_ex(int size, const char *s, const ui_font_pack *fp)
++{
++    return (ui_text_px_ex(size, s, fp) + UI_SCALE - 1) / UI_SCALE;
++}
++
+ static int ui_text_width(int size, const char *s)
+ {
+     return (ui_text_px(size, s) + UI_SCALE - 1) / UI_SCALE;
+@@ -149,13 +179,38 @@ static int ui_text_width(int size, const char *s)
+ /* Rows above and below the baseline that any letter of a size reaches, in display pixels. */
+ static const short ui_up[3] = { 36, 48, 63 }, ui_down[3] = { 12, 16, 21 };
+ 
+-static void ui_text_at(ui_list *l, int px, int y, int size, const char *s, uint32_t color)
+-{
+-    ui_item *it = ui_add(l, px, y * UI_SCALE - ui_up[size], ui_text_px(size, s), ui_up[size] + ui_down[size], color);
++static void ui_text_at_ex(ui_list *l, int px, int y, int size, const char *s, uint32_t color, uint8_t flags)
++{
++    const ui_font_pack *fp = (flags & UI_FLAG_CUSTOM_FONT) ? ui_active_custom_font : NULL;
++    const int up = fp ? fp->up[size] : ui_up[size];
++    const int dn = fp ? fp->down[size] : ui_down[size];
++    const int wpx = ui_text_px_ex(size, s, fp);
++    if (flags & UI_FLAG_OUTLINE) {
++        static const int8_t k_off[4][2] = { { -3, 0 }, { 3, 0 }, { 0, -3 }, { 0, 3 } };
++        for (int i = 0; i < 4; i++) {
++            ui_item *ot = ui_add(l, px + k_off[i][0], y * UI_SCALE - up + k_off[i][1], wpx, up + dn, 0xFF0A0D10u);
++            ot->text = 1;
++            ot->size = (uint8_t)size;
++            ot->flags = (uint8_t)(flags & UI_FLAG_CUSTOM_FONT);
++            snprintf(ot->s, sizeof ot->s, "%s", s);
++        }
++    }
++    ui_item *it = ui_add(l, px, y * UI_SCALE - up, wpx, up + dn, color);
+     it->text = 1;
+     it->size = (uint8_t)size;
++    it->flags = (uint8_t)(flags & UI_FLAG_CUSTOM_FONT);
+     snprintf(it->s, sizeof it->s, "%s", s);
+-    UI_ON_TEXT(px / UI_SCALE, y, ui_text_width(size, s), size, s);
++    UI_ON_TEXT(px / UI_SCALE, y, (wpx + UI_SCALE - 1) / UI_SCALE, size, s);
++}
++
++static void ui_text_at(ui_list *l, int px, int y, int size, const char *s, uint32_t color)
++{
++    ui_text_at_ex(l, px, y, size, s, color, 0);
++}
++
++static void ui_text_styled(ui_list *l, int x, int y, int size, const char *s, uint32_t color, uint8_t flags)
++{
++    ui_text_at_ex(l, x * UI_SCALE, y, size, s, color, flags);
+ }
+ 
+ /* y is the baseline. */
+@@ -234,25 +289,33 @@ static void ui_box_uv(uint8_t *out, const ui_item *it, int dy)
+ }
+ 
+ /* Cover 0..15 of one pixel of a letter. */
+-static inline int ui_ink(const ui_glyph *g, int gx, int gy)
++static inline int ui_ink_bits(const uint32_t *bits, uint32_t max_words, const ui_glyph *g, int gx, int gy)
+ {
+     if (gx < 0 || gy < 0 || gx >= g->w || gy >= g->h) return 0;
+     const uint32_t at = g->at + (uint32_t)(gy * g->w + gx);
+-    return (int)((ui_font_bits[at / 8] >> (4 * (at % 8))) & 15);
++    const uint32_t widx = at / 8u;
++    if (max_words && widx >= max_words) return 0;
++    return (int)((bits[widx] >> (4u * (at % 8u))) & 15u);
+ }
+ 
+ static void ui_text_row(uint8_t *out, const ui_item *it, int dy, int chroma)
+ {
++    const ui_font_pack *fp = (it->flags & UI_FLAG_CUSTOM_FONT) ? ui_active_custom_font : NULL;
++    const uint32_t *bits = fp && fp->bits ? fp->bits : ui_font_bits;
++    const uint32_t max_w = fp && fp->bits ? fp->word_count : 0u;
++    const int up = fp && fp->bits ? fp->up[it->size] : ui_up[it->size];
+     const char *s = it->s;
+     const int width = (int)CANVAS_W * UI_SCALE;
+     int pen = it->x;
+-    for (const ui_glyph *g; (g = ui_next(&s, it->size)); pen += g->adv) {
+-        const int gy = dy - ui_up[it->size] - g->y, x0 = pen + g->x;
++    for (const ui_glyph *g; (g = ui_next_ex(&s, it->size, fp && fp->bits ? fp : NULL)); pen += g->adv) {
++        const int gy = dy - up - g->y, x0 = pen + g->x;
+         if (gy + chroma < 0 || gy >= g->h) continue;
+         if (!chroma) {
+             uint32_t at = g->at + (uint32_t)(gy * g->w);
+             for (int x = x0; x < x0 + g->w; x++, at++) {
+-                const int ink = (int)((ui_font_bits[at / 8] >> (4 * (at % 8))) & 15);
++                const uint32_t widx = at / 8u;
++                if (max_w && widx >= max_w) continue;
++                const int ink = (int)((bits[widx] >> (4u * (at % 8u))) & 15u);
+                 if (!ink || x < 0 || x >= width) continue;
+                 out[x] = ink == 15 ? it->color.y : ui_mix(out[x], it->color.y, 17 * ink);
+             }
+@@ -260,7 +323,8 @@ static void ui_text_row(uint8_t *out, const ui_item *it, int dy, int chroma)
+         }
+         for (int x = x0 & ~1; x < x0 + g->w; x += 2) {
+             const int gx = x - x0;
+-            const int ink = ui_ink(g, gx, gy) + ui_ink(g, gx + 1, gy) + ui_ink(g, gx, gy + 1) + ui_ink(g, gx + 1, gy + 1);
++            const int ink = ui_ink_bits(bits, max_w, g, gx, gy) + ui_ink_bits(bits, max_w, g, gx + 1, gy) +
++                            ui_ink_bits(bits, max_w, g, gx, gy + 1) + ui_ink_bits(bits, max_w, g, gx + 1, gy + 1);
+             if (!ink || x < 0 || x >= width) continue;
+             out[x] = ui_mix(out[x], it->color.cb, ink * 256 / 60);
+             out[x + 1] = ui_mix(out[x + 1], it->color.cr, ink * 256 / 60);
+@@ -363,21 +427,26 @@ static void ui_settings_page(ui_list *l, const ui_view *v)
+         [SET_ASPECT] = "Shape", [SET_SATURATION] = "Colour", [SET_BW] = "Black and white",
+         [SET_STANDARD] = "Video system", [SET_STATUS_LINE] = "Status line", [SET_FORMAT] = "Format",
+         [SET_DECODER] = "Decoder", [SET_AUTOLEVEL] = "Auto level", [SET_ANTENNA] = "Antenna",
+-        [SET_VSIGN] = "NTSC V-sign", [ROW_CLIPS] = "Play clips", [ROW_RADIO_WIDTH] = "Radio width",
++        [SET_VSIGN] = "NTSC V-sign", [ROW_CLIPS] = "Play clips", [SET_RF_BW] = "Bandwidth",
+         [SET_BRIGHTNESS] = "Brightness", [SET_CONTRAST] = "Contrast", [SET_SHARPNESS] = "Sharpness",
+         [SET_GAMMA] = "Gamma", [SET_DESPIKE] = "Streak filter", [SET_MONO_COMB] = "Mono comb filter",
++        [SET_CHROMA_SMOOTH] = "Chroma smooth", [SET_WEAK_ADAPT] = "Weak-signal adapt",
++        [SET_PHONE_STREAM] = "Stream screen", [SET_ANALOG_BOOST] = "Boost profile",
+     };
+     static const ui_hint change[] = { { "‹ ›", "change" }, { "Back", "menu" }, { 0 } };
+     static const ui_hint clips[] = { { "‹ ›", "pick" }, { "OK", "play" }, { "Back", "menu" }, { 0 } };
+-    static const ui_hint fixed[] = { { "Back", "menu" }, { 0 } };
+     const menu_page_t page = v->menu->page;
+     const int rows = menu_row_count(page), picked = menu_row_kind(page, v->menu->row);
+-    const ui_hint *hints = picked == ROW_RADIO_WIDTH ? fixed : picked == ROW_CLIPS ? clips : change;
+-    int y = ui_panel(l, UI_PANEL_W, rows * UI_ROW_H,
+-                     page == MP_PICTURE ? "Picture" : page == MP_RECORDINGS ? "Recordings" : "Advanced", "", hints);
+-    for (int i = 0; i < rows; i++, y += UI_ROW_H) {
++    /* A page longer than the panel shows MENU_PAGE_ROWS rows round the selection, and where it is: "9/10". */
++    const int first = menu_first_row(rows, v->menu->row), shown = rows < MENU_PAGE_ROWS ? rows : MENU_PAGE_ROWS;
++    char where[24] = "";
++    if (shown < rows) snprintf(where, sizeof where, "%d/%d", v->menu->row + 1, rows);
++    int y = ui_panel(l, UI_PANEL_W, shown * UI_ROW_H,
++                     page == MP_PICTURE ? "Picture" : page == MP_RECORDINGS ? "Recordings" : "Advanced", where,
++                     picked == ROW_CLIPS ? clips : change);
++    for (int i = first; i < first + shown; i++, y += UI_ROW_H) {
+         const int kind = menu_row_kind(page, i), selected = i == v->menu->row;
+-        const char *value = kind == ROW_CLIPS ? v->clip : kind == ROW_RADIO_WIDTH ? v->radio : v->value[kind];
++        const char *value = kind == ROW_CLIPS ? v->clip : v->value[kind];
+         char arrows[64];
+         if (selected && kind < SET_COUNT) {
+             snprintf(arrows, sizeof arrows, "‹ %s ›", value);
+@@ -539,6 +608,8 @@ static void ui_search_card(ui_list *l, const ui_view *v)
+     ui_text(l, x + 18, y + 64, UI_TEXT, line, UI_MUTED);
+ }
+ 
++#include "n3_custom_osd.h"
++
+ static void ui_draw(ui_list *l, const ui_view *v)
+ {
+     const menu_page_t page = v->menu->page;
+@@ -562,7 +633,10 @@ static void ui_draw(ui_list *l, const ui_view *v)
+         ui_warning(l, v->notice, v->notice_bad ? UI_DARK : UI_FG, v->notice_bad ? UI_RED : UI_PANEL, panel_right);
+     else if (warn == WARN_NO_SIGNAL) ui_warning(l, "No signal", UI_DARK, UI_RED, panel_right);
+     else if (warn == WARN_WEAK) ui_warning(l, "Weak signal", UI_DARK, UI_PICK, panel_right);
+-    ui_corners(l, v);
++    if (v->status_line && v->osd_mode >= OSD_MODE_CUSTOM)
++        n3_custom_osd_draw(l, v, v->osd_cfg);
++    else
++        ui_corners(l, v);
+ }
+ 
+ static void ui_banner_at(ui_list *l, int y, const char *s, uint32_t color)
+diff --git a/device/analog-sdr/test_n3_ui.c b/device/analog-sdr/test_n3_ui.c
+index 7f37afd..52146f1 100644
+--- a/device/analog-sdr/test_n3_ui.c
++++ b/device/analog-sdr/test_n3_ui.c
+@@ -195,13 +195,26 @@ static void menu_back_and_rows(void)
+         CHECK(m.row == 0 && up == (1u << n) - 1);
+     }
+     CHECK(menu_row_count(MP_MAIN) == 7 && menu_row_count(MP_PICTURE) == 8);
+-    CHECK(menu_row_count(MP_RECORDINGS) == 2 && menu_row_count(MP_ADVANCED) == 8);
++    CHECK(menu_row_count(MP_RECORDINGS) == 3 && menu_row_count(MP_ADVANCED) == 11);
+     /* Picture tuning: Brightness, Contrast, Sharpness after Colour; Gamma, Streak and Mono comb filter under Advanced. */
+     CHECK(k_menu_picture[2] == SET_BRIGHTNESS && k_menu_picture[3] == SET_CONTRAST && k_menu_picture[4] == SET_SHARPNESS);
+     CHECK(k_menu_advanced[2] == SET_GAMMA && k_menu_advanced[3] == SET_DESPIKE && k_menu_advanced[4] == SET_MONO_COMB);
+     /* Both filters start on (live A/B bench, ANALOG_RESEARCH.md section 36); the receiver's defaults match. */
+     CHECK(MENU_DESPIKE_DEFAULT == 1 && MENU_MONO_COMB_DEFAULT == 1);
+-    CHECK(k_menu_advanced[menu_row_count(MP_ADVANCED) - 1] == ROW_RADIO_WIDTH);
++    /* Chroma smooth, Weak-signal adapt, Antenna, Bandwidth, NTSC V-sign: every row changes something. */
++    CHECK(k_menu_advanced[5] == SET_CHROMA_SMOOTH && k_menu_advanced[6] == SET_WEAK_ADAPT);
++    CHECK(k_menu_advanced[7] == SET_ANTENNA && k_menu_advanced[8] == SET_RF_BW && k_menu_advanced[9] == SET_VSIGN);
++    CHECK(MENU_CHROMA_SMOOTH_DEFAULT == 0 && MENU_WEAK_ADAPT_DEFAULT == 1 && MENU_RF_BW_DEFAULT == 4);
++    CHECK(ANT_DEFAULT == ANT_QUAD);
++    /* Longer pages scroll: the selected row is always in the window of MENU_PAGE_ROWS. */
++    CHECK(MENU_PAGE_ROWS == 8 && menu_row_count(MP_PICTURE) <= MENU_PAGE_ROWS);
++    for (int rows = 1; rows <= 12; rows++)
++        for (int row = 0; row < rows; row++) {
++            const int first = menu_first_row(rows, row);
++            CHECK(first >= 0 && first <= row && row < first + MENU_PAGE_ROWS);
++            CHECK(rows > MENU_PAGE_ROWS ? first + MENU_PAGE_ROWS <= rows : first == 0);
++        }
++    CHECK(menu_first_row(10, 7) == 0 && menu_first_row(10, 8) == 1 && menu_first_row(10, 9) == 2);
+     /* Left and right do nothing on the main page: no row there has a value to change. */
+     n3_menu m = at_page(MP_MAIN);
+     for (int r = 0; r < 7; r++) {
+@@ -316,7 +329,7 @@ static void menu_actions(void)
+         }
+     }
+     for (int s = 0; s < SET_COUNT; s++) CHECK(settings[s] == 1);
+-    CHECK(silent == 1); /* Radio width is read only */
++    CHECK(silent == 0); /* Bandwidth replaced the read-only Radio width row */
+ }
+ static void suite_menu(void)
+ {
+@@ -862,9 +875,10 @@ static ui_view view(menu_page_t page)
+     }
+     g_hud = (hud_view){ 3, WARN_NONE, 0 };
+     return (ui_view){ .menu = &g_m, .hud = &g_hud, .channel = "A1", .mhz = 5865, .db = -44, .rec_s = -1,
+-                      .goggles_mv = 7945, .status_line = 1, .clip = "DJI_0005.MP4", .radio = "10 MHz",
+-                      .value = { "16:9", "120 %", "Off", "NTSC", "Off", "MP4 + HUD", "Quality", "Off", "Dual", "+1",
+-                                 "-20", "+20", "Medium", "-20", "Off", "Off" } };
++                      .goggles_mv = 7945, .status_line = 1, .clip = "DJI_0005.MP4",
++                      .value = { "16:9", "120 %", "Off", "NTSC", "Off", "MP4 + HUD", "Quality", "Off", "Quad", "+1",
++                                 "-20", "+20", "Medium", "-20", "Off", "Off", "20 MHz next start", "Off", "Off",
++                                 "On :8080", "Balanced" } };
+ }
+ 
+ static unsigned draw_checked(const ui_view *v, overlay_rect r[3])
+@@ -982,6 +996,26 @@ static void draw_pages(void)
+     v.clip = "Stop recording first";
+     draw_checked(&v, r);
+     CHECK(drew_part("Stop recording first") && !drew_part("..."));
++
++    /* Advanced has 11 rows (incl. Boost profile) and shows 8: the top, then the window that ends on the selection, and where it is. */
++    v = view(MP_ADVANCED);
++    draw_checked(&v, r);
++    CHECK(drew("1/11") && drew("Decoder") && drew("Antenna") && !drew("Bandwidth") && !drew("NTSC V-sign"));
++    g_m.row = 8;
++    draw_checked(&v, r);
++    CHECK(drew("9/11") && !drew("Decoder") && drew("Auto level") && drew("Bandwidth") && !drew("NTSC V-sign"));
++    CHECK(drew("‹ 20 MHz next start ›"));
++    g_m.row = 9;
++    draw_checked(&v, r);
++    CHECK(drew("10/11") && !drew("Auto level") && drew("Gamma") && drew("NTSC V-sign"));
++    CHECK(drew("Chroma smooth") && drew("Weak-signal adapt") && !drew_part("..."));
++    g_m.row = 10;
++    draw_checked(&v, r);
++    CHECK(drew("11/11") && drew("Boost profile") && !drew_part("..."));
++    v = view(MP_PICTURE);
++    g_m.row = 7;
++    draw_checked(&v, r);
++    CHECK(drew("Shape") && drew("Status line") && !drew_part("/8")); /* fits: no position shown */
+ }
+ 
+ static void draw_hud(void)
+diff --git a/src/openn3display/__main__.py b/src/openn3display/__main__.py
+index 3161e88..6d7476a 100644
+--- a/src/openn3display/__main__.py
++++ b/src/openn3display/__main__.py
+@@ -31,6 +31,8 @@ def main() -> int:
+         "analog-scan",
+         "analog-synth",
+         "analog-dvr",
++        "osd-presets",
++        "osd-sync",
+         "--help",
+         "-h",
+         "--version",
+diff --git a/src/openn3display/app.py b/src/openn3display/app.py
+index a11895f..79361b7 100644
+--- a/src/openn3display/app.py
++++ b/src/openn3display/app.py
+@@ -24,7 +24,8 @@ from typing import Any, Callable
+ from . import __app_name__, __version__, update
+ from .analog import AnalogController
+ from .config import StreamConfig, load_settings, save_settings
+-from .device import DeviceController
++from .custom_osd import OsdConfig, load_local_osd_config, sync_osd_to_goggles
++from .device import DeviceController, stop_bundled_adb_server
+ from .diagnostics import RotatingLogWriter, export_support_bundle, log_file_path
+ from .flow import Live, Model, Strip, app_update_notice, device_rows, last_line, side
+ from .gpu_probe import detect_best_encoder
+@@ -32,12 +33,13 @@ from .hotkey import GlobalHotkey
+ from .install import MIN_BATTERY, Goggles, Installer, Outcome, steps
+ from .state import AppState, DeviceTaskRunner, StateMachine
+ from .streamer import StreamStats, StreamWorker
++from .ui.osd_page import OsdPage
+ from .ui.pages import AnalogPage, DevicePage, LogsPage, Page, SidePanel, StreamPage
+ from .ui.theme import BG, Theme, make_dpi_aware
+ from .ui.widgets import Button, Text
+ from .usb_state import UsbState, goggles_on_usb
+ 
+-PAGES = ("Analog", "Stream", "Device", "Logs")
++PAGES = ("Analog", "OSD", "Stream", "Device", "Logs")
+ WATCH_MS = 1500
+ CLIPS_DIR = Path.home() / "Videos" / "OpenN3Display"
+ 
+@@ -171,10 +173,11 @@ class OpenN3DisplayApp(tk.Tk):
+         self._holder.pack(side="left", fill="both", expand=True, padx=(px(14), px(16)), pady=(0, px(16)))
+         self._analog = AnalogPage(self._holder, t, self._act, self._on_pick_channel)
+         self._analog.choose("R", 5)
++        self._osd = OsdPage(self._holder, t, self._act, load_local_osd_config(), self._on_sync_osd, self._log)
+         self._stream = StreamPage(self._holder, t, self._act, self._change_settings, self.cfg, monitor_count())
+         self._logs = LogsPage(self._holder, t, self._act, self._on_read_goggles_logs)
+         self._pages: dict[str, Page] = {
+-            "Analog": self._analog, "Stream": self._stream,
++            "Analog": self._analog, "OSD": self._osd, "Stream": self._stream,
+             "Device": DevicePage(self._holder, t, self._act), "Logs": self._logs,
+         }
+ 
+@@ -445,7 +448,8 @@ class OpenN3DisplayApp(tk.Tk):
+                 net = net or (answers and ctl.dev.ping_host())
+         elif quiet and usb != "absent":
+             # ADB is already on after a restart with Persistent Root, or from an earlier session.
+-            answers = DeviceController(self.cfg).wait_for_adb_ready(timeout=0.5)
++            # One try per tick: the watch comes back in WATCH_MS anyway.
++            answers = DeviceController(self.cfg).adb_answers()
+         self._safe_after(0, lambda: self._seen(epoch, usb, known, quiet, answers, net, status))
+ 
+     def _seen(self, epoch: int, usb: UsbState, known: bool, quiet: bool, answers: bool, net: bool,
+@@ -582,6 +586,9 @@ class OpenN3DisplayApp(tk.Tk):
+             AppState.DEVICE_OP, badge, lambda _cancel: fn(), on_error=_on_err, on_finally=_on_fin, critical=critical
+         )
+         if not started:
++            # The caller set its busy flags before asking; on_done clears them again.
++            if on_done is not None:
++                on_done()
+             self._notify("The goggles are busy", "Wait until the current step has finished.")
+         self._render()
+         return started
+@@ -713,6 +720,16 @@ class OpenN3DisplayApp(tk.Tk):
+ 
+         self._run_serialized_device_op("Copying Analog", work, on_done=done, refresh_after=True, critical=True)
+ 
++    def _restore_rndis_dhcp(self, cfg: StreamConfig) -> str:
++        """Undo the fixed USB network address of Fast network. Returns what went wrong, or ""."""
++        try:
++            ok, msg = DeviceController(cfg, on_log=self._log).restore_windows_rndis_dhcp()
++        except Exception as exc:
++            ok, msg = False, str(exc) or type(exc).__name__
++        if msg:
++            self._log(f"Fast network: {msg}")
++        return "" if ok else "The goggles' USB network on this PC is still set by hand (see the log)."
++
+     def _on_ask_uninstall(self) -> None:
+         self.m.uninstall = "ask"
+         self._select_page("Device")
+@@ -724,8 +741,11 @@ class OpenN3DisplayApp(tk.Tk):
+         def work() -> None:
+             ok, msg = AnalogController(cfg, on_log=self._log).uninstall_everything()
+             self._log(msg)
++            net_problem = self._restore_rndis_dhcp(cfg)
+             title = "Everything is uninstalled" if ok else "The uninstall didn't finish"
+             text = "Restart the goggles once. ADB goes off then." if ok else f"{last_line(msg)} Try again, or save a report."
++            if net_problem:
++                text += f" {net_problem}"
+             self._safe_after(0, lambda: self._notify(title, text, page="Device"))
+ 
+         def done() -> None:
+@@ -1191,6 +1211,8 @@ class OpenN3DisplayApp(tk.Tk):
+ 
+         def work() -> None:
+             try:
++                # Our adb server keeps bin\adb.exe open: the helper couldn't replace the folder.
++                stop_bundled_adb_server()
+                 ready = update.start_swap(prepared, pids=update.app_pids(lay), names=(lay.exe.stem,))
+                 if not update.wait_ready(ready, timeout=15.0):
+                     raise update.UpdateError("The update helper didn't start. Windows may block PowerShell scripts.")
+@@ -1211,6 +1233,7 @@ class OpenN3DisplayApp(tk.Tk):
+ 
+         def work() -> None:
+             try:
++                stop_bundled_adb_server()
+                 ready = update.start_recover(lay, pids=update.app_pids(lay), names=(lay.exe.stem,))
+                 if not update.wait_ready(ready, timeout=15.0):
+                     raise update.UpdateError("The update helper didn't start.")
+@@ -1274,6 +1297,21 @@ class OpenN3DisplayApp(tk.Tk):
+ 
+         self._tasks.submit_background("export-support-bundle", work)
+ 
++    def _on_sync_osd(self, osd_cfg: OsdConfig, font_bytes: bytes | None) -> None:
++        """Push Custom OSD, optional N3FN custom font, and Field Stream config to Goggles N3."""
++        def work() -> None:
++            dev = DeviceController(self.cfg, on_log=self._log)
++            if self.cfg.auto_enable_adb:
++                ok_adb, msg_adb = dev.enable_adb_session()
++                if not ok_adb:
++                    self._safe_after(0, lambda: self._osd.set_sync_feedback(f"ADB Fehler: {msg_adb}"))
++                    return
++            ok, msg = sync_osd_to_goggles(dev, osd_cfg, font_bytes)
++            self._log(msg)
++            self._safe_after(0, lambda: self._osd.set_sync_feedback(msg))
++
++        self._run_serialized_device_op("OSD-SYNC", work, refresh_after=False)
++
+     # ------------------------------------------------------------ Close --
+ 
+     def _on_close(self) -> None:
+@@ -1310,5 +1348,10 @@ class OpenN3DisplayApp(tk.Tk):
+ def launch_gui() -> int:
+     make_dpi_aware()
+     app = OpenN3DisplayApp()
+-    app.mainloop()
++    try:
++        app.mainloop()
++    finally:
++        # The adb server started from bin\adb.exe would outlive the app and keep that file
++        # open, so the app folder couldn't be replaced (update) or deleted.
++        stop_bundled_adb_server()
+     return 0
+diff --git a/src/openn3display/cli.py b/src/openn3display/cli.py
+index ac9695c..7483710 100644
+--- a/src/openn3display/cli.py
++++ b/src/openn3display/cli.py
+@@ -11,6 +11,16 @@ import sys
+ from . import __version__
+ from .analog import AnalogController
+ from .config import VALID_ENCODER_MODES, VALID_TRANSPORT_MODES, StreamConfig, load_settings
++from .custom_osd import (
++    OSD_PRESET_CATALOG,
++    compile_builtin_font,
++    compile_custom_font_file,
++    load_local_osd_config,
++    local_osd_font_path,
++    make_preset_config,
++    save_local_osd_config,
++    sync_osd_to_goggles,
++)
+ from .device import DeviceController
+ from .gpu_probe import detect_best_encoder
+ from .install import Installer, steps
+@@ -111,6 +121,17 @@ def main(argv: list[str] | None = None) -> int:
+     p_advr.add_argument("--format", choices=["auto", "avi", "mp4", "mp4-osd"], default="auto",
+                         help="auto records MP4, then AVI if MP4 fails. Every format needs an SD card in the goggles")
+ 
++    sub.add_parser("osd-presets", help="List the 10 built-in Custom OSD FPV and aviation presets")
++    p_osd = sub.add_parser("osd-sync", help="Configure Custom OSD, custom font, Analog boost, and field phone stream")
++    p_osd.add_argument("--preset", type=int, choices=range(1, 11), default=None, help="Apply preset 1..10")
++    p_osd.add_argument("--callsign", default=None, help="Pilot callsign (up to 24 ASCII chars)")
++    p_osd.add_argument("--craft", default=None, help="Craft name / custom text")
++    p_osd.add_argument("--font-file", default=None, help="Custom font file (.ttf, .otf, Betaflight .mcm, or .n3font)")
++    p_osd.add_argument("--boost", type=int, choices=range(0, 4), default=None, help="Analog latency/quality boost profile (0..3)")
++    p_osd.add_argument("--field-stream", choices=["on", "off"], default=None, help="Enable standalone on-goggles phone stream (:8080)")
++    p_osd.add_argument("--field-fps", type=int, default=None, help="Phone stream target FPS (5..60)")
++    p_osd.add_argument("--local-only", action="store_true", help="Save locally without pushing over ADB")
++
+     args = ap.parse_args(argv)
+     cfg = load_settings()
+ 
+@@ -197,6 +218,10 @@ def main(argv: list[str] | None = None) -> int:
+     if args.cmd == "analog-uninstall-all":
+         ok, msg = AnalogController(cfg, on_log=print).uninstall_everything()
+         print(("OK: " if ok else "FAILED: ") + msg)
++        # The PC side too: the fixed address Fast network gave the goggles' USB adapter.
++        net_ok, net_msg = DeviceController(cfg, on_log=print).restore_windows_rndis_dhcp()
++        if net_msg:
++            print(("" if net_ok else "WARNING: ") + net_msg)
+         return 0 if ok else 1
+ 
+     if args.cmd == "analog-start":
+@@ -325,6 +350,66 @@ def main(argv: list[str] | None = None) -> int:
+ 
+         return 0 if screen_back and (stats is None or stats.frames > 0) else 1
+ 
++    if args.cmd == "osd-presets":
++        for p in OSD_PRESET_CATALOG:
++            print(f"{p.index:2d}. {p.name:<22} - {p.subtitle} (font: {p.recommended_font})")
++        return 0
++
++    if args.cmd == "osd-sync":
++        ocfg = load_local_osd_config()
++        if args.preset is not None:
++            ocfg = make_preset_config(
++                args.preset,
++                callsign=args.callsign if args.callsign is not None else ocfg.callsign,
++                craft=args.craft if args.craft is not None else ocfg.craft,
++                keep_stream=(ocfg.field_stream_enabled, ocfg.field_stream_port, ocfg.field_stream_fps, ocfg.field_stream_osd),
++            )
++        if args.callsign is not None:
++            ocfg.callsign = args.callsign
++        if args.craft is not None:
++            ocfg.craft = args.craft
++        if args.boost is not None:
++            ocfg.analog_boost = max(0, min(3, args.boost))
++        if args.field_stream is not None:
++            ocfg.field_stream_enabled = args.field_stream == "on"
++        if args.field_fps is not None:
++            ocfg.field_stream_fps = max(5, min(60, args.field_fps))
++
++        font_bytes: bytes | None = None
++        if args.font_file:
++            pack = compile_custom_font_file(args.font_file)
++            font_bytes = pack.data
++            ocfg.font_source = pack.family_name
++            ocfg.use_custom_font = True
++            local_osd_font_path().parent.mkdir(parents=True, exist_ok=True)
++            local_osd_font_path().write_bytes(font_bytes)
++            print(f"Compiled custom font '{pack.family_name}' ({len(font_bytes)} bytes)")
++        elif args.preset is not None:
++            rec = OSD_PRESET_CATALOG[args.preset - 1].recommended_font
++            ocfg.font_source = rec
++            pack_b = compile_builtin_font(rec)
++            if pack_b is not None:
++                font_bytes = pack_b.data
++                ocfg.use_custom_font = True
++                local_osd_font_path().parent.mkdir(parents=True, exist_ok=True)
++                local_osd_font_path().write_bytes(font_bytes)
++        elif local_osd_font_path().is_file() and ocfg.use_custom_font:
++            font_bytes = local_osd_font_path().read_bytes()
++
++        save_local_osd_config(ocfg)
++        if args.local_only:
++            print("Saved Custom OSD locally.")
++            return 0
++        dev = DeviceController(cfg, on_log=print)
++        if cfg.auto_enable_adb:
++            ok_adb, msg_adb = dev.enable_adb_session()
++            if not ok_adb:
++                print(f"FAILED: {msg_adb}")
++                return 1
++        ok, msg = sync_osd_to_goggles(dev, ocfg, font_bytes)
++        print(("OK: " if ok else "FAILED: ") + msg)
++        return 0 if ok else 1
++
+     return 0
+ 
+ 

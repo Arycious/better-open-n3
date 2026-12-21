@@ -84,6 +84,8 @@ sync_runtime() {
             fi
         done
     fi
+    ifconfig rndis0 192.168.60.2 netmask 255.255.255.0 up 2>/dev/null ||
+        ip addr replace 192.168.60.2/24 dev rndis0 2>/dev/null || true
 }
 
 # Bundle stamp (audit P2-3). analog.stamp carries "set=<sha256>" over the five
@@ -219,6 +221,14 @@ PERF_MARK="$RUN_DIR/sys_perf_log.saved"
 MEDIA_MARK="$RUN_DIR/media_server.saved"
 bg_services_restore() {
     boot="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
+    if [ -f "$RUN_DIR/media_tap.saved" ]; then
+        rm -f "$RUN_DIR/media_tap_stop" "$RUN_DIR/media_tap.saved"
+        if [ -f "$RUN_DIR/menu_helper.pid" ]; then
+            echo 1 > "$RUN_DIR/media_tap_start" 2>/dev/null || true
+        elif [ ! -f "$RUN_DIR/menu_supervisor.pid" ]; then
+            setprop dji.media_server 1 2>/dev/null || true
+        fi
+    fi
     if [ -s "$MEDIA_MARK" ]; then
         saved_m="$(cat "$MEDIA_MARK" 2>/dev/null)"
         if [ -n "$boot" ] && [ "${saved_m%:*}" = "$boot" ]; then
@@ -263,6 +273,12 @@ bg_services_pause() {
     [ "$(getprop dji.prop.external_version)" = 01.00.09.00 ] || return 0
     boot="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
     [ -n "$boot" ] || return 0
+    if [ "${N3_KEEP_MEDIA:-0}" != 1 ] && [ -f "$RUN_DIR/media_tap.pid" ] && [ ! -f "$RUN_DIR/media_tap.saved" ]; then
+        echo "$boot:$$" > "$RUN_DIR/media_tap.saved" 2>/dev/null || true
+        : > "$RUN_DIR/media_tap_stop" 2>/dev/null || true
+        sleep 0.35
+        echo "Analog RX: paused tapped dji_media_server"
+    fi
     if [ "${N3_KEEP_MEDIA:-0}" != 1 ] && [ ! -f "$MEDIA_MARK" ] && [ "$(getprop init.svc.dji_media_server)" = running ] && [ "$(getprop dji.media_server)" = 1 ]; then
         if echo "$boot:$$" > "$MEDIA_MARK" 2>/dev/null && setprop dji.media_server 0 2>/dev/null; then
             tries=0

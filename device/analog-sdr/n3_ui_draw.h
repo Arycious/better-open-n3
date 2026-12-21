@@ -51,19 +51,34 @@ typedef struct {
     int rec_s, goggles_mv, status_line;                   /* rec_s -1: not recording; mv 0: unknown */
     const char *notice; int notice_bad;                   /* shown with WARN_NOTICE; bad: something failed */
     const char *clip;                                     /* Play clips row */
+    int osd_mode, flight_s, phone_stream_on, phone_clients;
+    const void *osd_cfg;
     const char *value[SET_COUNT];
     unsigned anim_ms;
 } ui_view;
+
+/* ---- Custom N3FN Font Pack & Text Style Flags ---- */
+#define UI_FLAG_OUTLINE     0x01u
+#define UI_FLAG_CUSTOM_FONT 0x02u
+
+typedef struct {
+    int16_t up[3], down[3];
+    ui_glyph glyphs[3][UI_GLYPHS];
+    const uint32_t *bits;
+    uint32_t word_count;
+} ui_font_pack;
+
+static const ui_font_pack *ui_active_custom_font = NULL;
 
 /* ---- the list ---- */
 
 typedef struct {
     short x, y, w, h;             /* display pixels; for text y is the top of the tallest letter */
-    uint8_t text, size, r;        /* r: corner radius of a box, in units */
+    uint8_t text, size, r, flags; /* r: corner radius of a box, in units; flags: UI_FLAG_* */
     overlay_px color;
     char s[96];
 } ui_item;
-#define UI_ITEMS 128
+#define UI_ITEMS 512
 #define UI_AREAS 3
 typedef struct {
     overlay_rect area[UI_AREAS];  /* in units, topmost first; every item is inside one */
@@ -118,7 +133,7 @@ static void ui_round(ui_list *l, int x, int y, int w, int h, uint32_t color)
 /* ---- text ---- */
 
 /* The next character that is in the font, or NULL at the end. UTF-8; others are skipped. */
-static const ui_glyph *ui_next(const char **s, int size)
+static const ui_glyph *ui_next_ex(const char **s, int size, const ui_font_pack *fp)
 {
     for (const unsigned char *p = (const unsigned char *)*s; *p; p++) {
         int at = -1, len = 1;
@@ -129,16 +144,31 @@ static const ui_glyph *ui_next(const char **s, int size)
         }
         if (at < 0) continue;
         *s = (const char *)p + len;
-        return &ui_font[size][at];
+        return fp ? &fp->glyphs[size][at] : &ui_font[size][at];
     }
     return NULL;
 }
 
-static int ui_text_px(int size, const char *s)
+static inline const ui_glyph *ui_next(const char **s, int size)
+{
+    return ui_next_ex(s, size, NULL);
+}
+
+static int ui_text_px_ex(int size, const char *s, const ui_font_pack *fp)
 {
     int w = 0;
-    for (const ui_glyph *g; (g = ui_next(&s, size)); ) w += g->adv;
+    for (const ui_glyph *g; (g = ui_next_ex(&s, size, fp)); ) w += g->adv;
     return w;
+}
+
+static int ui_text_px(int size, const char *s)
+{
+    return ui_text_px_ex(size, s, NULL);
+}
+
+static int ui_text_width_ex(int size, const char *s, const ui_font_pack *fp)
+{
+    return (ui_text_px_ex(size, s, fp) + UI_SCALE - 1) / UI_SCALE;
 }
 
 static int ui_text_width(int size, const char *s)
@@ -149,13 +179,38 @@ static int ui_text_width(int size, const char *s)
 /* Rows above and below the baseline that any letter of a size reaches, in display pixels. */
 static const short ui_up[3] = { 36, 48, 63 }, ui_down[3] = { 12, 16, 21 };
 
-static void ui_text_at(ui_list *l, int px, int y, int size, const char *s, uint32_t color)
+static void ui_text_at_ex(ui_list *l, int px, int y, int size, const char *s, uint32_t color, uint8_t flags)
 {
-    ui_item *it = ui_add(l, px, y * UI_SCALE - ui_up[size], ui_text_px(size, s), ui_up[size] + ui_down[size], color);
+    const ui_font_pack *fp = (flags & UI_FLAG_CUSTOM_FONT) ? ui_active_custom_font : NULL;
+    const int up = fp ? fp->up[size] : ui_up[size];
+    const int dn = fp ? fp->down[size] : ui_down[size];
+    const int wpx = ui_text_px_ex(size, s, fp);
+    if (flags & UI_FLAG_OUTLINE) {
+        static const int8_t k_off[4][2] = { { -3, 0 }, { 3, 0 }, { 0, -3 }, { 0, 3 } };
+        for (int i = 0; i < 4; i++) {
+            ui_item *ot = ui_add(l, px + k_off[i][0], y * UI_SCALE - up + k_off[i][1], wpx, up + dn, 0xFF0A0D10u);
+            ot->text = 1;
+            ot->size = (uint8_t)size;
+            ot->flags = (uint8_t)(flags & UI_FLAG_CUSTOM_FONT);
+            snprintf(ot->s, sizeof ot->s, "%s", s);
+        }
+    }
+    ui_item *it = ui_add(l, px, y * UI_SCALE - up, wpx, up + dn, color);
     it->text = 1;
     it->size = (uint8_t)size;
+    it->flags = (uint8_t)(flags & UI_FLAG_CUSTOM_FONT);
     snprintf(it->s, sizeof it->s, "%s", s);
-    UI_ON_TEXT(px / UI_SCALE, y, ui_text_width(size, s), size, s);
+    UI_ON_TEXT(px / UI_SCALE, y, (wpx + UI_SCALE - 1) / UI_SCALE, size, s);
+}
+
+static void ui_text_at(ui_list *l, int px, int y, int size, const char *s, uint32_t color)
+{
+    ui_text_at_ex(l, px, y, size, s, color, 0);
+}
+
+static void ui_text_styled(ui_list *l, int x, int y, int size, const char *s, uint32_t color, uint8_t flags)
+{
+    ui_text_at_ex(l, x * UI_SCALE, y, size, s, color, flags);
 }
 
 /* y is the baseline. */
@@ -234,25 +289,33 @@ static void ui_box_uv(uint8_t *out, const ui_item *it, int dy)
 }
 
 /* Cover 0..15 of one pixel of a letter. */
-static inline int ui_ink(const ui_glyph *g, int gx, int gy)
+static inline int ui_ink_bits(const uint32_t *bits, uint32_t max_words, const ui_glyph *g, int gx, int gy)
 {
     if (gx < 0 || gy < 0 || gx >= g->w || gy >= g->h) return 0;
     const uint32_t at = g->at + (uint32_t)(gy * g->w + gx);
-    return (int)((ui_font_bits[at / 8] >> (4 * (at % 8))) & 15);
+    const uint32_t widx = at / 8u;
+    if (max_words && widx >= max_words) return 0;
+    return (int)((bits[widx] >> (4u * (at % 8u))) & 15u);
 }
 
 static void ui_text_row(uint8_t *out, const ui_item *it, int dy, int chroma)
 {
+    const ui_font_pack *fp = (it->flags & UI_FLAG_CUSTOM_FONT) ? ui_active_custom_font : NULL;
+    const uint32_t *bits = fp && fp->bits ? fp->bits : ui_font_bits;
+    const uint32_t max_w = fp && fp->bits ? fp->word_count : 0u;
+    const int up = fp && fp->bits ? fp->up[it->size] : ui_up[it->size];
     const char *s = it->s;
     const int width = (int)CANVAS_W * UI_SCALE;
     int pen = it->x;
-    for (const ui_glyph *g; (g = ui_next(&s, it->size)); pen += g->adv) {
-        const int gy = dy - ui_up[it->size] - g->y, x0 = pen + g->x;
+    for (const ui_glyph *g; (g = ui_next_ex(&s, it->size, fp && fp->bits ? fp : NULL)); pen += g->adv) {
+        const int gy = dy - up - g->y, x0 = pen + g->x;
         if (gy + chroma < 0 || gy >= g->h) continue;
         if (!chroma) {
             uint32_t at = g->at + (uint32_t)(gy * g->w);
             for (int x = x0; x < x0 + g->w; x++, at++) {
-                const int ink = (int)((ui_font_bits[at / 8] >> (4 * (at % 8))) & 15);
+                const uint32_t widx = at / 8u;
+                if (max_w && widx >= max_w) continue;
+                const int ink = (int)((bits[widx] >> (4u * (at % 8u))) & 15u);
                 if (!ink || x < 0 || x >= width) continue;
                 out[x] = ink == 15 ? it->color.y : ui_mix(out[x], it->color.y, 17 * ink);
             }
@@ -260,7 +323,8 @@ static void ui_text_row(uint8_t *out, const ui_item *it, int dy, int chroma)
         }
         for (int x = x0 & ~1; x < x0 + g->w; x += 2) {
             const int gx = x - x0;
-            const int ink = ui_ink(g, gx, gy) + ui_ink(g, gx + 1, gy) + ui_ink(g, gx, gy + 1) + ui_ink(g, gx + 1, gy + 1);
+            const int ink = ui_ink_bits(bits, max_w, g, gx, gy) + ui_ink_bits(bits, max_w, g, gx + 1, gy) +
+                            ui_ink_bits(bits, max_w, g, gx, gy + 1) + ui_ink_bits(bits, max_w, g, gx + 1, gy + 1);
             if (!ink || x < 0 || x >= width) continue;
             out[x] = ui_mix(out[x], it->color.cb, ink * 256 / 60);
             out[x + 1] = ui_mix(out[x + 1], it->color.cr, ink * 256 / 60);
@@ -367,6 +431,7 @@ static void ui_settings_page(ui_list *l, const ui_view *v)
         [SET_BRIGHTNESS] = "Brightness", [SET_CONTRAST] = "Contrast", [SET_SHARPNESS] = "Sharpness",
         [SET_GAMMA] = "Gamma", [SET_DESPIKE] = "Streak filter", [SET_MONO_COMB] = "Mono comb filter",
         [SET_CHROMA_SMOOTH] = "Chroma smooth", [SET_WEAK_ADAPT] = "Weak-signal adapt",
+        [SET_PHONE_STREAM] = "Stream screen", [SET_ANALOG_BOOST] = "Boost profile",
     };
     static const ui_hint change[] = { { "‹ ›", "change" }, { "Back", "menu" }, { 0 } };
     static const ui_hint clips[] = { { "‹ ›", "pick" }, { "OK", "play" }, { "Back", "menu" }, { 0 } };
@@ -543,6 +608,8 @@ static void ui_search_card(ui_list *l, const ui_view *v)
     ui_text(l, x + 18, y + 64, UI_TEXT, line, UI_MUTED);
 }
 
+#include "n3_custom_osd.h"
+
 static void ui_draw(ui_list *l, const ui_view *v)
 {
     const menu_page_t page = v->menu->page;
@@ -566,7 +633,10 @@ static void ui_draw(ui_list *l, const ui_view *v)
         ui_warning(l, v->notice, v->notice_bad ? UI_DARK : UI_FG, v->notice_bad ? UI_RED : UI_PANEL, panel_right);
     else if (warn == WARN_NO_SIGNAL) ui_warning(l, "No signal", UI_DARK, UI_RED, panel_right);
     else if (warn == WARN_WEAK) ui_warning(l, "Weak signal", UI_DARK, UI_PICK, panel_right);
-    ui_corners(l, v);
+    if (v->status_line && v->osd_mode >= OSD_MODE_CUSTOM)
+        n3_custom_osd_draw(l, v, v->osd_cfg);
+    else
+        ui_corners(l, v);
 }
 
 static void ui_banner_at(ui_list *l, int y, const char *s, uint32_t color)

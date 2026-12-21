@@ -20,14 +20,16 @@
 
 ---
 
-OpenN3Display does two things with your DJI Goggles N3:
+OpenN3Display (**Better Open N3** edition — fork of [nitinbngowda/OpenN3Display](https://github.com/nitinbngowda/OpenN3Display)) does **four** things with your DJI Goggles N3:
 
 | Mode | What you get |
 |---|---|
+| 📱 **Goggles → Phone & PC Live Stream** | Stream what your goggles see live in **both DJI O4 Digital (Air Unit + DJI OSD/Menu) AND 5.8 GHz Analog**! Direct **Zero-Tap USB-AOA Plug & Play** to Android (`OpenN3Field-Android.apk`, no USB tethering needed) + built-in **iPhone Safari Wi-Fi Relay (`:8080`)** + PC browser (`http://192.168.60.2:8080`). Toggleable right in **Settings > Analog > Stream screen**, **0 % idle CPU** when no viewer is connected. |
+| 🎨 **Custom OSD + 10 Presets + Font Editor** | 10 built-in FPV & aviation OSD layouts (Betaflight Classic, HDZero Race, DJI O4 Modern, INAV Long-Range, Cyber Neon, F-16 HUD, Cinema 2.35:1, TinyWhoop, Crossfire Purist, OpenN3 Pro+), custom callsign/craft/reticles, and `.n3font` / Betaflight `.mcm` custom font import. |
+| 📡 **Analog FPV without a module (+ Boost)** | The goggles' own radio receives 5.8 GHz analog video at **59.9–60.0 fps** in color, plus 4 selectable latency/picture boost profiles (*Balanced*, *Race Low-Latency*, *Crisp HQ*, *Weak-Signal DX*). Receive-only; transmitting is blocked in software. |
 | 🖥️ **PC screen on the goggles** | Plug in USB-C, click **Start streaming** and fly your simulator in the goggles. 1080p at 60 fps, **25–30 ms** from screen to goggles. |
-| 📡 **Analog FPV without a module** | The goggles' own radio receives 5.8 GHz analog video at **59.9–60.0 fps** in color. It only receives; transmitting is blocked in software. |
 
-Neither needs a change to the goggles' system partitions while a PC is connected. To use Analog without a PC, the app adds a menu to the goggles, and you can remove it again.
+Neither PC streaming nor basic Analog requires `/system` writes. To use Analog and Phone Live-Stream without a PC, the app safely adds a native **Settings > Analog** menu to `/vendor` (with automatic partition backup and one-click uninstall).
 
 > [!IMPORTANT]
 > This works on **firmware `01.00.0900` only**. Don't update the goggles to `01.00.1000` or later: that closes the access the app needs.
@@ -56,6 +58,20 @@ Neither needs a change to the goggles' system partitions while a PC is connected
 </div>
 
 ## Features
+
+### 📱 Goggles → Android / iPhone / PC Live Stream
+
+- **Works in BOTH flight modes:** Native **DJI O4 Digital** (Air Unit video + DJI OSD/Menu via zero-stall Dual-SHM tap) **and** **5.8 GHz Analog FPV**.
+- **Zero-Tap Android Plug & Play ([mobile-motorola/](mobile-motorola/README.md)):** Install `OpenN3Field-Android.apk` from Releases and plug your Goggles N3 into any Android 8.0+ phone over USB-C. The app auto-launches over **480 Mbps USB-AOA** (no USB-Tethering required!) and displays the goggles feed fullscreen (< 15 ms).
+- **Watch on iPhone Safari simultaneously:** Enable the Wi-Fi Hotspot on the Android phone and open `http://192.168.43.1:8080` (shown in the app's blue bar) in **iPhone Safari** — zero iOS app install required.
+- **Watch on Windows PC:** Plug Goggles N3 into your PC and open `http://192.168.60.2:8080` in any browser.
+- **Battery friendly:** `0.00%` idle CPU (`poll()` deep sleep) whenever no viewer is connected; toggleable anytime in **Settings > Analog > Stream screen** on the goggles.
+
+### 🎨 Custom OSD, Custom Fonts & Analog Boost
+
+- **10 built-in OSD presets** + custom layout mode, callsign, craft name, and 6 selectable reticles configurable from the **OSD & Stream** tab in `OpenN3Display.exe` or via `openn3display osd-sync`.
+- **Custom pixel fonts:** Import Betaflight `.mcm` files or `.n3font` packs directly from the app or mobile WebPlayer.
+- **4 Analog Boost profiles:** *Balanced*, *Race Low-Latency*, *Crisp HQ*, and *Weak-Signal DX*.
 
 ### 🖥️ PC streaming
 
@@ -107,37 +123,53 @@ Measurements, dead ends and memory maps are in [ANALOG_RESEARCH.md](docs/ANALOG_
 - A Windows 10 or 11 PC (x64) and a USB-C cable
 - For recording: an SD card in the goggles
 
-### Portable app (recommended)
+### Prebuilt release (recommended)
 
-1. Get `OpenN3Display-Portable-Windows-x64.zip` from [Releases](https://github.com/nitinbngowda/OpenN3Display/releases), or [build it](#build-the-app), and unzip it anywhere. Python, FFmpeg and ADB are not needed.
-2. Switch on the goggles, plug in the USB cable and open `OpenN3Display.exe`.
+1. Download from **Releases**:
+   - `OpenN3Display.exe` (or `OpenN3Display-SingleExe-Windows-x64.zip`) for Windows 10/11 x64
+   - `OpenN3Field-Android.apk` for your Android phone (optional — for field live streaming to Android + iPhone Safari relay)
+2. Switch on the goggles, plug in the USB-C cable and open `OpenN3Display.exe`.
 3. Click **Install driver** if the app asks for it, then **Connect**.
 4. **PC screen:** open **Stream** and click **Start streaming**.<br>
-   **Analog:** open **Analog**, click **Install** and restart the goggles when asked. The battery must be at 40 % or more.
+   **Analog & Phone Live-Stream:** open **Analog**, click **Install** (or **Update**) and restart the goggles when asked. The battery must be at 40 % or more.<br>
+   **Custom OSD:** open **OSD & Stream**, pick a preset/font/callsign and click **Save & Sync to Goggles**.
+5. **Field Live-Stream without PC:** install `OpenN3Field-Android.apk` on your Android phone, plug the Goggles N3 directly into the phone via USB-C (confirm the one-time USB prompt), and optionally turn on the phone's Wi-Fi Hotspot to view `http://192.168.43.1:8080` on an iPhone in Safari.
+
+> [!NOTE]
+> On a cold boot of the goggles, DJI's stock menu appears first for ~15 seconds, followed by one brief 2–3 second black screen while `OpenN3Display` safely attaches the **Settings > Analog** menu (by design, so `/system` stays 100 % stock). After that, the stream and goggles display stay rock-solid.
 
 The [setup guide](docs/SETUP.md) explains every step.
+
+### Keeping up to date with upstream OpenN3Display
+
+This fork keeps all extensions isolated into modular headers plus a small surgical patch (`patches/better-open-n3-mini.patch`). To merge upstream updates from `nitinbngowda/OpenN3Display` and rebuild everything automatically:
+
+```powershell
+.\tools\sync_upstream.ps1
+```
 
 ### From source
 
 ```powershell
-git clone https://github.com/nitinbngowda/OpenN3Display.git
-cd OpenN3Display
+git clone <your-repo-url>
+cd better-open-n3
 python -m pip install -r requirements.txt
 python -m pip install -e .
 python -m openn3display
 ```
 
-### Build the app
+### Build everything from source
 
 ```powershell
-# Portable folder and ZIP with everything inside
-.\build_exe.ps1 -Portable
+# 1. ARM64 Goggles binaries (requires Android NDK 26+)
+.\device\analog-sdr\build_userspace.ps1
 
-# Single .exe that uses the FFmpeg and ADB on your PC
+# 2. Android USB-AOA Companion + iPhone Relay APK (requires JDK 17+ & Android SDK build-tools)
+.\mobile-motorola\build_apk.ps1
+
+# 3. Windows desktop app (outputs to dist\)
 .\build_exe.ps1
 ```
-
-Both end up in `dist\`.
 
 ### Update
 

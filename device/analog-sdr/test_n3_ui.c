@@ -195,7 +195,7 @@ static void menu_back_and_rows(void)
         CHECK(m.row == 0 && up == (1u << n) - 1);
     }
     CHECK(menu_row_count(MP_MAIN) == 7 && menu_row_count(MP_PICTURE) == 8);
-    CHECK(menu_row_count(MP_RECORDINGS) == 2 && menu_row_count(MP_ADVANCED) == 10);
+    CHECK(menu_row_count(MP_RECORDINGS) == 3 && menu_row_count(MP_ADVANCED) == 11);
     /* Picture tuning: Brightness, Contrast, Sharpness after Colour; Gamma, Streak and Mono comb filter under Advanced. */
     CHECK(k_menu_picture[2] == SET_BRIGHTNESS && k_menu_picture[3] == SET_CONTRAST && k_menu_picture[4] == SET_SHARPNESS);
     CHECK(k_menu_advanced[2] == SET_GAMMA && k_menu_advanced[3] == SET_DESPIKE && k_menu_advanced[4] == SET_MONO_COMB);
@@ -877,7 +877,8 @@ static ui_view view(menu_page_t page)
     return (ui_view){ .menu = &g_m, .hud = &g_hud, .channel = "A1", .mhz = 5865, .db = -44, .rec_s = -1,
                       .goggles_mv = 7945, .status_line = 1, .clip = "DJI_0005.MP4",
                       .value = { "16:9", "120 %", "Off", "NTSC", "Off", "MP4 + HUD", "Quality", "Off", "Quad", "+1",
-                                 "-20", "+20", "Medium", "-20", "Off", "Off", "20 MHz next start", "Off", "Off" } };
+                                 "-20", "+20", "Medium", "-20", "Off", "Off", "20 MHz next start", "Off", "Off",
+                                 "On :8080", "Balanced" } };
 }
 
 static unsigned draw_checked(const ui_view *v, overlay_rect r[3])
@@ -996,18 +997,21 @@ static void draw_pages(void)
     draw_checked(&v, r);
     CHECK(drew_part("Stop recording first") && !drew_part("..."));
 
-    /* Advanced has 10 rows and shows 8: the top, then the window that ends on the selection, and where it is. */
+    /* Advanced has 11 rows (incl. Boost profile) and shows 8: the top, then the window that ends on the selection, and where it is. */
     v = view(MP_ADVANCED);
     draw_checked(&v, r);
-    CHECK(drew("1/10") && drew("Decoder") && drew("Antenna") && !drew("Bandwidth") && !drew("NTSC V-sign"));
+    CHECK(drew("1/11") && drew("Decoder") && drew("Antenna") && !drew("Bandwidth") && !drew("NTSC V-sign"));
     g_m.row = 8;
     draw_checked(&v, r);
-    CHECK(drew("9/10") && !drew("Decoder") && drew("Auto level") && drew("Bandwidth") && !drew("NTSC V-sign"));
+    CHECK(drew("9/11") && !drew("Decoder") && drew("Auto level") && drew("Bandwidth") && !drew("NTSC V-sign"));
     CHECK(drew("‹ 20 MHz next start ›"));
     g_m.row = 9;
     draw_checked(&v, r);
-    CHECK(drew("10/10") && !drew("Auto level") && drew("Gamma") && drew("NTSC V-sign"));
+    CHECK(drew("10/11") && !drew("Auto level") && drew("Gamma") && drew("NTSC V-sign"));
     CHECK(drew("Chroma smooth") && drew("Weak-signal adapt") && !drew_part("..."));
+    g_m.row = 10;
+    draw_checked(&v, r);
+    CHECK(drew("11/11") && drew("Boost profile") && !drew_part("..."));
     v = view(MP_PICTURE);
     g_m.row = 7;
     draw_checked(&v, r);

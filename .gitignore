@@ -10,7 +10,14 @@ venv/
 # PyInstaller / Packaging
 build/
 dist/
+github-release/
 *.spec
+
+# Android APK local signing / build sidecars
+*.keystore
+*.idsig
+mobile-motorola/build/
+mobile-motorola/*.apk
 
 # Runtime logs & captures
 *.csv

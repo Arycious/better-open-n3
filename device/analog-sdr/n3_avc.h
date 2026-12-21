@@ -367,6 +367,10 @@ static void avc_status(int active, const char *state) {
         rename(AVC_STATUS ".tmp", AVC_STATUS);
 }
 
+static n3_osd_config avc_osd_cfg;
+static n3_custom_font_store avc_font_store;
+static uint64_t avc_osd_start_us;
+
 static void avc_render(buffer *b, const avc_raw *r, unsigned seq, int wide, int osd, uint64_t *ts_us) {
     static uint32_t canvas[CANVAS_W * CANVAS_H];
     static ui_list ui;
@@ -381,9 +385,25 @@ static void avc_render(buffer *b, const avc_raw *r, unsigned seq, int wide, int 
     *ts_us = sl.ts_us ? sl.ts_us : now_us();
     ui.areas = ui.count = 0;
     if (osd) {
-        char line[64];
-        snprintf(line, sizeof line, "Analog  %u MHz  %d dB", r->freq_mhz, r->signal_db);
-        ui_banner(&ui, line);
+        if (avc_osd_cfg.mode >= OSD_MODE_CUSTOM) {
+            n3_menu dm = { .page = MP_CLOSED };
+            hud_view dh = {
+                .bars = r->signal_db >= -45 ? 4 : r->signal_db >= -55 ? 3 : r->signal_db >= -62 ? 2 : r->signal_db >= -68 ? 1 : 0,
+                .warn = WARN_NONE, .card = 0
+            };
+            int elapsed = *ts_us >= avc_osd_start_us ? (int)((*ts_us - avc_osd_start_us) / 1000000ULL) : 0;
+            ui_view uv = {
+                .menu = &dm, .hud = &dh, .channel = "REC", .mhz = r->freq_mhz, .db = r->signal_db,
+                .rec_s = elapsed, .goggles_mv = 0, .status_line = 1,
+                .osd_mode = avc_osd_cfg.mode, .flight_s = elapsed,
+                .osd_cfg = &avc_osd_cfg, .value = { [SET_ANTENNA] = "Quad" }
+            };
+            ui_draw(&ui, &uv);
+        } else {
+            char line[64];
+            snprintf(line, sizeof line, "Analog  %u MHz  %d dB", r->freq_mhz, r->signal_db);
+            ui_banner(&ui, line);
+        }
     }
     if (sl.fmt & SHM3_FMT_YUV) {
         live_overlay ov = { .strip = { .canvas = canvas }, .ui = &ui };
@@ -569,6 +589,12 @@ static int avc_run(int synth, int wide, int osd) {
     wr.quiet = synth;
     wr.beat = now_us();
     cap.osd = osd;
+    avc_osd_start_us = wr.beat;
+    if (osd) {
+        (void)n3_osd_load_conf_file(&avc_osd_cfg, OSD_CONF_PATH);
+        if (n3_custom_font_load_file(&avc_font_store, OSD_CUSTOM_FONT_PATH))
+            ui_active_custom_font = &avc_font_store.pack;
+    }
     if (pthread_create(&wr.thread, NULL, avc_writer_main, NULL)) {
         avc_close(f, &wr.original);
         avc_status(0, "error:thread");

@@ -13,6 +13,7 @@ typedef enum { SET_ASPECT, SET_SATURATION, SET_BW, SET_STANDARD, SET_STATUS_LINE
                SET_BRIGHTNESS, SET_CONTRAST, SET_SHARPNESS, SET_GAMMA, SET_DESPIKE, SET_MONO_COMB,
                /* Advanced: radio bandwidth for the next start, and the two weak-signal decoder filters */
                SET_RF_BW, SET_CHROMA_SMOOTH, SET_WEAK_ADAPT,
+               SET_PHONE_STREAM, SET_ANALOG_BOOST,
                SET_COUNT } menu_setting_t;
 typedef enum { ACT_NONE, ACT_TUNE, ACT_SCAN, ACT_LEAVE, ACT_RECORD, ACT_SET,
                ACT_CLIPS_LIST, ACT_CLIP_STEP, ACT_CLIP_PLAY } menu_act_t;
@@ -52,9 +53,10 @@ enum { ROW_CLIPS = SET_COUNT };
 /* A page with more than MENU_PAGE_ROWS rows scrolls (menu_first_row). */
 static const uint8_t k_menu_picture[] = { SET_ASPECT, SET_SATURATION, SET_BRIGHTNESS, SET_CONTRAST, SET_SHARPNESS,
                                           SET_BW, SET_STANDARD, SET_STATUS_LINE };
-static const uint8_t k_menu_recordings[] = { SET_FORMAT, ROW_CLIPS };
+static const uint8_t k_menu_recordings[] = { SET_FORMAT, ROW_CLIPS, SET_PHONE_STREAM };
 static const uint8_t k_menu_advanced[] = { SET_DECODER, SET_AUTOLEVEL, SET_GAMMA, SET_DESPIKE, SET_MONO_COMB,
-                                           SET_CHROMA_SMOOTH, SET_WEAK_ADAPT, SET_ANTENNA, SET_RF_BW, SET_VSIGN };
+                                           SET_CHROMA_SMOOTH, SET_WEAK_ADAPT, SET_ANTENNA, SET_RF_BW, SET_VSIGN,
+                                           SET_ANALOG_BOOST };
 enum { MAIN_RECORD, MAIN_CHANNEL, MAIN_SCAN, MAIN_PICTURE, MAIN_RECORDINGS, MAIN_ADVANCED, MAIN_LEAVE, MAIN_ROWS };
 
 /* Rows Up and Down move through. The channel page has its own cursor; the others have no rows. */

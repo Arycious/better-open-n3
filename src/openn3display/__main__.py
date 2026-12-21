@@ -31,6 +31,8 @@ def main() -> int:
         "analog-scan",
         "analog-synth",
         "analog-dvr",
+        "osd-presets",
+        "osd-sync",
         "--help",
         "-h",
         "--version",

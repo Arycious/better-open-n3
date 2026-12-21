@@ -784,6 +784,7 @@ static void send_analog_cmd(const char *cmd_path, const char *line)
 }
 
 #include "n3_dvr.h"
+#include "n3_ext_bridge.h"
 
 /* ---- Readings for the HUD ----
  * The status file, the scan report and DJI's log are read on a background thread. */
@@ -887,6 +888,7 @@ static void *ui_reader_main(void *arg)
             log_at = now_us() + (log_reads++ ? 30000000ULL : 5000000ULL);
         }
         r.goggles_mv = batt_mv(&batt, now_us());
+        n3_ext_bg_poll();
         pthread_mutex_lock(&reader.lock);
         reader.r = r;
         pthread_mutex_unlock(&reader.lock);
@@ -1189,7 +1191,9 @@ static void apply_setting(input_ctl_t *ic, menu_setting_t set, int delta)
         send_analog_cmd(ic->cmd_path, cmd);
         break;
     case SET_STATUS_LINE:
-        ic->show_osd = !ic->show_osd;
+    case SET_PHONE_STREAM:
+    case SET_ANALOG_BOOST:
+        (void)n3_ext_handle_setting(ic, set, delta);
         break;
     case SET_FORMAT:
         if (!worker && !avi_active) dvr_mode = (dvr_mode + 3 + delta) % 3;
@@ -1415,7 +1419,7 @@ static ui_view ui_now(input_ctl_t *ic, const sdr_shm3_t *shm, uint64_t frame_age
     picture_adj_text(bright, sizeof bright, ic->brightness);
     picture_adj_text(contr, sizeof contr, ic->contrast);
     picture_adj_text(gam, sizeof gam, ic->gamma);
-    return (ui_view){
+    ui_view out_v = (ui_view){
         .menu = &ic->menu, .hud = &hud, .channel = ic->chan.name, .mhz = ic->chan.mhz, .db = shm->signal_db,
         .searching = scanning ? shm->freq_mhz : 0,
         .rec_s = worker ? (int)((now - started) / 1000000u)
@@ -1437,10 +1441,14 @@ static ui_view ui_now(input_ctl_t *ic, const sdr_shm3_t *shm, uint64_t frame_age
         },
         .anim_ms = (unsigned)(now / 1000u),
     };
+    n3_ext_augment_view(ic, &out_v, now);
+    return out_v;
 }
 
 int main(int argc, char **argv)
 {
+    if (argc >= 2 && !strcmp(argv[1], "--field-stream"))
+        _exit(n3_field_stream_cli_main(argc, argv));
     if (argc == 2 && !strcmp(argv[1], "--avc-test"))
         _exit(avc_run(1, 1, 0));
     if (argc == 4 && !strcmp(argv[1], "--avc"))
@@ -1587,9 +1595,11 @@ int main(int argc, char **argv)
             plane, synth_test ? "synth-test" : shm_path);
 
     input_ctl_t ic = {0};
+    n3_ext_init(shm_path, cmd_path, !no_osd);
     input_init(&ic, cmd_path, init_band, init_ch, !no_osd);
     if (!synth_test) {
         load_and_apply_analog_conf(&ic, cli_band_set, cli_ch_set);
+        n3_ext_load_startup_conf(&ic);
         ui_reader_start();
     }
     menu_init(&ic.menu, ic.band_idx, ic.ch_idx, now_us());
@@ -1815,7 +1825,7 @@ int main(int argc, char **argv)
                              staged.w == sw && staged.h == sh && staged.stride == sstride &&
                              staged.fmt == sfmt && staged.aspect == ic.aspect_16_9);
             live_overlay overlay = { .strip = { .canvas = work_canvas }, .ui = &ui };
-            ui_rows = overlay_first_row(ui.area, ui.areas, PRESTAGE_ROWS);
+            ui_rows = overlay_first_row(ui.area, ui.areas, n3_ext_prestage_limit(PRESTAGE_ROWS, DISP_H));
             if (staged_ok && staged.done_y - ui_rows > RESTAGE_MAX) staged_ok = 0;
             int y_from = staged_ok ? staged.done_y : 0;
             uint32x4_t alpha = vdupq_n_u32(0);
@@ -1904,6 +1914,7 @@ int main(int argc, char **argv)
                     inflight, n_rec ? (unsigned)(rec_sum / n_rec) : 0u, n_rec,
                     rec_min == UINT64_MAX ? 0u : (unsigned)rec_min, (unsigned)lat50, (unsigned)lat95, dl);
             exp_disp_latest_update();
+            n3_ext_update_vop_policy(&g_dl, exp_disp_latest_read(), n_rec, rec_min);
             t_report = now;
         }
     }

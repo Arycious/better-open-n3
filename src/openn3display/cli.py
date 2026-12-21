@@ -11,6 +11,16 @@ import sys
 from . import __version__
 from .analog import AnalogController
 from .config import VALID_ENCODER_MODES, VALID_TRANSPORT_MODES, StreamConfig, load_settings
+from .custom_osd import (
+    OSD_PRESET_CATALOG,
+    compile_builtin_font,
+    compile_custom_font_file,
+    load_local_osd_config,
+    local_osd_font_path,
+    make_preset_config,
+    save_local_osd_config,
+    sync_osd_to_goggles,
+)
 from .device import DeviceController
 from .gpu_probe import detect_best_encoder
 from .install import Installer, steps
@@ -110,6 +120,17 @@ def main(argv: list[str] | None = None) -> int:
     p_advr.add_argument("--clip", help="Remote path reported by analog-dvr list")
     p_advr.add_argument("--format", choices=["auto", "avi", "mp4", "mp4-osd"], default="auto",
                         help="auto records MP4, then AVI if MP4 fails. Every format needs an SD card in the goggles")
+
+    sub.add_parser("osd-presets", help="List the 10 built-in Custom OSD FPV and aviation presets")
+    p_osd = sub.add_parser("osd-sync", help="Configure Custom OSD, custom font, Analog boost, and field phone stream")
+    p_osd.add_argument("--preset", type=int, choices=range(1, 11), default=None, help="Apply preset 1..10")
+    p_osd.add_argument("--callsign", default=None, help="Pilot callsign (up to 24 ASCII chars)")
+    p_osd.add_argument("--craft", default=None, help="Craft name / custom text")
+    p_osd.add_argument("--font-file", default=None, help="Custom font file (.ttf, .otf, Betaflight .mcm, or .n3font)")
+    p_osd.add_argument("--boost", type=int, choices=range(0, 4), default=None, help="Analog latency/quality boost profile (0..3)")
+    p_osd.add_argument("--field-stream", choices=["on", "off"], default=None, help="Enable standalone on-goggles phone stream (:8080)")
+    p_osd.add_argument("--field-fps", type=int, default=None, help="Phone stream target FPS (5..60)")
+    p_osd.add_argument("--local-only", action="store_true", help="Save locally without pushing over ADB")
 
     args = ap.parse_args(argv)
     cfg = load_settings()
@@ -328,6 +349,66 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"ERROR: the DJI screen didn't come back: {why}", file=sys.stderr)
 
         return 0 if screen_back and (stats is None or stats.frames > 0) else 1
+
+    if args.cmd == "osd-presets":
+        for p in OSD_PRESET_CATALOG:
+            print(f"{p.index:2d}. {p.name:<22} - {p.subtitle} (font: {p.recommended_font})")
+        return 0
+
+    if args.cmd == "osd-sync":
+        ocfg = load_local_osd_config()
+        if args.preset is not None:
+            ocfg = make_preset_config(
+                args.preset,
+                callsign=args.callsign if args.callsign is not None else ocfg.callsign,
+                craft=args.craft if args.craft is not None else ocfg.craft,
+                keep_stream=(ocfg.field_stream_enabled, ocfg.field_stream_port, ocfg.field_stream_fps, ocfg.field_stream_osd),
+            )
+        if args.callsign is not None:
+            ocfg.callsign = args.callsign
+        if args.craft is not None:
+            ocfg.craft = args.craft
+        if args.boost is not None:
+            ocfg.analog_boost = max(0, min(3, args.boost))
+        if args.field_stream is not None:
+            ocfg.field_stream_enabled = args.field_stream == "on"
+        if args.field_fps is not None:
+            ocfg.field_stream_fps = max(5, min(60, args.field_fps))
+
+        font_bytes: bytes | None = None
+        if args.font_file:
+            pack = compile_custom_font_file(args.font_file)
+            font_bytes = pack.data
+            ocfg.font_source = pack.family_name
+            ocfg.use_custom_font = True
+            local_osd_font_path().parent.mkdir(parents=True, exist_ok=True)
+            local_osd_font_path().write_bytes(font_bytes)
+            print(f"Compiled custom font '{pack.family_name}' ({len(font_bytes)} bytes)")
+        elif args.preset is not None:
+            rec = OSD_PRESET_CATALOG[args.preset - 1].recommended_font
+            ocfg.font_source = rec
+            pack_b = compile_builtin_font(rec)
+            if pack_b is not None:
+                font_bytes = pack_b.data
+                ocfg.use_custom_font = True
+                local_osd_font_path().parent.mkdir(parents=True, exist_ok=True)
+                local_osd_font_path().write_bytes(font_bytes)
+        elif local_osd_font_path().is_file() and ocfg.use_custom_font:
+            font_bytes = local_osd_font_path().read_bytes()
+
+        save_local_osd_config(ocfg)
+        if args.local_only:
+            print("Saved Custom OSD locally.")
+            return 0
+        dev = DeviceController(cfg, on_log=print)
+        if cfg.auto_enable_adb:
+            ok_adb, msg_adb = dev.enable_adb_session()
+            if not ok_adb:
+                print(f"FAILED: {msg_adb}")
+                return 1
+        ok, msg = sync_osd_to_goggles(dev, ocfg, font_bytes)
+        print(("OK: " if ok else "FAILED: ") + msg)
+        return 0 if ok else 1
 
     return 0
 

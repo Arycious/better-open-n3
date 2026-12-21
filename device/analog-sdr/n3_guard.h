@@ -289,7 +289,10 @@ static int lease_want(int lock_state, time_t age, const char *token, unsigned lo
 
 #ifndef N3_GUARD_TEST
 #include <errno.h>
+#include <stdlib.h>
 #include <sys/file.h>
+#define N3_DJI_TAP_ENABLE_HOOK 1
+#include "n3_dji_tap.h"
 static int lease_lock_state(int fd) {
     if (!flock(fd, LOCK_EX | LOCK_NB)) {
         flock(fd, LOCK_UN);
@@ -318,7 +321,7 @@ static int read_lease(char token[96]) {
 static void *guard_loop(void *unused) {
     (void)unused;
     char token[96], owner[96] = {0};
-    unsigned tick = 0, misses = 0;
+    unsigned tick = 0, tap_tick = 0, misses = 0;
     while (1) {
         int want = read_lease(token);
         pthread_mutex_lock(&ui_lock);
@@ -346,6 +349,7 @@ static void *guard_loop(void *unused) {
                 strcpy(owner, token);
                 active = 1;
                 tick = 0;
+                n3_dji_tap_poll_want(0);
             }
         }
         if (active && !(tick++ % 10)) {
@@ -357,8 +361,11 @@ static void *guard_loop(void *unused) {
                     rename(ACK ".tmp", ACK);
             }
         }
+        int cur_active = active;
         pthread_mutex_unlock(&ui_lock);
-        usleep(active ? 50000 : 100000);
+        if (!(tap_tick++ % 3))
+            n3_dji_tap_poll_want(!cur_active && !want && access(PATH_NO_MENU, F_OK) != 0);
+        usleep(cur_active ? 50000 : 100000);
     }
     return NULL;
 }

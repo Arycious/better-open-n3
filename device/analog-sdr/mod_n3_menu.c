@@ -52,6 +52,7 @@
 #define ID_ANALOG_REC     0x407
 #define ID_ANALOG_STATUS  0x408
 #define ID_ANALOG_TEST    0x409
+#define ID_ANALOG_STREAM  0x40A
 #define ID_OPTIONS        0x010   /* added to a list row's id: its page of options */
 
 /* Row types, from DuThemedControlsMenuItemProvider_NewItem */
@@ -70,6 +71,7 @@ enum { ROW_LABEL = 0x00, ROW_SWITCH = 0x02, ROW_LIST = 0x03, ROW_SUBMENU = 0x04,
 #define PATH_MENU_LOG     "/data/local/tmp/odji/n3_menu.log"
 #define PATH_CHOICE_CONF  "/data/dji/analog/choice.conf"
 #define PATH_ANALOG_CONF  "/data/dji/analog/analog.conf"
+#define PATH_OSD_CONF     "/data/dji/analog/osd.conf"
 
 #include "n3_conf.h"
 
@@ -139,6 +141,7 @@ static uint64_t g_ds_vmt_ch[VMT_DS_QWORDS];
 static uint64_t g_ds_vmt_shape[VMT_DS_QWORDS];
 static uint64_t g_ds_vmt_rec[VMT_DS_QWORDS];
 static uint64_t g_ds_vmt_status[VMT_DS_QWORDS];
+static uint64_t g_ds_vmt_stream[VMT_DS_QWORDS];
 static uint64_t g_ds_vmt_obj[VMT_DS_QWORDS];
 
 static int g_sel_band = 0; /* R */
@@ -375,6 +378,16 @@ static void set_status(void *obj, int val)
 static int get_status_idx(void *obj) { return !get_status(obj); }
 static void set_status_idx(void *obj, int val) { set_status(obj, val == 0); }
 
+static int get_stream(void *obj) { (void)obj; return conf_get_int(PATH_OSD_CONF, "field_stream", 1) != 0; }
+static void set_stream(void *obj, int val)
+{
+    (void)obj;
+    (void)mkdir("/data/dji/analog", 0755);
+    (void)conf_set_int(PATH_OSD_CONF, "field_stream", val != 0);
+}
+static int get_stream_idx(void *obj) { return !get_stream(obj); }
+static void set_stream_idx(void *obj, int val) { set_stream(obj, val == 0); }
+
 static void *make_ds(uint64_t *dst_vmt, void *fn_size, void *fn_name)
 {
     memcpy(dst_vmt, g_vmt_selds, sizeof(uint64_t) * VMT_DS_QWORDS);
@@ -413,6 +426,8 @@ static const struct {
       (void *)get_rec, (void *)set_rec },
     { ID_ANALOG_STATUS, "Status line", g_ds_vmt_status, (void *)ds_status_size, (void *)ds_status_name,
       (void *)get_status_idx, (void *)set_status_idx },
+    { ID_ANALOG_STREAM, "Stream screen", g_ds_vmt_stream, (void *)ds_status_size, (void *)ds_status_name,
+      (void *)get_stream_idx, (void *)set_stream_idx },
 };
 
 /* Each SubMenuSelectorMenuItem (ROW_LIST) MUST have a child submenu containing a
@@ -488,6 +503,10 @@ static void hook_define_menu(void *tree)
         g_add_item2(sub_analog, g_ew_str("Status line"), ID_ANALOG_STATUS);
     else
         add_list(sub_analog, "Status line", ID_ANALOG_STATUS);
+    if (g_switch4)
+        g_add_item2(sub_analog, g_ew_str("Stream screen"), ID_ANALOG_STREAM);
+    else
+        add_list(sub_analog, "Stream screen", ID_ANALOG_STREAM);
     if (g_action4) g_add_item2(sub_analog, g_ew_str("Test picture"), ID_ANALOG_TEST);
     mlog("Appended native Settings > Analog menu with RadioGroup submenus!");
 }
@@ -507,6 +526,10 @@ static void *hook_menu_item_data(void *coll, int id)
     if (id == ID_ANALOG_STATUS && g_switch4) {
         ew_ref_t ref = { make_obj(), (void *)get_status, (void *)set_status };
         return g_switch4(coll, g_ew_str("Status line"), ROW_SWITCH, &ref, NULL, NULL);
+    }
+    if (id == ID_ANALOG_STREAM && g_switch4) {
+        ew_ref_t ref = { make_obj(), (void *)get_stream, (void *)set_stream };
+        return g_switch4(coll, g_ew_str("Stream screen"), ROW_SWITCH, &ref, NULL, NULL);
     }
     for (size_t i = 0; i < sizeof k_lists / sizeof k_lists[0]; i++) {
         if ((id & ~ID_OPTIONS) != k_lists[i].id) continue;
@@ -594,11 +617,17 @@ __attribute__((constructor))
 static void mod_n3_menu_init(void)
 {
     if (g_inited) return;
-    int resolved = guard_resolve();
-    /* Only activate inside dji_glasses */
+    /* Only activate inside dji_glasses (full menu + guard) or dji_media_server (VIDEO0 tap only) */
     char exe[128] = {0};
     ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
-    if (n <= 0 || !strstr(exe, "dji_glasses")) return;
+    if (n <= 0) return;
+    if (strstr(exe, "dji_media_server")) {
+        g_inited = 1;
+        n3_dji_tap_start_media_mode();
+        return;
+    }
+    if (!strstr(exe, "dji_glasses")) return;
+    int resolved = guard_resolve();
 
     g_inited = 1;
     if (!check_crash_guard()) return;
