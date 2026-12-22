@@ -576,7 +576,17 @@ static void test_warn_icons_sd_and_mbps(void)
     }
     CHECK(saw_bolt && saw_sd && saw_mbps && saw_batt_pct);
 
-    /* LAND NOW (6500 mV -> Skull icon) + REC with SD remaining */
+    /* Verify blink-off phase hides icon cleanly */
+    v.anim_ms = 600;
+    ui_draw(&list, &v);
+    int saw_bolt_off = 0;
+    for (unsigned i = 0; i < list.count; i++) {
+        if (list.item[i].text == 3) saw_bolt_off = 1;
+    }
+    CHECK(!saw_bolt_off);
+
+    /* LAND NOW (6500 mV -> 96x96 Skull icon) + REC with SD remaining */
+    v.anim_ms = 0;
     v.batt_mv = 6500;
     v.rec_s = 84;
     ui_draw(&list, &v);

@@ -1244,42 +1244,28 @@ static void n3_osd_draw_wicon(ui_list *l, int px, int py, int wicon_id, uint32_t
 
 static void n3_osd_draw_warn_banner(ui_list *l, const ui_view *v, const n3_osd_config *cfg, uint8_t font_flag)
 {
+    (void)font_flag;
     if (v->menu->page != MP_CLOSED || v->searching || v->hud->card || v->batt_mv <= 0) return;
     const int is_land = v->batt_mv <= 6600;
     const int is_low  = !is_land && v->batt_mv <= cfg->low_batt_mv;
     if (!is_land && !is_low) return;
 
-    const int cells = n3_osd_batt_cells(v->batt_mv);
-    const int cell_cv = (v->batt_mv / cells + 5) / 10;
-    char msg[40];
-    snprintf(msg, sizeof msg, is_land ? "LAND NOW %d.%02dV/C" : "LOW BATT %d.%02dV/C",
-             cell_cv / 100, cell_cv % 100);
+    /* Clean blinking icon-only alert (faster urgent blink for Skull / Land Now) */
+    const unsigned on_phase = is_land ? ((v->anim_ms % 440u) < 270u) : ((v->anim_ms % 850u) < 520u);
+    if (!on_phase) return;
 
-    const ui_font_pack *fp = (font_flag & UI_FLAG_CUSTOM_FONT) ? ui_active_custom_font : NULL;
-    const int tw = ui_text_width_ex(UI_LARGE, msg, fp);
-    const int icon_u = (N3_WARN_ICON_W + UI_SCALE - 1) / UI_SCALE; /* 18 units */
-    const int pad = 8, gap = 6;
-    const int bw = pad + icon_u + gap + tw + pad;
-    const int bh = 28;
-    const int bx = 320 - bw / 2;
-    const int by = 46; /* cleanly above reticle #32 and side bars */
-
-    const int pulse = ((v->anim_ms / 380u) & 1u) != 0;
-    const uint32_t pri_col = is_land ? (pulse ? 0xFFFF3838u : 0xFFD92626u) : (pulse ? 0xFFFF802Au : 0xFFE56E1Fu);
+    const uint32_t pri_col = is_land ? 0xFFFF3838u : 0xFFFF802Au;
     const uint32_t hi_col  = is_land ? 0xFFFFFFFFu : 0xFFFFE66Du;
-    const uint32_t bg_col  = is_land ? 0xFF1F0A0Au : 0xFF1E1308u;
 
-    ui_round(l, bx, by, bw, bh, bg_col);
-    n3_osd_unit_line_h(l, bx + 3, by, bw - 6, 3, pri_col);
-    n3_osd_unit_line_h(l, bx + 3, by + bh - 1, bw - 6, 3, pri_col);
+    const int ipx = ((int)CANVAS_W * UI_SCALE - N3_WARN_ICON_W) / 2;
+    int ipy = 780; /* bottom-center directly above BRIGHT */
+    if (cfg->el[OSD_EL_CALLSIGN].on && cfg->el[OSD_EL_CALLSIGN].y >= 250) {
+        ipy = cfg->el[OSD_EL_CALLSIGN].y * UI_SCALE - N3_WARN_ICON_H - 16;
+        if (ipy < 640) ipy = 640;
+    }
 
-    const int ipx = (bx + pad) * UI_SCALE;
-    const int ipy = by * UI_SCALE + (bh * UI_SCALE - N3_WARN_ICON_H) / 2;
     n3_osd_draw_wicon(l, ipx, ipy, is_land ? N3_WICON_SKULL_PRI : N3_WICON_BOLT_PRI, pri_col);
     n3_osd_draw_wicon(l, ipx, ipy, is_land ? N3_WICON_SKULL_HI  : N3_WICON_BOLT_HI,  hi_col);
-
-    const uint8_t fl = (uint8_t)(font_flag | UI_FLAG_OUTLINE);
-    ui_text_styled(l, bx + pad + icon_u + gap, by + 21, UI_LARGE, msg, pri_col, fl);
 }
 
 static void n3_osd_fmt_sd_min(char *out, size_t cap, int free_min, int short_form)
