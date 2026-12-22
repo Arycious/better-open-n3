@@ -1322,10 +1322,10 @@ static void n3_osd_draw_warn_banner(ui_list *l, const ui_view *v, const n3_osd_c
     const uint32_t hi_col  = is_land ? 0xFFFFFFFFu : 0xFFFFE66Du;
 
     const int ipx = ((int)CANVAS_W * UI_SCALE - N3_WARN_ICON_W) / 2;
-    int ipy = 754; /* bottom-center directly above BRIGHT */
+    int ipy = 708; /* slightly higher above BRIGHT, well below center reticle */
     if (cfg->el[OSD_EL_CALLSIGN].on && cfg->el[OSD_EL_CALLSIGN].y >= 250) {
-        ipy = cfg->el[OSD_EL_CALLSIGN].y * UI_SCALE - N3_WARN_ICON_H - 14;
-        if (ipy < 610) ipy = 610;
+        ipy = cfg->el[OSD_EL_CALLSIGN].y * UI_SCALE - N3_WARN_ICON_H - 60;
+        if (ipy < 590) ipy = 590;
     }
 
     n3_osd_draw_wicon(l, ipx, ipy, is_land ? N3_WICON_SKULL_PRI : N3_WICON_BOLT_PRI, pri_col);
