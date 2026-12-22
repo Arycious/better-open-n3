@@ -380,11 +380,11 @@ static void test_field_stream_http_loopback(void)
     CHECK(pthread_create(&th, NULL, srv_worker, &sc) == 0);
     n3_sleep_ms(60);
 
-    uint8_t *resp = (uint8_t *)malloc(512 * 1024);
+    uint8_t *resp = (uint8_t *)malloc(768 * 1024);
     CHECK(resp != NULL);
 
     /* 1. GET / -> offline WebApp HTML with zero external CDNs */
-    size_t n = http_req_loopback(port, "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n", resp, 512 * 1024);
+    size_t n = http_req_loopback(port, "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n", resp, 768 * 1024);
     CHECK(n > 1000 && strstr((char *)resp, "200 OK") != NULL);
     CHECK(strstr((char *)resp, "OpenN3 Live") != NULL);
     CHECK(strstr((char *)resp, "https://") == NULL && strstr((char *)resp, "http://") == NULL);
@@ -393,25 +393,25 @@ static void test_field_stream_http_loopback(void)
     const char *post_osd =
         "POST /api/osd HTTP/1.1\r\nHost: localhost\r\nContent-Length: 43\r\n\r\n"
         "mode=8&callsign=DOMINIK&craft=5in&reticle=4";
-    n = http_req_loopback(port, post_osd, resp, 512 * 1024);
+    n = http_req_loopback(port, post_osd, resp, 768 * 1024);
     CHECK(n > 0 && strstr((char *)resp, "{\"ok\":true}") != NULL);
 
     /* 3. GET /api/status -> reflects updated Fighter HUD mode (8) & DOMINIK */
-    n = http_req_loopback(port, "GET /api/status HTTP/1.1\r\nHost: localhost\r\n\r\n", resp, 512 * 1024);
+    n = http_req_loopback(port, "GET /api/status HTTP/1.1\r\nHost: localhost\r\n\r\n", resp, 768 * 1024);
     CHECK(n > 0 && strstr((char *)resp, "\"osd_mode\":8") != NULL);
     CHECK(strstr((char *)resp, "\"callsign\":\"DOMINIK\"") != NULL);
 
     /* 4. POST /api/tune -> appends tune command to analog.cmd */
     const char *post_tune =
         "POST /api/tune HTTP/1.1\r\nHost: localhost\r\nContent-Length: 11\r\n\r\nband=F&ch=4";
-    n = http_req_loopback(port, post_tune, resp, 512 * 1024);
+    n = http_req_loopback(port, post_tune, resp, 768 * 1024);
     CHECK(n > 0 && strstr((char *)resp, "200 OK") != NULL);
     char cmd_buf[256] = "";
     CHECK(conf_read("fs_test_analog.cmd", cmd_buf) > 0);
     CHECK(strstr(cmd_buf, "set-mode analog band F ch 4 freq 5800") != NULL);
 
-    /* 5. GET /frame.jpg?osd=1 -> valid 960x540 qHD baseline JFIF JPEG (SOI + SOF0 960x540 + EOI) */
-    n = http_req_loopback(port, "GET /frame.jpg?osd=1 HTTP/1.1\r\nHost: localhost\r\n\r\n", resp, 512 * 1024);
+    /* 5. GET /frame.jpg?osd=1 -> valid 1280x720 HD baseline JFIF JPEG (SOI + SOF0 1280x720 + EOI) */
+    n = http_req_loopback(port, "GET /frame.jpg?osd=1 HTTP/1.1\r\nHost: localhost\r\n\r\n", resp, 768 * 1024);
     const char *hdr_end = strstr((char *)resp, "\r\n\r\n");
     CHECK(hdr_end != NULL);
     const uint8_t *jbody = (const uint8_t *)(hdr_end + 4);
@@ -436,15 +436,15 @@ static void test_field_stream_http_loopback(void)
     /* 6. POST /api/boost -> live update Analog Latency & Quality Boost profile */
     const char *post_boost =
         "POST /api/boost HTTP/1.1\r\nHost: localhost\r\nContent-Length: 9\r\n\r\nprofile=2";
-    n = http_req_loopback(port, post_boost, resp, 512 * 1024);
+    n = http_req_loopback(port, post_boost, resp, 768 * 1024);
     CHECK(n > 0 && strstr((char *)resp, "{\"ok\":true}") != NULL);
-    n = http_req_loopback(port, "GET /api/status HTTP/1.1\r\nHost: localhost\r\n\r\n", resp, 512 * 1024);
+    n = http_req_loopback(port, "GET /api/status HTTP/1.1\r\nHost: localhost\r\n\r\n", resp, 768 * 1024);
     CHECK(n > 0 && strstr((char *)resp, "\"boost_profile\":2") != NULL);
     CHECK(strstr((char *)resp, "\"video_source\":\"5.8G Analog\"") != NULL);
 
     /* 7. GET /stream.mjpeg?osd=1&fps=60 -> multipart MJPEG boundary stream */
     g_fake_shm.commit_seq = 2;
-    n = http_req_loopback(port, "GET /stream.mjpeg?osd=1&fps=60 HTTP/1.1\r\nHost: localhost\r\n\r\n", resp, 512 * 1024);
+    n = http_req_loopback(port, "GET /stream.mjpeg?osd=1&fps=60 HTTP/1.1\r\nHost: localhost\r\n\r\n", resp, 768 * 1024);
     CHECK(n > 4000 && strstr((char *)resp, "multipart/x-mixed-replace; boundary=n3frame") != NULL);
     CHECK(strstr((char *)resp, "--n3frame\r\nContent-Type: image/jpeg") != NULL);
 

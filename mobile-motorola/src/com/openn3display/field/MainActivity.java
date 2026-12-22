@@ -81,7 +81,7 @@ public class MainActivity extends Activity {
     private static final byte[] PKT_MAGIC = "N3F1PKT!".getBytes(StandardCharsets.US_ASCII);
     private static final int PKT_HDR_LEN = 28;
     private static final int PKT_CHUNK_MAX = 8100;
-    private static final int PKT_MAX_FRAME = 512 * 1024;
+    private static final int PKT_MAX_FRAME = 768 * 1024;
     private static final int FLAG_JPEG = 0;
     private static final int FLAG_STATUS = 1;
 
