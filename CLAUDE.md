@@ -1,5 +1,7 @@
 # OpenN3Display — Claude Code Project Guide
 
+> **⚠️ MANDATORY FIRST READ: [docs/ENGINEERING_PLAYBOOK.md](docs/ENGINEERING_PLAYBOOK.md)**, before any research, bugfix, architecture decision or release: our real mistakes, the research protocol, what "live-verified" means, and the pre-release gate.
+
 > **Target hardware:** DJI Goggles N3 (`ro.product.device = e3t_zv300`, external fw `01.00.0900` / `01.00.09.00`, Sparrow2 `za530_lite`) on **Windows x64 (PowerShell 5.1)**.
 > **Repo state:** Hobbyist open-source (GPL-3.0-or-later) 25–30 ms Windows-to-goggles `VIDEO0` PC streamer + **receive-only** 5.8 GHz analog FM/CVBS receiver (**v0.6.2**: 60 FPS, coherent 4-antenna `QUAD4R` at 10 MHz by default, 20 MHz `AUTO` option, optional hardware `vc8000e` MP4 / MJPEG-AVI DVR, optional native `Settings > Analog` menu & guarded 5D joystick UI with Barlow tile menu).
 

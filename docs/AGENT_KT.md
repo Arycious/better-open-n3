@@ -1,5 +1,7 @@
 # OpenN3Display — Expert Knowledge Transfer & Reverse-Engineering Playbook
 
+> **⚠️ MANDATORY FIRST READ: [ENGINEERING_PLAYBOOK.md](ENGINEERING_PLAYBOOK.md)**, before any research, bugfix, architecture decision or release: our real mistakes, the research protocol, what "live-verified" means, and the pre-release gate.
+
 > **Audience:** Developers and AI agents picking up **OpenN3Display** on **DJI Goggles N3 (`ro.product.device = e3t_zv300`, external fw `01.00.0900` / `01.00.09.00`)** on **Windows (PowerShell 5.1)**.
 > **Goal:** Transfer the complete operational, hardware, firmware, display, and debugging expertise acquired from initial `VIDEO0` bring-up (`v0.1.0`) through the UI guard, MP4 recording, the guided install, the DC tracker (`22e259f`, ANALOG_RESEARCH §33.7) and the coherent 4-antenna receiver of **v0.6.2** (ANALOG_RESEARCH §39) — so future work stays **non-blocking, reversible, and empirically grounded**.
 
