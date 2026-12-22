@@ -1462,7 +1462,7 @@ static void n3_custom_osd_draw(ui_list *l, const ui_view *v, const void *cfg_ptr
         uint32_t scol = (v->phone_clients > 0 || v->stream_kbps > 0) ? 0xFF4CC38Au : cfg->accent_color;
         if (v->stream_kbps > 0) {
             int mb10 = (v->stream_kbps + 50) / 100;
-            snprintf(buf, sizeof buf, "%d.%d MBPS", mb10 / 10, mb10 % 10);
+            snprintf(buf, sizeof buf, "%d.%d MB", mb10 / 10, mb10 % 10);
             if (v->stream_kbps <= 30000) {
                 /* Progressive blink: starts slow at 30 MBPS (1400 ms) and accelerates down to 220 ms <= 2 MBPS */
                 int clamped = v->stream_kbps < 2000 ? 2000 : v->stream_kbps;

@@ -572,7 +572,7 @@ static void test_warn_icons_sd_and_mbps(void)
         if (list.item[i].text == 3 && (uint8_t)list.item[i].s[0] == N3_WICON_BOLT_PRI) saw_bolt = 1;
         if (list.item[i].text == 4 && (uint8_t)list.item[i].s[0] == N3_HICON_SD_PRI) saw_sd = 1;
         if (list.item[i].text == 4 && (uint8_t)list.item[i].s[0] == N3_HICON_BATT_PRI) saw_hicon = 1;
-        if (list.item[i].text == 1 && strstr(list.item[i].s, "14.2 MBPS")) saw_mbps = 1;
+        if (list.item[i].text == 1 && strstr(list.item[i].s, "14.2 MB")) saw_mbps = 1;
         if (list.item[i].text == 1 && strstr(list.item[i].s, "24%")) saw_batt_pct = 1;
     }
     CHECK(saw_bolt && saw_sd && saw_mbps && saw_batt_pct && saw_hicon);
@@ -593,7 +593,7 @@ static void test_warn_icons_sd_and_mbps(void)
     ui_draw(&list, &v);
     int saw_steady_35 = 0;
     for (unsigned i = 0; i < list.count; i++)
-        if (list.item[i].text == 1 && strstr(list.item[i].s, "35.0 MBPS")) saw_steady_35 = 1;
+        if (list.item[i].text == 1 && strstr(list.item[i].s, "35.0 MB")) saw_steady_35 = 1;
     CHECK(saw_steady_35);
 
     /* At 5.0 Mbps (period ~346 ms, on_ms ~214 ms), anim_ms=260 must be in blink-OFF phase */
@@ -602,7 +602,7 @@ static void test_warn_icons_sd_and_mbps(void)
     ui_draw(&list, &v);
     int saw_5_off = 0;
     for (unsigned i = 0; i < list.count; i++)
-        if (list.item[i].text == 1 && strstr(list.item[i].s, "5.0 MBPS")) saw_5_off = 1;
+        if (list.item[i].text == 1 && strstr(list.item[i].s, "5.0 MB")) saw_5_off = 1;
     CHECK(!saw_5_off);
 
     /* At 30.0 Mbps (period 1400 ms, on_ms 868 ms), anim_ms=260 must still be ON (slower blink) */
@@ -611,7 +611,7 @@ static void test_warn_icons_sd_and_mbps(void)
     ui_draw(&list, &v);
     int saw_30_on = 0;
     for (unsigned i = 0; i < list.count; i++)
-        if (list.item[i].text == 1 && strstr(list.item[i].s, "30.0 MBPS")) saw_30_on = 1;
+        if (list.item[i].text == 1 && strstr(list.item[i].s, "30.0 MB")) saw_30_on = 1;
     CHECK(saw_30_on);
 
     /* LAND NOW (6500 mV -> 96x96 Skull icon) + REC with SD remaining */
