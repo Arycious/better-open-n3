@@ -1,8 +1,11 @@
 # 5.8 GHz Native Analog FPV Research — DJI Goggles N3 (`e3t_zv300`, fw `01.00.0900`)
 
+See [Analog CVBS sync through weak signal](ANALOG_SYNC_HOLDOVER.md) for the
+holdover design, N3 bench history and opt-in synchronization diagnostics.
+
 This document consolidates all verified hardware, firmware, RF/SDR, and display-pipeline research across **AnalG3N** (`v9.1`, `d5e3ef1`), **OpenDJI** (`f528130`), **free-visor** (`451448c`), **OpenGoggles** (`42fcb01`), **OpenG3** (`d2660cd`), and **tinkerglass** (`0134fcd`) to serve as the technical foundation for adding **receive-only 5.8 GHz analog FPV reception** to DJI Goggles N3 (`e3t_zv300`, fw `01.00.0900`).
 
-> **How to read this:** it is a lab log in order of time. §1 to §4 describe the state before the work started, and later sections replace earlier ones. The current state (2026-12-16) is receive-only analog at 59.9–60.0 fps on the N3, with both radio hooks, MP4 recording, the in-flight menu, the DC tracker, the in-band gain and DUAL as the default antenna setting. Newest results: §29 to §34. What has only been tested on a PC so far is listed in §34.8.
+> **How to read this:** it is a lab log in order of time. §1 to §4 describe the state before the work started, and later sections replace earlier ones. The current state (v0.6.2, 2026-12-21) is receive-only analog at 60.0 fps on the N3, with both radio hooks, MP4 recording, the tile menu, the DC tracker, the in-band gain, coherent 4-antenna `QUAD4R` as the default antenna setting at 10 MHz and 20 MHz (`AUTO`, one antenna) as a menu option. Newest results: §37 to §39. What on `dev` still waits for the goggles is listed in §39.7 and in [AGENT_KT.md](AGENT_KT.md) §7.
 
 ---
 
@@ -2431,3 +2434,100 @@ All runs on DJI Goggles N3 (`e3t_zv300`, fw `01.00.0900`), VTX on **B2 (`5752 MH
 - **Sizes:** AP hook 24,557 / 24,576 B ITCM (`.bss` ends `0x611f9e40`), CP hook 6,856 / 6,912 B.
 - **Tests:** `tests/test_batch2_rate30.py` runs the assembled mode 7 text against a complex-arithmetic reference. The cases are the bench offsets, dead RX0/RX1, full scale, noise only, the wrap case, lane pairing per chain, and continuity across jobs. It also compiles `quad_dc_probe()` for the host and feeds its DC words into the kernel. `test_n3_lk_load.c` covers the gated stub, the extra pre-checks and the request-word readback. `tests/test_batch2_native_loader.py` decodes the stub and checks that the shell path writes the same words.
 - **Still to measure on the goggles:** that DUAL, AUTO and 20 MHz are free of lines with the stub installed; QUAD4R `rssi`, gain index and `hsync`; that `0x73240000..0x7330bfff` stays clean in 2R with the request at 0; and that 4R → 2R takes effect at the retune.
+
+## 38. The new Analog screen on the goggles (2026-12-20, A1 5865 MHz)
+
+Branch `ui/simple-screen`: corners, tile pages and helper lines from `docs/superpowers/specs/2026-12-17-analog-simple-screen-design.md`. The receiver, hooks and launcher were the shipped ones; only `n3_analog_disp` changed.
+
+### 38.1 Verified offline (PC)
+
+- 1114 host tests pass, including the drawing checks in `test_n3_ui.c` (every item inside its row area, whole signal bars, no battery number before the first reading, a trend arrow that changes at most every 250 ms).
+- `build_userspace.ps1` builds; `SHA256SUMS.txt` and `analog.stamp` match the rebuilt renderer.
+- The `shm3:` line now also reports the slowest frame of each 2 s window: `blit_max_us` and `work_max_us` (commit `88253ae`). The means are unchanged.
+
+### 38.2 Measured on the goggles
+
+The goggles had no `/vendor` menu, so there was no guarded session and no joystick. A bench-only renderer (never committed) held the Channel page open, which also keeps the left corner shown. No SD card was fitted, so no run had REC in the right corner. Each run is 30 windows of 2 s; the limit is 10.5 ms for the window mean, as in §29 to §32.
+
+| Run | Mean work per frame | Windows over 10.5 ms | Slowest frame | Rate | `lat_us` p50 |
+|---|---|---|---|---|---|
+| Hybrid 16:9, menu closed (baseline) | 7.6 ms (`work_us`) | 0 | 9.5–24.9 ms | 59.8–60.1 | 4.3 ms |
+| Hybrid 16:9, Channel page | 8.7 ms, worst 9.0 | 0 | 17.1 ms | 59.8–60.1 | 11.3 ms |
+| Hybrid 4:3, Channel page, corners on two lines | 10.3 ms, worst 10.7 | 4 | 17.4 ms | 59.8–60.1 | 12.4 ms |
+| Hybrid 4:3, Channel page, `UI_CORNERS_STACK_43=0` | 10.1 ms, worst 10.4 | 0 | 35.5 ms (one window, 59.4 fps) | 59.4–60.0 | 12.2 ms |
+| Quality 4:3, Channel page | 5.0 ms (`blit_us`) | 0 | 6.9 ms | 35.2–36.4 | 40 ms |
+| Quality 16:9, Channel page | 4.4 ms | 0 | 6.2 ms | 35.5–36.4 | |
+| Quality 16:9, menu closed (branch build) | 2.6 ms | 0 | 4.5 ms | 36.1–36.7 | |
+
+- **Hybrid 4:3 with the panel open is just over the line:** a mean of 10.3 ms with 4 of 30 windows above 10.5 ms. The rate did not drop. One-line corners save about 0.25 ms and keep every window under the limit. *The owner decided:* keep the two-line corners (`UI_CORNERS_STACK_43` stays 1), since the cost appears only with the menu open in 4:3 and nobody flies with the menu open.
+- **The panel's main cost is not the corners.** The rows under an open panel cannot be pre-staged, so they are scaled at push time. That moves about 1 ms of work into the frame and raises the field-to-push delay from 4.3 ms to 11–12 ms while the panel is open. With the panel closed the delay is as before.
+- **Slowest frames:** the closed-menu baseline already reaches 10–25 ms per frame (the first run to report it; §38.1). So a per-frame 10.5 ms limit would fail with no UI at all.
+- **Quality decodes at about 36 fps here, with the menu open or closed** (`dec_us` 12 ms, `di_us` 15 ms in `[perf]`). The renderer is not the limit, and the 59.9 fps target does not apply to Quality.
+- **Look (owner, in the goggles):** the corners were readable over bright and dark scenes. The left corner hid by itself on a steady signal and came back after a retune A1 → A2 → A1. "No signal on A2" showed on the empty channel. The trend arrow followed the VTX being carried away and back, without flicker. `ant_active` read `QUAD4R` throughout.
+- **Battery: not measured.** On the PC cable DJI's log held `capacity:58` while `cur_vol` rose 7524 → 7528 mV (`bat_charge:2`). The question in the spec (does `capacity:` move during a long Analog session) needs an unplugged session; `HUD_BATT_FROM_MV` stays 0.
+- **Two odd radio starts in one boot, both with the shipped daemon:**
+  - One start had a strong carrier (−30 to −44 dB) but never found sync: 0 % `hsync`, 640x576 at 25 fps.
+  - The next start reverted 2 s after `streaming active`, with no reason in `sdr_daemon.log`.
+  - The start after that was healthy. These starts are unrelated to the screen and are noted for the receiver work.
+- The session ended in `STOCK_DIGITAL`: `/vendor` ro, `dji_glasses` running with one `0x1c00` socket, gfsk/perf/media running. The original renderer and `analog.conf` were put back.
+
+## 39. v0.6.1 → v0.6.2 → `dev`: coherent I/Q, the A55 demodulator, 20 MHz pair averaging (2026-12-20 to 2026-12-21)
+
+Shipped in v0.6.2 (`da00afb`, `df7c7c5`). §39.1 to §39.6 were measured on the bench goggles (N3, `01.00.0900`) unless marked otherwise. §39.7 lists what has been merged to `dev` since and has only been tested on the PC.
+
+Hook sizes in v0.6.2: `s2_ap_hook.bin` **24,549 / 24,576 B** ITCM, `s2_cp_hook_n3.bin` **6,904 / 6,912 B** (`device/prebuilt/analog/`).
+
+### 39.1 Coherent 4-antenna MRC to int8 I/Q (`CP_OP_MRC4_IQ_15M = 8`)
+
+Until v0.6.1, QUAD4R combined the four chains differentially on the CP and sent FM samples (mode 7, §37.6). v0.6.2 combines them coherently and sends the combined complex baseband to the A55 instead, as interleaved int8 (I, Q) at 15.36 MSPS (2 B a sample).
+
+- **Contract.** CP op `CP_OP_MRC4_IQ_15M = 8` (`sdr/s2_cp_offload.h`). The CP hook reports it with `CP_CAPS3_WORD = CP_CAPS_IQ_MRC` (`'CIQ2'`, `0x32514943`), which also covers op 9 (§39.4). The AP hook then sets `ODJI_CAP_IQ_MRC` (`1u << 6`) and `ODJI_CAP_IQ_PAIR` (`1u << 7`), and the daemon asks for I/Q with FM flag `FM_FLG_IQ_OUT`. Configuration fallback: `/data/local/tmp/odji/no_iq_mrc` keeps QUAD on the CP's FM detector (10 MHz only), for A/B.
+- **CP cache.** MPU region 12 (`0x61180000..0x611fffff`, which holds the AP's output field) is now Write-Back Write-Allocate (`RASR 0x030b0025`); region 13 keeps `cp_ctrl_t` non-cacheable. After each job the CP cleans its output with `SCB_DCCMVAC`. Invalidations over 8 KiB use a set/way flush (`SCB_DCCISW`, 64 sets × 4 ways × 32 B) instead of one line at a time.
+- **CP cost** [measured]: **27.5 cycles a sample, 67.7 % CP load** at 15.36 MSPS.
+- **Weights on the AP** (`sdr/n3_mrc4_iq.h`, called from `s2_ap_hook.c`): one pass of **24 uncached SHARERAM probes** per chunk estimates per-chain power (IIR 1/16) and the cross-correlation with the reference chain (IIR 1/32, `>> 5`). The reference changes only when another chain has over 2× its power (3 dB hysteresis). Weights are normalised to Σ|W| = 256 (Q8), so the output keeps the int8 range of one chain. Offline, on the worst recorded fading trace, the largest weight phase step dropped from **160.6° to 1.5°**, with **0** reference switches [measured offline].
+- **AP ITCM.** `CMD_IQ_STREAM_I8` has no shipped caller and is left out of the N3 CP build (it answers `0xdead0001`). That frees about 1.1 KB of AP ITCM for the weight estimator.
+
+### 39.2 FM demodulation moves to the A55 (`sdr/n3_iq_demod.h`, `iq_demod_main`)
+
+- **Thread split.** The USB3 reader (Core 0, `SCHED_FIFO 45`) now only copies I/Q bytes into `g_iq_ring`, a 1 MiB lock-free single-producer/single-consumer ring (34 ms of 30.72 MB/s). `iq_demod_main` runs on Cores 1–2 at `SCHED_FIFO 38`, under an `n3_rt_budget` of 75 % over a 120 ms bucket (`N3_RT_IQ_FULL_US`). Both sides wait on a futex; no FIFO thread spins. If the ring is full, the reader records the gap and the demod thread writes the same number of marker bytes, so the timeline stays intact and `bb_hole_scan` marks the hole.
+- **Why** [measured]: with the demodulator on the USB thread, Core 0 ran at **85.5 %** and lost about **35 holes/s**, because a 32 KiB tile could leave the endpoint unread across a 1 ms AP tick. With the split, Core 0 runs at **15–18 %** with **0 holes/s** and `rtdrop=0`.
+- **Kernel.** Work is done in 256-sample tiles that stay in L1D (~2.3 KiB of buffers). Each tile goes through a 9-tap symmetric 6.0 MHz complex IF low-pass filter (Q14 `[-40, 330, -1385, 2870, 12834, 2870, -1385, 330, -40]`: −0.28 dB at 3.58 MHz, −1.18 dB at 4.43 MHz, −13.2 dB at 7.68 MHz), then a NEON cross-product discriminator with CLZ normalisation into a 64 × 64 atan2 table, then a click blanker driven by a running IIR envelope (1/64 per tile). The output scale is the same as the CP's FM detector (127 = +π rad a sample). The scalar fallback computes the same integers; host tests run the NEON path through an intrinsic emulation header (`sdr/test_n3_iq_pipeline.c`).
+- **On A55 silicon** [measured]: **+4.35 dB** SNR from the IF filter, and **4 clicks against 147** without the blanker.
+
+### 39.3 10 MHz QUAD4R: half-rate cold starts
+
+About 1 cold start in 4 armed the ring at **7.68 MSPS** instead of 15.36 MSPS: 488 samples a line, 0 % `hsync`. On a `bw5 || quad_mrc` cold start the AP hook now measures the ring rate (`iq_probe_rate()`) and refuses a mismatch with `site=5`, `0xe0000006`. The daemon (`quad_rate_action()`, `QUAD_RATE_RETRIES = 2`) then retunes in place up to 2 times in a row, which re-arms the DMA cold. If that fails, it falls back to one antenna (`g_dual_fallback`). A good epoch resets the count. The rate refusal was seen on the goggles. That the retune clears it has not been confirmed on the bench yet (comment in `s2_sdr_daemon_n3.c`).
+
+### 39.4 20 MHz (`bw=5`, `AUTO`): pair averaging and the pipelined chord DC fit (`CP_OP_IQ_30M_PAIR = 9`)
+
+- **QUAD4R cannot run at 20 MHz.** Four chains in 16 B ring slots at 30.72 MSPS are 491.52 MB/s. The 565,248 B high ring then holds only 1.15 ms, less than one 1 ms AP FreeRTOS tick plus its jitter. Live result: **202 holes/s** and a rolling black-and-white picture. The daemon therefore always runs 20 MHz on one antenna (`AUTO`), whatever the antenna setting.
+- **Dark herring-bone bands every 4.00 ms (old mode 6).** Two causes. First, the DC fit was off at `x2` (`dc_fit = 0`), so the residual DC beat with the carrier. Second, mode 6 dropped every other sample, which aliased everything above 7.68 MHz into the band.
+- **Fix.** CP op `CP_OP_IQ_30M_PAIR = 9` (with `ODJI_CAP_IQ_PAIR`) takes one antenna at 30.72 MSPS, removes the DC per AP segment and averages sample pairs (`[1,1]/2`, −9.4 dB at 12 MHz) down to 15.36 MSPS int8 I/Q. It feeds the same A55 6 MHz IF filter and discriminator as §39.2. The AP hook forces the pipelined chord DC fit on (`dc_fit = 1`) for every I/Q stream and for QUAD.
+- **Live** [measured]: **60.0 fps**, `hsync=100%`, no bands, `glitches=[0,0,0,0]`, **holes ≈ 0.2/s** (8–10/s before), CP **21.03 cycles a sample**, chord fit **21.18 cycles a sample** on signal (56 on noise, where it falls back), `rtdrop=0`, `ovr=0`, `iqdrop=0`.
+
+### 39.5 Colour and despiker defaults
+
+- **Saturation 100 %** by default (was 60 %) in the daemon (`g_sat_pct`), the CVBS decoder and the renderer. The golden-hash fixture in `test_cvbs_quality.c` stays at 60.
+- **Despiker** (`sdr/cvbs/cvbs_int.h`): `DSP_MIN = 0.14f` of the picture span (~31 Y codes) and `DSP_RUN = 4` pixels in a row of one sign.
+- **Single-line burst and timing outliers** (`lone_outlier()` in `sdr/cvbs/cvbs_line.c`): a line whose burst phase is more than 30° off while the line before was taken and the next one agrees is skipped instead of followed. This mutes isolated one-line colour flashes from RFIC gain pulses and keeps the bad line out of the 2D comb of its neighbours. Glitch count **63 → [1, 1, 0]**. Chroma error on the NTSC glitch fixture: **0.42–0.48 → 0.007** [measured offline].
+- **Defaults otherwise:** `weak_adapt=1` (opt-out `no_weak_adapt`), `chroma_smooth=0` (opt-in `exp_chroma_smooth` or **Settings > Filters**).
+
+### 39.6 Live four-mode matrix (A1 5865 MHz, `sat=100`)
+
+| Mode | fps | `hsync` | `ovr` | `rtdrop` |
+|---|---:|---:|---:|---:|
+| 10 MHz QUAD4R (coherent MRC, default) | 60.0 | 100 % | 0 | 0 |
+| 10 MHz DUAL | 60.0 | 100 % | 0 | 0 |
+| 10 MHz AUTO | 60.0 | 100 % | 0 | 0 |
+| 20 MHz AUTO (pair-averaged) | 60.0 | 100 % | 0 | 0 |
+
+### 39.7 Merged to `dev` after v0.6.2, waiting for the goggles
+
+Built and unit-tested on the PC only. The checklist for the bench is in [AGENT_KT.md](AGENT_KT.md) §7.
+
+- **Issue #46, MP4 replay** (`5227143`; `n3_play.h`, `n3_analog_disp.c`, `n3_dvr.h`). One A55 decodes 1080p60 H.264 at about 20 fps, so replay ran slow. `libavcodec` now gets 3 frame threads (the decoder is opened on Cores 1–3, then the thread is pinned back), decoded YUV420P planes go straight into the NV12 surface (NEON copy), and `replay_pace()` drops late frames, at most a few in a row, to catch up to real time. It re-syncs after a long stall.
+- **Issue #25, recovery and boot-loop guards** (`c265e63`):
+  - `n3_menu_supervisor.sh`: if the menu UI does not bind `0x1c00` within 10 s, or a helper does not restore it within 5 s, the stock UI comes back instead of none.
+  - `PERSIST_SCRIPT` in `device.py`: `early_boots` in `/cache/upgrade_test/` counts boots in a row that ended within 60 s. At 3 or more, the script waits 8 s before re-arming and skips `/data/dji/on_boot.sh`. The count is cleared only at 60 s, so a boot that ends while the menu attaches (15–30 s after boot) still counts.
+  - `n3_analog_launcher.sh`: a PC `analog-start` is refused with exit 3 while a goggles-started session (`$MENU_SESSION`) owns the radio. `do_recover()` ignores `INT`/`TERM`/`HUP` while it runs. Before, a signal during recovery ran the caller's trap, which called `do_recover` again, and the second call waited forever on the lock the first one held.
+- **PR #18, head-tracking pre-log decoder** (`src/openn3display/headtracking.py`, `tools/read_headtracking.py`; [HEADTRACKING_PRELOG.md](HEADTRACKING_PRELOG.md)). This is a passive decoder for a copied pre-log stream. It writes nothing to the goggles.

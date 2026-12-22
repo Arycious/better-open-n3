@@ -140,7 +140,7 @@ def test_l2_pipelines_the_sync_path_and_falls_back() -> None:
 PERF_FIELDS = ["mode", "fp16", "std", "il", "clr", "di", "ant", "fps", "dec_us", "steps", "par", "ren_us", "di_us",
                "arr2buf_us", "q_us", "late", "conc%", "err", "clk", "burst%", "L", "reacq", "slips", "holes", "ovr",
                "dup", "txw", "m7lag_us", "pf", "cp", "dcfit", "bw5v2", "usb_ms", "rtdrop", "freezes", "freeze_max_ms",
-               "restarts", "poll_ms", "majflt", "l2"]   # bw5v2 only while the opt-in 20 MHz rules are sent
+               "restarts", "poll_ms", "majflt", "l2", "iqdrop", "iqpk_kb"]   # bw5v2 only while the opt-in 20 MHz rules are sent
 
 
 def test_perf_line_keeps_its_fields_and_adds_di_us() -> None:
@@ -174,8 +174,10 @@ def test_shm3_line_keeps_its_fields_and_adds_the_timing() -> None:
     fmt = fmt[:fmt.index("\\n\"")]
     keys = re.findall(r"([\w]+)=", fmt)
     assert keys == ["frames", "fps", "freq", "rssi", "hsync", "mode", "blit_us", "fmt", "scale_us", "work_us",
-                    "inflight", "recyc_us", "recyc_n", "recyc_min_us", "lat_us"]
+                    "blit_max_us", "work_max_us", "inflight", "recyc_us", "recyc_n", "recyc_min_us", "lat_us",
+                    "restage"]
     assert "lat_us=%u/%u" in fmt  # p50/p95 of push - slot ts_us over the 2 s window
+    assert "restage=%u%s%s" in fmt  # frames scaled from row 0 at commit; then the two opt-in experiment strings
 
 
 def test_latency_is_field_arrival_to_push() -> None:
@@ -232,7 +234,7 @@ def test_push_and_recycle_are_counted() -> None:
 
 
 def test_new_settings_defaults_and_conf_version_stays() -> None:
-    assert "#define ANALOG_CONF_VERSION 2" in DISP
+    assert "#define ANALOG_CONF_VERSION 3" in DISP
     init = _function(DISP, "input_init")
     assert "ic->brightness = ic->contrast = ic->gamma = 0;" in init and "ic->sharpness = 0;" in init
     assert "ic->despike = MENU_DESPIKE_DEFAULT;" in init and "ic->mono_comb = MENU_MONO_COMB_DEFAULT;" in init
@@ -248,12 +250,24 @@ HARNESS = r"""
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+/* Failures save_analog_conf must survive (issue #27): a write error, a failed close, a failed rename. */
+static int fail_write, fail_close, fail_rename;
+static int test_ferror(FILE *f) { return fail_write || (ferror)(f); }
+static int test_fclose(FILE *f) { int r = (fclose)(f); return fail_close ? EOF : r; }
+static int test_rename(const char *from, const char *to)
+{
+    if (fail_rename) return -1;
 #ifdef _WIN32
-static int test_rename(const char *from, const char *to) { remove(to); return (rename)(from, to); }
-#define rename(a, b) test_rename(a, b)
+    remove(to);
 #endif
+    return (rename)(from, to);
+}
+#define ferror(f) test_ferror(f)
+#define fclose(f) test_fclose(f)
+#define rename(a, b) test_rename(a, b)
 #define ANALOG_CONF_PATH "analog.conf"
-#define ANALOG_CONF_VERSION 2
+#define ANALOG_CONF_VERSION 3
 @DEFINES@
 enum { ANT_MODES = 5, ANT_DUAL = 3, ANT_QUAD = 4 };
 static const char k_band_names[5] = { 'R', 'F', 'E', 'B', 'A' };
@@ -279,7 +293,7 @@ static int failures;
 static input_ctl_t fresh(void)
 {
     input_ctl_t ic = { .ch_idx = 0, .preset = 1, .ant_mode = ANT_DUAL, .vsign_pos = 1, .aspect_16_9 = 1,
-                       .saturation = 60, .despike = MENU_DESPIKE_DEFAULT, .mono_comb = MENU_MONO_COMB_DEFAULT,
+                       .saturation = 100, .despike = MENU_DESPIKE_DEFAULT, .mono_comb = MENU_MONO_COMB_DEFAULT,
                        .chroma_smooth = MENU_CHROMA_SMOOTH_DEFAULT, .weak_adapt = MENU_WEAK_ADAPT_DEFAULT,
                        .rf_bw = MENU_RF_BW_DEFAULT, .cmd_path = "analog.cmd" };
     sent[0] = 0;
@@ -322,10 +336,20 @@ int main(void)
     put("conf_v=1\npreset=0\n");
     load_and_apply_analog_conf(&ic, 0, 0);
     CHECK(neutral(&ic) && !sent_tuning() && ic.preset == 1);
+    /* A saved QUALITY (the older decoder: 36 fps, lat_us ~40 ms) is never restored at start. */
+    ic = fresh();
+    put("conf_v=3\npreset=0\n");
+    load_and_apply_analog_conf(&ic, 0, 0);
+    CHECK(ic.preset == 1 && strstr(sent, "set-preset 1\n"));
+    ic = fresh();
+    ic.preset = 0;   /* whatever the caller had: a saved HYBRID is HYBRID */
+    put("conf_v=3\npreset=1\n");
+    load_and_apply_analog_conf(&ic, 0, 0);
+    CHECK(ic.preset == 1);
     ic = fresh();
     put(NULL);
     load_and_apply_analog_conf(&ic, 0, 0);
-    CHECK(neutral(&ic) && !sent_tuning() && strstr(sent, "set-sat 60\n"));
+    CHECK(neutral(&ic) && !sent_tuning() && strstr(sent, "set-sat 100\n"));
     /* Saved choices are loaded and sent; a saved filter off is a choice too. */
     ic = fresh();
     put("conf_v=2\nbrightness=5\ncontrast=-10\ngamma=20\nsharpness=2\ndespike=0\nmono_comb=0\n");
@@ -341,14 +365,19 @@ int main(void)
     CHECK(ic.despike == 1 && ic.mono_comb == 0);
     CHECK(strstr(sent, "set-contrast 15\n") && !strstr(sent, "set-brightness") && !strstr(sent, "set-despike"));
     CHECK(strstr(sent, "set-mono-comb 0\n") != NULL);
-    /* The weak-signal filters: weak_adapt on, chroma_smooth off by default; non-default saved values are sent. */
+    /* The weak-signal filters: conf_v=2 chroma_smooth=1 migrates to off (v0.6.0 default); conf_v=3 keeps choice. */
     ic = fresh();
     put("conf_v=2\nchroma_smooth=1\nweak_adapt=1\nrf_bw=5\n");
+    load_and_apply_analog_conf(&ic, 0, 0);
+    CHECK(ic.chroma_smooth == 0 && ic.weak_adapt == 1 && ic.rf_bw == 5);
+    CHECK(!strstr(sent, "set-chroma-smooth") && !strstr(sent, "set-weak-adapt") && !strstr(sent, "set-bw"));
+    ic = fresh();
+    put("conf_v=3\nchroma_smooth=1\nweak_adapt=1\nrf_bw=5\n");
     load_and_apply_analog_conf(&ic, 0, 0);
     CHECK(ic.chroma_smooth == 1 && ic.weak_adapt == 1 && ic.rf_bw == 5);
     CHECK(strstr(sent, "set-chroma-smooth 1\n") && !strstr(sent, "set-weak-adapt") && !strstr(sent, "set-bw"));
     ic = fresh();
-    put("conf_v=2\nchroma_smooth=0\nweak_adapt=0\nrf_bw=4\n");
+    put("conf_v=3\nchroma_smooth=0\nweak_adapt=0\nrf_bw=4\n");
     load_and_apply_analog_conf(&ic, 0, 0);
     CHECK(ic.chroma_smooth == 0 && ic.weak_adapt == 0 && ic.rf_bw == 4);
     CHECK(strstr(sent, "set-weak-adapt 0\n") && !strstr(sent, "set-chroma-smooth"));
@@ -384,7 +413,30 @@ int main(void)
     char text[1024] = { 0 };
     CHECK(f && fread(text, 1, sizeof text - 1, f) > 0);
     if (f) fclose(f);
-    CHECK(strncmp(text, "conf_v=2\n", 9) == 0);
+    CHECK(strncmp(text, "conf_v=3\n", 9) == 0);
+    /* A failed write, close or rename leaves the last good analog.conf and no .tmp behind. */
+    for (int how = 0; how < 3; how++) {
+        put("conf_v=3\nbrightness=5\n");
+        ic = fresh();
+        ic.brightness = -15;
+        fail_write = how == 0;
+        fail_close = how == 1;
+        fail_rename = how == 2;
+        save_analog_conf(&ic);
+        fail_write = fail_close = fail_rename = 0;
+        FILE *g = fopen(ANALOG_CONF_PATH, "r");
+        char kept[256] = { 0 };
+        CHECK(g && fread(kept, 1, sizeof kept - 1, g) > 0);
+        if (g) fclose(g);
+        CHECK(strcmp(kept, "conf_v=3\nbrightness=5\n") == 0);
+        CHECK(access(ANALOG_CONF_PATH ".tmp", F_OK) != 0);
+    }
+    ic = fresh();
+    ic.brightness = -15;
+    save_analog_conf(&ic); /* and the next good save replaces it */
+    back = fresh();
+    load_and_apply_analog_conf(&back, 0, 0);
+    CHECK(back.brightness == -15 && access(ANALOG_CONF_PATH ".tmp", F_OK) != 0);
     /* One menu step, round at the ends; the text the menu shows */
     CHECK(picture_adj_step(0, 1) == 5 && picture_adj_step(0, -1) == -5);
     CHECK(picture_adj_step(20, 1) == -20 && picture_adj_step(-20, -1) == 20);

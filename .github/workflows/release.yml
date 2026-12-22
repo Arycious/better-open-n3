@@ -13,13 +13,22 @@ on:
         default: ""
 
 permissions:
-  contents: write
+  contents: read
+
+# A manual run names the tag to release. Check that tag out, not the branch the run was started
+# from, so the build, the version check and the published release all belong to the same commit.
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+  RELEASE_REF: ${{ inputs.tag || github.ref }}
 
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ env.RELEASE_REF }}
 
       - name: Verify SHA256SUMS manifests & script line endings
         run: |
@@ -33,7 +42,7 @@ jobs:
 
       - name: Verify tag matches package __version__
         run: |
-          TAG="${{ inputs.tag || github.ref_name }}"
+          TAG="$RELEASE_TAG"
           VER="$(python3 -c 'import sys; sys.path.insert(0, "src"); import openn3display; print(openn3display.__version__)')"
           echo "Tag: $TAG  Package version: $VER"
           if [ "$TAG" != "v$VER" ]; then
@@ -43,12 +52,17 @@ jobs:
 
   build-and-publish:
     runs-on: windows-latest
+    timeout-minutes: 90
     needs: [verify]
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ env.RELEASE_REF }}
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
 
@@ -57,7 +71,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
           pip install -e .
-          pytest -v
+          pytest -v -rs
 
       - name: Install FFmpeg and stage verified Zadig 2.9 for Portable build
         shell: pwsh
@@ -91,18 +105,62 @@ jobs:
           $got = (Get-FileHash -Path $zadig -Algorithm SHA256).Hash.ToUpperInvariant()
           if ($got -ne $want) { throw "Zadig SHA-256 mismatch: expected $want, got $got" }
 
+          # Clone MIT OpenDJI at pinned commit for /vendor transactional menu install (vendor_push.py + duml/)
+          $odjiDir = Join-Path $env:RUNNER_TEMP "OpenDJI"
+          if (Test-Path $odjiDir) { Remove-Item $odjiDir -Recurse -Force }
+          git clone --no-checkout https://github.com/LAP87/OpenDJI.git $odjiDir
+          if ($LASTEXITCODE -ne 0) { throw "Failed to clone OpenDJI" }
+          git -C $odjiDir checkout df7329008bcc5aa7f85f3a077b347ce949a42c9b
+          if ($LASTEXITCODE -ne 0) { throw "Failed to checkout pinned OpenDJI commit" }
+          if (-not (Test-Path (Join-Path $odjiDir "tools\root\vendor_push.py"))) {
+            throw "vendor_push.py missing from OpenDJI checkout"
+          }
+          Write-Host "Staged OpenDJI (df73290) at $odjiDir"
+
       - name: Build SingleExe and Portable Windows ZIPs + SHA256SUMS.txt
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          .\build_exe.ps1
-          .\build_exe.ps1 -Portable
+          $odjiDir = Join-Path $env:RUNNER_TEMP "OpenDJI"
+          .\build_exe.ps1 -StrictRelease -OpenDjiRoot $odjiDir
+          .\build_exe.ps1 -Portable -StrictRelease -OpenDjiRoot $odjiDir
           foreach ($f in @(
             "dist\OpenN3Display-Portable-Windows-x64.zip",
             "dist\OpenN3Display-SingleExe-Windows-x64.zip",
             "dist\SHA256SUMS.txt"
           )) {
             if (-not (Test-Path $f)) { throw "Missing release artifact: $f" }
+          }
+          # Verify required runtime files are actually inside the Portable ZIP
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path "dist\OpenN3Display-Portable-Windows-x64.zip"))
+          try {
+            $entries = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+            foreach ($e in $zip.Entries) { [void]$entries.Add($e.FullName.Replace('\', '/')) }
+            $required = @(
+              "OpenN3Display/OpenN3Display.exe",
+              "OpenN3Display/FILES.sha256",
+              "OpenN3Display/bin/ffmpeg.exe",
+              "OpenN3Display/bin/adb.exe",
+              "OpenN3Display/bin/AdbWinApi.dll",
+              "OpenN3Display/bin/n3_dxgi_nvenc.exe",
+              "OpenN3Display/bin/zadig-2.9.exe",
+              "OpenN3Display/opendji/tools/root/vendor_push.py",
+              "OpenN3Display/opendji/tools/duml/duml/__init__.py",
+              "OpenN3Display/source/pyproject.toml",
+              "OpenN3Display/_internal/device/prebuilt/analog/s2_ap_hook.bin",
+              "OpenN3Display/_internal/device/prebuilt/analog/s2_cp_hook_n3.bin",
+              "OpenN3Display/_internal/device/prebuilt/analog/n3_lk_load",
+              "OpenN3Display/_internal/device/prebuilt/analog/s2_sdr_daemon",
+              "OpenN3Display/_internal/device/prebuilt/analog/n3_analog_disp"
+            )
+            $missing = @($required | Where-Object { -not $entries.Contains($_) })
+            if ($missing.Count -gt 0) {
+              throw ("Portable ZIP is missing required files: " + ($missing -join ", "))
+            }
+            Write-Host "Verified all $($required.Count) required files inside Portable ZIP."
+          } finally {
+            $zip.Dispose()
           }
           Get-Content "dist\SHA256SUMS.txt"
 
@@ -137,7 +195,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $ErrorActionPreference = "Stop"
-          $tag = "${{ inputs.tag || github.ref_name }}"
+          $tag = $env:RELEASE_TAG
           $assets = @(
             "dist\OpenN3Display-Portable-Windows-x64.zip",
             "dist\OpenN3Display-SingleExe-Windows-x64.zip",

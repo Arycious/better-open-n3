@@ -17,8 +17,13 @@ Download or build `OpenN3Display-Portable-Windows-x64.zip` and unzip it anywhere
 1. **DJI Goggles N3 (`e3t_zv300`) on firmware `01.00.0900`** *(do NOT update to `01.00.1000+`, which patches the session-ADB trigger)*.
 2. **USB Driver (`MI_04` WinUSB):**
    - If you already installed **Persistent Root** (part of installing Analog, or `openn3display install-persist`), **no Zadig or extra driver is needed on any new PC** — Windows loads inbox ADB + RNDIS automatically.
-   - On a fresh PC with 100% stock goggles, the app shows **Install driver**, which opens the bundled **Zadig 2.9** (select **only `Interface 4` / `MI_04`** → **`WinUSB`**; never touch `MI_00` RNDIS or `MI_08` ADB).
-3. **NVIDIA GPU (recommended for `25–30 ms` `dxgi-nvenc`, works on both Optimus laptops and desktops);** Intel QSV (`qsv-zc`) and AMD AMF (`amf-d3d11`) are auto-detected automatically.
+   - On a fresh PC with stock goggles, click **Install driver** to open **Zadig 2.9**.
+     1. Check **Options → List All Devices** so the BULK interface appears in the list.
+     2. Select **BULK Interface (Interface 4)** (`MI_04`, USB ID `2CA3 0020 04`). Leave `MI_00` (RNDIS) and `MI_08` (ADB) unchanged.
+     3. Choose **WinUSB** on the right, then click **Install Driver** or **Replace Driver**.
+3. **NVIDIA GPU (recommended for `25–30 ms` `dxgi-nvenc`, works on both Optimus laptops and desktops);** Intel QSV (`qsv-zc`) and AMD AMF (`amf-d3d11`) are detected automatically. `n3_dxgi_nvenc.exe` negotiates NVENC API `12.2` to `13.1` with your driver, so Maxwell and Pascal cards (GTX 970, GTX 10xx) on older drivers work as well as current RTX cards.
+
+To update the app later, open the **Device** page and click **Check for updates**, then **Update app**. The download is verified before anything changes, and your settings are kept.
 
 ---
 
@@ -109,7 +114,7 @@ python -m pip install -r requirements.txt
 python -m pip install -e .
 pytest -v
 
-# Standalone single-file exe (requires FFmpeg/ADB on target PC):
+# Standalone single-file exe (bundles the OpenDJI helpers; requires FFmpeg/ADB on target PC):
 .\build_exe.ps1
 
 # Fully self-contained portable folder + ZIP (bundles n3_dxgi_nvenc.exe, FFmpeg, ADB, Zadig 2.9, OpenDJI helpers, n3_video0_rx, mod_pc_display_exp.so):

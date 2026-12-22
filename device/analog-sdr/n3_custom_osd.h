@@ -1298,37 +1298,38 @@ static void n3_custom_osd_draw(ui_list *l, const ui_view *v, const void *cfg_ptr
                           cfg->el[OSD_EL_DBM].size, NULL, buf, dc, font_flag);
     }
     /* 6. Goggles Battery Voltage (total, per-cell, and/or %) */
-    if (cfg->el[OSD_EL_BATT].on && v->goggles_mv > 0) {
-        int pct = n3_osd_batt_pct(v->goggles_mv);
-        int cells = n3_osd_batt_cells(v->goggles_mv);
-        int cell_cv = (v->goggles_mv / cells + 5) / 10; /* centivolts per cell, e.g. 395 -> 3.95V */
+    if (cfg->el[OSD_EL_BATT].on && v->batt_mv > 0) {
+        int pct = n3_osd_batt_pct(v->batt_mv);
+        int cells = n3_osd_batt_cells(v->batt_mv);
+        int cell_cv = (v->batt_mv / cells + 5) / 10; /* centivolts per cell, e.g. 395 -> 3.95V */
         if (cfg->batt_view == 1) {
             snprintf(buf, sizeof buf, "%d.%dV %d.%02dV/C",
-                     v->goggles_mv / 1000, (v->goggles_mv / 100) % 10, cell_cv / 100, cell_cv % 100);
+                     v->batt_mv / 1000, (v->batt_mv / 100) % 10, cell_cv / 100, cell_cv % 100);
         } else if (cfg->batt_view == 2) {
             snprintf(buf, sizeof buf, "%d.%02dV/C %d%%", cell_cv / 100, cell_cv % 100, pct);
         } else if (cfg->batt_view == 3) {
             snprintf(buf, sizeof buf, "%d.%dV %d.%02d/C %d%%",
-                     v->goggles_mv / 1000, (v->goggles_mv / 100) % 10, cell_cv / 100, cell_cv % 100, pct);
+                     v->batt_mv / 1000, (v->batt_mv / 100) % 10, cell_cv / 100, cell_cv % 100, pct);
         } else {
-            snprintf(buf, sizeof buf, "%d.%dV %d%%", v->goggles_mv / 1000, (v->goggles_mv / 100) % 10, pct);
+            snprintf(buf, sizeof buf, "%d.%dV %d%%", v->batt_mv / 1000, (v->batt_mv / 100) % 10, pct);
         }
         uint32_t ok_col = cfg->batt_color ? cfg->batt_color : cfg->fg_color;
-        uint32_t vc = v->goggles_mv <= cfg->low_batt_mv ? cfg->warn_color : ok_col;
+        uint32_t vc = v->batt_mv <= cfg->low_batt_mv ? cfg->warn_color : ok_col;
         n3_osd_draw_badge(l, cfg, cfg->el[OSD_EL_BATT].x, cfg->el[OSD_EL_BATT].y,
                           cfg->el[OSD_EL_BATT].size, "BAT", buf, vc, font_flag);
     }
     /* 7. Flight / Session Timer */
     if (cfg->el[OSD_EL_TIMER].on) {
         char tm[16];
-        ui_time(tm, v->flight_s >= 0 ? v->flight_s : 0);
+        int fs = v->flight_s >= 0 ? v->flight_s : 0;
+        snprintf(tm, sizeof tm, "%02d:%02d", fs / 60, fs % 60);
         n3_osd_draw_badge(l, cfg, cfg->el[OSD_EL_TIMER].x, cfg->el[OSD_EL_TIMER].y,
                           cfg->el[OSD_EL_TIMER].size, "FLY", tm, cfg->fg_color, font_flag);
     }
     /* 8. DVR Recording Indicator (always shown when recording, even if toggled off, for safety!) */
     if (v->rec_s >= 0) {
         char tm[16];
-        ui_time(tm, v->rec_s);
+        snprintf(tm, sizeof tm, "%02d:%02d", v->rec_s / 60, v->rec_s % 60);
         snprintf(buf, sizeof buf, "REC %s", tm);
         int rx = cfg->el[OSD_EL_REC].on ? cfg->el[OSD_EL_REC].x : 276;
         int ry = cfg->el[OSD_EL_REC].on ? cfg->el[OSD_EL_REC].y : 326;

@@ -30,7 +30,7 @@ from openn3display.streamer import AUD, split_aus
 
 
 def test_version_matches_release() -> None:
-    assert __version__ == "0.6.1"
+    assert __version__ == "0.6.3"
 
 
 def test_goggles_panel_names_what_analog_is_doing() -> None:
@@ -219,6 +219,8 @@ def test_compatibility_manifest_and_early_abort() -> None:
 
 def test_persistent_root_backup_snapshots_existing_files(tmp_path: Path) -> None:
     dev = DeviceController(StreamConfig())
+    # dji_services unavailable: the backup falls back to reading the files as su.
+    dev.run_in_dji_services = MagicMock(return_value=(1, "no USB helper"))  # type: ignore[method-assign]
     dev.shell = MagicMock(  # type: ignore[method-assign]
         side_effect=[
             MagicMock(returncode=0, stdout="EXISTS\n#!/system/bin/sh\necho old\n", stderr=""),
@@ -483,6 +485,11 @@ def test_run_in_dji_services_waits_for_adb_ready_when_connected(monkeypatch, tmp
     monkeypatch.setitem(sys.modules, "usb", fake_usb)
     monkeypatch.setitem(sys.modules, "usb.core", fake_usb_core)
     monkeypatch.setattr("openn3display.device.find_opendji_root", lambda _p="": tmp_path)
+    from openn3display.package_check import REQUIRED
+    for name in REQUIRED:
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"# test fixture")
 
     dev = DeviceController(StreamConfig())
     adb_calls: list[tuple[str, ...]] = []
@@ -913,3 +920,19 @@ def test_build_tool_hash_function(tmp_path: Path, pin: str, ok: bool) -> None:
     else:
         assert r.returncode != 0 and not (tmp_path / "copy.exe").exists()
         assert ("mismatch" in r.stderr) if pin == "other" else ("64 hex digits" in r.stderr)
+
+
+def test_release_workflow_enforces_strict_release_and_opendji() -> None:
+    """Release builds must pin OpenDJI, pass -StrictRelease to both builds, and verify ZIP contents."""
+    rel_yml = (BUILD_PS1.parent / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    build_ps1 = BUILD_PS1.read_text(encoding="utf-8")
+    # Pinned 40-char SHA checkout of OpenDJI
+    assert re.search(r"git -C \$odjiDir checkout [0-9a-f]{40}\b", rel_yml)
+    # Both SingleExe and Portable calls pass -StrictRelease and -OpenDjiRoot
+    assert r".\build_exe.ps1 -StrictRelease -OpenDjiRoot $odjiDir" in rel_yml
+    assert r".\build_exe.ps1 -Portable -StrictRelease -OpenDjiRoot $odjiDir" in rel_yml
+    # Post-build ZIP contents gate checks vendor_push.py + duml
+    assert "OpenN3Display/opendji/tools/root/vendor_push.py" in rel_yml
+    assert "OpenN3Display/opendji/tools/duml/duml/__init__.py" in rel_yml
+    # SingleExe also bundles opendji into PyInstaller --add-data
+    assert '"$OdjiStage;opendji"' in build_ps1

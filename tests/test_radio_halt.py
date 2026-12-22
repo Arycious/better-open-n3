@@ -36,7 +36,8 @@ def _run(tmp_path: Path, code: str) -> str:
     src, exe = tmp_path / "t.c", tmp_path / "t.exe"
     src.write_text(code, encoding="utf-8")
     subprocess.run([gcc, "-std=gnu11", "-Wall", "-Wno-unused-function", "-Wno-unused-variable",
-                    "-Werror=implicit-function-declaration", src, "-o", exe], check=True, timeout=90)
+                    "-Werror=implicit-function-declaration", f"-I{ROOT / 'sdr'}", src, "-o", exe],
+                   check=True, timeout=90)
     return subprocess.run([exe], check=True, timeout=30, capture_output=True, text=True).stdout
 
 
@@ -47,8 +48,10 @@ RADIO = r'''
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef int32_t s32;
+typedef uint8_t u8; typedef uint16_t u16; typedef int16_t s16; typedef uint32_t u32; typedef int32_t s32;
 typedef unsigned long long u64; typedef long long s64;
+#include "n3_path_align.h"
+static void quad_path_align(int fd) { (void)fd; }
 #define CMD_PING 1u
 #define CMD_R32 2u
 #define CMD_W32 3u
@@ -395,7 +398,8 @@ def test_other_tunes_are_ordinary_retunes() -> None:
     """Channel changes, fine tuning, set-nf and the DUAL heal tune a radio that is already up:
     no wait, both hops, as verified in AR section 20.3."""
     assert DAEMON.count("g_first_tune = ") == 4             # set and cleared around the two first tunes
-    assert DAEMON.count("n3_tune_and_clock(") == 9          # the definition and 8 calls (incl. the QUAD switch)
+    # the definition and 9 calls (incl. the QUAD switch and the 10 MHz QUAD ring-rate retune, quad_rate_action)
+    assert DAEMON.count("n3_tune_and_clock(") == 10
     assert "static u32 first_tune_no(void) { return g_start_tries ? g_start_tries : 1u; }" in DAEMON
 
 

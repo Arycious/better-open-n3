@@ -129,7 +129,7 @@ static void test_all_10_presets_and_styles(void)
         snprintf(cfg.craft, sizeof cfg.craft, "APEX 5");
         ui_view v = {
             .menu = &m, .hud = &h, .channel = "R5", .mhz = 5806, .db = -48,
-            .rec_s = 84, .goggles_mv = 7920, .status_line = 1,
+            .rec_s = 84, .batt_mv = 7920, .status_line = 1,
             .osd_mode = OSD_MODE_PRESET_FIRST + p - 1,
             .flight_s = 225, .phone_stream_on = 1, .phone_clients = 2,
             .osd_cfg = &cfg,
@@ -153,7 +153,7 @@ static void test_all_10_presets_and_styles(void)
 
     ui_view cv = {
         .menu = &m, .hud = &h, .channel = "F4", .mhz = 5800, .db = -51,
-        .rec_s = -1, .goggles_mv = 6850, .status_line = 1,
+        .rec_s = -1, .batt_mv = 6850, .status_line = 1,
         .osd_mode = OSD_MODE_CUSTOM, .flight_s = 90,
         .phone_stream_on = 1, .phone_clients = 0, .osd_cfg = &parsed,
         .value = { [SET_ANTENNA] = "Dual" }
@@ -216,7 +216,7 @@ static void test_n3fn_font_loader(const char *optional_font_file)
     snprintf(cfg.callsign, sizeof cfg.callsign, "AAA");
     ui_view v = {
         .menu = &m, .hud = &h, .channel = "A1", .mhz = 5865, .db = -40,
-        .rec_s = -1, .goggles_mv = 8000, .status_line = 1,
+        .rec_s = -1, .batt_mv = 8000, .status_line = 1,
         .osd_mode = OSD_MODE_CUSTOM, .osd_cfg = &cfg,
         .value = { [SET_ANTENNA] = "Dual" }
     };

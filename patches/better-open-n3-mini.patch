@@ -1,5 +1,5 @@
 diff --git a/THIRD_PARTY_NOTICES.md b/THIRD_PARTY_NOTICES.md
-index 3fb100a..4886f94 100644
+index 35ee0fb..568c234 100644
 --- a/THIRD_PARTY_NOTICES.md
 +++ b/THIRD_PARTY_NOTICES.md
 @@ -27,10 +27,14 @@ corresponding source or a written offer for it (section 5).
@@ -30,7 +30,7 @@ index 3fb100a..4886f94 100644
  | `device/prebuilt/analog/die_probe`, `s2_usb3_ctl` | MIT | OpenDJI `sdr/` (https://github.com/open-dji/OpenDJI); no source or build script in this repository |
  | `device/prebuilt/analog/s2_sdr_daemon` | **GPL-3.0-or-later** | `s2_sdr_daemon_n3.c` + `sdr/**`; `build_userspace.ps1` |
 diff --git a/device/analog-sdr/mod_n3_menu.c b/device/analog-sdr/mod_n3_menu.c
-index 08907e0..031e7a1 100644
+index 72c90d5..493f22a 100644
 --- a/device/analog-sdr/mod_n3_menu.c
 +++ b/device/analog-sdr/mod_n3_menu.c
 @@ -52,6 +52,7 @@
@@ -127,26 +127,26 @@ index 08907e0..031e7a1 100644
      g_inited = 1;
      if (!check_crash_guard()) return;
 diff --git a/device/analog-sdr/n3_analog_disp.c b/device/analog-sdr/n3_analog_disp.c
-index ec0a2fe..1aaed0a 100644
+index 9ddb60b..1029145 100644
 --- a/device/analog-sdr/n3_analog_disp.c
 +++ b/device/analog-sdr/n3_analog_disp.c
-@@ -784,6 +784,7 @@ static void send_analog_cmd(const char *cmd_path, const char *line)
+@@ -821,6 +821,7 @@ static void send_analog_cmd(const char *cmd_path, const char *line)
  }
  
  #include "n3_dvr.h"
 +#include "n3_ext_bridge.h"
  
- /* ---- Readings for the HUD ----
-  * The status file, the scan report and DJI's log are read on a background thread. */
-@@ -887,6 +888,7 @@ static void *ui_reader_main(void *arg)
-             log_at = now_us() + (log_reads++ ? 30000000ULL : 5000000ULL);
+ /* ---- exp_vsync / exp_race (n3_vsync.h) ----
+  * Off unless /data/local/tmp/odji/exp_vsync or exp_race exists (read at start and at every 2 s report). The
+@@ -1149,6 +1150,7 @@ static void *ui_reader_main(void *arg)
          }
          r.goggles_mv = batt_mv(&batt, now_us());
+         r.goggles_pct = batt_pct(&batt, now_us());
 +        n3_ext_bg_poll();
          pthread_mutex_lock(&reader.lock);
          reader.r = r;
          pthread_mutex_unlock(&reader.lock);
-@@ -1189,7 +1191,9 @@ static void apply_setting(input_ctl_t *ic, menu_setting_t set, int delta)
+@@ -1459,7 +1461,9 @@ static void apply_setting(input_ctl_t *ic, menu_setting_t set, int delta)
          send_analog_cmd(ic->cmd_path, cmd);
          break;
      case SET_STATUS_LINE:
@@ -157,7 +157,7 @@ index ec0a2fe..1aaed0a 100644
          break;
      case SET_FORMAT:
          if (!worker && !avi_active) dvr_mode = (dvr_mode + 3 + delta) % 3;
-@@ -1415,7 +1419,7 @@ static ui_view ui_now(input_ctl_t *ic, const sdr_shm3_t *shm, uint64_t frame_age
+@@ -1702,7 +1706,7 @@ static ui_view ui_now(input_ctl_t *ic, const sdr_shm3_t *shm, uint64_t frame_age
      picture_adj_text(bright, sizeof bright, ic->brightness);
      picture_adj_text(contr, sizeof contr, ic->contrast);
      picture_adj_text(gam, sizeof gam, ic->gamma);
@@ -166,7 +166,15 @@ index ec0a2fe..1aaed0a 100644
          .menu = &ic->menu, .hud = &hud, .channel = ic->chan.name, .mhz = ic->chan.mhz, .db = shm->signal_db,
          .searching = scanning ? shm->freq_mhz : 0,
          .rec_s = worker ? (int)((now - started) / 1000000u)
-@@ -1437,10 +1441,17 @@ static ui_view ui_now(input_ctl_t *ic, const sdr_shm3_t *shm, uint64_t frame_age
+@@ -1715,6 +1719,7 @@ static ui_view ui_now(input_ctl_t *ic, const sdr_shm3_t *shm, uint64_t frame_age
+         .picture_adjusted = ic->brightness || ic->contrast || ic->gamma || ic->sharpness || ic->fast_bw || ic->std_mode,
+         .filters_on = !!ic->despike + !!ic->mono_comb + !!ic->chroma_smooth + !!ic->weak_adapt,
+         .hits = scan_hit_bits(ic->read.hits, ic->read.n_hits),
++        .batt_mv = ic->read.goggles_mv,
+         .batt_pct = ic->read.goggles_pct, .trend = trend, .left_shown = left_shown,
+         .ant_label = ant_label, .ant_waves = waves, .wide = wide_now,
+         .trying = !scanning && ic->chan.n_tries ? trying : NULL,
+@@ -1732,10 +1737,17 @@ static ui_view ui_now(input_ctl_t *ic, const sdr_shm3_t *shm, uint64_t frame_age
          },
          .anim_ms = (unsigned)(now / 1000u),
      };
@@ -184,10 +192,10 @@ index ec0a2fe..1aaed0a 100644
      if (argc == 2 && !strcmp(argv[1], "--avc-test"))
          _exit(avc_run(1, 1, 0));
      if (argc == 4 && !strcmp(argv[1], "--avc"))
-@@ -1587,9 +1598,11 @@ int main(int argc, char **argv)
-             plane, synth_test ? "synth-test" : shm_path);
+@@ -1887,9 +1899,11 @@ int main(int argc, char **argv)
  
      input_ctl_t ic = {0};
+     ic.read.goggles_pct = -1; /* no battery reading yet: none drawn, not "0 %" */
 +    n3_ext_init(shm_path, cmd_path, !no_osd);
      input_init(&ic, cmd_path, init_band, init_ch, !no_osd);
      if (!synth_test) {
@@ -196,7 +204,7 @@ index ec0a2fe..1aaed0a 100644
          ui_reader_start();
      }
      menu_init(&ic.menu, ic.band_idx, ic.ch_idx, now_us());
-@@ -1815,7 +1828,7 @@ int main(int argc, char **argv)
+@@ -2174,7 +2188,7 @@ int main(int argc, char **argv)
                               staged.w == sw && staged.h == sh && staged.stride == sstride &&
                               staged.fmt == sfmt && staged.aspect == ic.aspect_16_9);
              live_overlay overlay = { .strip = { .canvas = work_canvas }, .ui = &ui };
@@ -204,17 +212,17 @@ index ec0a2fe..1aaed0a 100644
 +            ui_rows = overlay_first_row(ui.area, ui.areas, n3_ext_prestage_limit(PRESTAGE_ROWS, DISP_H));
              if (staged_ok && staged.done_y - ui_rows > RESTAGE_MAX) staged_ok = 0;
              int y_from = staged_ok ? staged.done_y : 0;
-             uint32x4_t alpha = vdupq_n_u32(0);
-@@ -1904,6 +1917,7 @@ int main(int argc, char **argv)
-                     inflight, n_rec ? (unsigned)(rec_sum / n_rec) : 0u, n_rec,
-                     rec_min == UINT64_MAX ? 0u : (unsigned)rec_min, (unsigned)lat50, (unsigned)lat95, dl);
+             if (!staged_ok) restage_n++;
+@@ -2296,6 +2310,7 @@ int main(int argc, char **argv)
+             restage_n = 0;
              exp_disp_latest_update();
+             exp_vsync_update();
 +            n3_ext_update_vop_policy(&g_dl, exp_disp_latest_read(), n_rec, rec_min);
              t_report = now;
          }
      }
 diff --git a/device/analog-sdr/n3_analog_launcher.sh b/device/analog-sdr/n3_analog_launcher.sh
-index a8541b4..7e73a95 100644
+index 450b59a..a0914f9 100644
 --- a/device/analog-sdr/n3_analog_launcher.sh
 +++ b/device/analog-sdr/n3_analog_launcher.sh
 @@ -84,6 +84,8 @@ sync_runtime() {
@@ -255,10 +263,10 @@ index a8541b4..7e73a95 100644
          if echo "$boot:$$" > "$MEDIA_MARK" 2>/dev/null && setprop dji.media_server 0 2>/dev/null; then
              tries=0
 diff --git a/device/analog-sdr/n3_avc.h b/device/analog-sdr/n3_avc.h
-index 3148cec..a845e99 100644
+index cbd5cab..518ce21 100644
 --- a/device/analog-sdr/n3_avc.h
 +++ b/device/analog-sdr/n3_avc.h
-@@ -367,6 +367,10 @@ static void avc_status(int active, const char *state) {
+@@ -388,6 +388,10 @@ static void avc_status(int active, const char *state) {
          rename(AVC_STATUS ".tmp", AVC_STATUS);
  }
  
@@ -269,7 +277,7 @@ index 3148cec..a845e99 100644
  static void avc_render(buffer *b, const avc_raw *r, unsigned seq, int wide, int osd, uint64_t *ts_us) {
      static uint32_t canvas[CANVAS_W * CANVAS_H];
      static ui_list ui;
-@@ -381,9 +385,25 @@ static void avc_render(buffer *b, const avc_raw *r, unsigned seq, int wide, int
+@@ -402,9 +406,25 @@ static void avc_render(buffer *b, const avc_raw *r, unsigned seq, int wide, int
      *ts_us = sl.ts_us ? sl.ts_us : now_us();
      ui.areas = ui.count = 0;
      if (osd) {
@@ -285,7 +293,7 @@ index 3148cec..a845e99 100644
 +            int elapsed = *ts_us >= avc_osd_start_us ? (int)((*ts_us - avc_osd_start_us) / 1000000ULL) : 0;
 +            ui_view uv = {
 +                .menu = &dm, .hud = &dh, .channel = "REC", .mhz = r->freq_mhz, .db = r->signal_db,
-+                .rec_s = elapsed, .goggles_mv = 0, .status_line = 1,
++                .rec_s = elapsed, .batt_mv = 0, .status_line = 1,
 +                .osd_mode = avc_osd_cfg.mode, .flight_s = elapsed,
 +                .osd_cfg = &avc_osd_cfg, .value = { [SET_ANTENNA] = "Quad" }
 +            };
@@ -298,7 +306,7 @@ index 3148cec..a845e99 100644
      }
      if (sl.fmt & SHM3_FMT_YUV) {
          live_overlay ov = { .strip = { .canvas = canvas }, .ui = &ui };
-@@ -569,6 +589,12 @@ static int avc_run(int synth, int wide, int osd) {
+@@ -590,6 +610,12 @@ static int avc_run(int synth, int wide, int osd) {
      wr.quiet = synth;
      wr.beat = now_us();
      cap.osd = osd;
@@ -357,10 +365,10 @@ index 60e42cc..1eb2b4e 100644
      return NULL;
  }
 diff --git a/device/analog-sdr/n3_menu.h b/device/analog-sdr/n3_menu.h
-index fd5f5de..0f5c50a 100644
+index b0fe3e4..9dde800 100644
 --- a/device/analog-sdr/n3_menu.h
 +++ b/device/analog-sdr/n3_menu.h
-@@ -13,6 +13,7 @@ typedef enum { SET_ASPECT, SET_SATURATION, SET_BW, SET_STANDARD, SET_STATUS_LINE
+@@ -16,6 +16,7 @@ typedef enum { SET_ASPECT, SET_SATURATION, SET_BW, SET_STANDARD, SET_STATUS_LINE
                 SET_BRIGHTNESS, SET_CONTRAST, SET_SHARPNESS, SET_GAMMA, SET_DESPIKE, SET_MONO_COMB,
                 /* Advanced: radio bandwidth for the next start, and the two weak-signal decoder filters */
                 SET_RF_BW, SET_CHROMA_SMOOTH, SET_WEAK_ADAPT,
@@ -368,21 +376,16 @@ index fd5f5de..0f5c50a 100644
                 SET_COUNT } menu_setting_t;
  typedef enum { ACT_NONE, ACT_TUNE, ACT_SCAN, ACT_LEAVE, ACT_RECORD, ACT_SET,
                 ACT_CLIPS_LIST, ACT_CLIP_STEP, ACT_CLIP_PLAY } menu_act_t;
-@@ -52,9 +53,10 @@ enum { ROW_CLIPS = SET_COUNT };
- /* A page with more than MENU_PAGE_ROWS rows scrolls (menu_first_row). */
- static const uint8_t k_menu_picture[] = { SET_ASPECT, SET_SATURATION, SET_BRIGHTNESS, SET_CONTRAST, SET_SHARPNESS,
-                                           SET_BW, SET_STANDARD, SET_STATUS_LINE };
--static const uint8_t k_menu_recordings[] = { SET_FORMAT, ROW_CLIPS };
-+static const uint8_t k_menu_recordings[] = { SET_FORMAT, ROW_CLIPS, SET_PHONE_STREAM };
- static const uint8_t k_menu_advanced[] = { SET_DECODER, SET_AUTOLEVEL, SET_GAMMA, SET_DESPIKE, SET_MONO_COMB,
--                                           SET_CHROMA_SMOOTH, SET_WEAK_ADAPT, SET_ANTENNA, SET_RF_BW, SET_VSIGN };
-+                                           SET_CHROMA_SMOOTH, SET_WEAK_ADAPT, SET_ANTENNA, SET_RF_BW, SET_VSIGN,
-+                                           SET_ANALOG_BOOST };
- enum { MAIN_RECORD, MAIN_CHANNEL, MAIN_SCAN, MAIN_PICTURE, MAIN_RECORDINGS, MAIN_ADVANCED, MAIN_LEAVE, MAIN_ROWS };
- 
- /* Rows Up and Down move through. The channel page has its own cursor; the others have no rows. */
+@@ -56,6 +57,7 @@ static const menu_row_t k_page_main[] = { { TILE_CHANNEL, TILE_NONE }, { TILE_RE
+                                           { SET_ASPECT, SET_SATURATION }, { SET_STATUS_LINE, TILE_CLIPS },
+                                           { TILE_MORE, TILE_LEAVE } };
+ static const menu_row_t k_page_more[] = { { TILE_PICTURE, TILE_FILTERS }, { TILE_RECEIVER, SET_FORMAT },
++                                          { SET_PHONE_STREAM, SET_ANALOG_BOOST },
+                                           { TILE_BACK, TILE_NONE } };
+ static const menu_row_t k_page_picture[] = { { SET_BRIGHTNESS, SET_CONTRAST }, { SET_SHARPNESS, SET_GAMMA },
+                                              { SET_BW, SET_STANDARD }, { TILE_BACK, TILE_NONE } };
 diff --git a/device/analog-sdr/n3_menu_supervisor.sh b/device/analog-sdr/n3_menu_supervisor.sh
-index d1886f8..651b405 100644
+index ef8b70b..53bd09c 100644
 --- a/device/analog-sdr/n3_menu_supervisor.sh
 +++ b/device/analog-sdr/n3_menu_supervisor.sh
 @@ -173,6 +173,32 @@ stop_glasses_clean() {
@@ -416,17 +419,17 @@ index d1886f8..651b405 100644
 +}
 +
  launch_glasses_with_menu() {
+     MENU_PRELOADED=0
      if [ -f "$NO_MENU" ] || [ ! -f /vendor/mod_n3_menu.so ]; then
-         setprop dji.glasses_service 1
-@@ -182,6 +208,7 @@ launch_glasses_with_menu() {
+@@ -183,6 +209,7 @@ launch_glasses_with_menu() {
      ctx="$(cat /proc/self/attr/current 2>/dev/null || true)"
      case "$ctx" in
          *start_dji_system*|*dji_services*)
 +            ensure_media_tap
              LD_PRELOAD=/vendor/mod_n3_menu.so /system/bin/dji_glasses -g -f >/data/dji/glasses_menu.log 2>&1 &
+             MENU_PRELOADED=1
              ;;
-         *)
-@@ -251,6 +278,32 @@ pid_is_menu_sup() {
+@@ -276,6 +303,32 @@ pid_is_menu_sup() {
      return 0
  }
  
@@ -459,7 +462,7 @@ index d1886f8..651b405 100644
  # ---- Role 1: dji_services helper (owns ONLY dji_glasses stop/start) ----
  if [ "$1" = "helper" ]; then
      PIDFILE="$RUN_DIR/menu_helper.pid"
-@@ -284,6 +337,12 @@ if [ "$1" = "helper" ]; then
+@@ -309,6 +362,12 @@ if [ "$1" = "helper" ]; then
              rm -f "$CMD_START"
              log "Helper: launching dji_glasses with Settings > Analog menu..."
              launch_glasses_with_menu_once
@@ -472,7 +475,7 @@ index d1886f8..651b405 100644
          fi
          sleep 0.25
      done
-@@ -346,7 +405,63 @@ case "$ctx" in
+@@ -371,7 +430,63 @@ case "$ctx" in
          ;;
  esac
  
@@ -536,7 +539,7 @@ index d1886f8..651b405 100644
  SUP_BOOT_ID="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
  while true; do
      # Stamp a UI this boot has not seen bind yet (cold boot, init respawn), so the
-@@ -356,6 +471,29 @@ while true; do
+@@ -381,6 +496,29 @@ while true; do
      if [ "$sb" != "$SUP_BOOT_ID" ] && [ "$(grep -c 0x1c00 /proc/net/unix 2>/dev/null)" = 1 ]; then
          note_glasses_bound
      fi
@@ -567,16 +570,28 @@ index d1886f8..651b405 100644
      # su cannot signal a start_dji_system supervisor (hidepid=2).
      if [ "$(cat "$PIDFILE" 2>/dev/null)" != "$$" ]; then
 diff --git a/device/analog-sdr/n3_ui_draw.h b/device/analog-sdr/n3_ui_draw.h
-index 762419f..2abc570 100644
+index 78b1c5a..f3e601d 100644
 --- a/device/analog-sdr/n3_ui_draw.h
 +++ b/device/analog-sdr/n3_ui_draw.h
-@@ -51,19 +51,34 @@ typedef struct {
-     int rec_s, goggles_mv, status_line;                   /* rec_s -1: not recording; mv 0: unknown */
+@@ -21,6 +21,8 @@
+ 
+ /* Barlow Medium 10, 12, 13 units, Bold 13 and 17 units high (n3_ui_font.h, in this order) */
+ enum { UI_LABEL, UI_STATUS, UI_BODY, UI_VALUE, UI_TITLE, UI_FONTS };
++/* Custom OSD 3-size aliases (valid in both 3-size N3FN packs and 5-size Barlow ui_font) */
++enum { UI_SMALL = 0, UI_TEXT = 1, UI_LARGE = 2 };
+ #define UI_SCALE 3                                        /* display pixels per unit; the font has it built in */
+ #define UI_PANEL 0xFF10151Bu
+ #define UI_LINE  0xFF2C353Fu
+@@ -72,6 +74,8 @@ typedef struct {
      const char *notice; int notice_bad;                   /* shown with WARN_NOTICE; bad: something failed */
-     const char *clip;                                     /* Play clips row */
-+    int osd_mode, flight_s, phone_stream_on, phone_clients;
+     const char *clip_name[3]; int clip_pick;              /* the clips page: up to 3 names, the selected one */
+     const char *clip_note;                                /* no names: "Stop recording first"; NULL: none yet */
++    int batt_mv, osd_mode, flight_s, phone_stream_on, phone_clients;
 +    const void *osd_cfg;
      const char *value[SET_COUNT];
+     int tall;                                             /* the picture is 4:3 */
+     int picture_adjusted, filters_on;                     /* More: any picture setting changed; filters on, 0..4 */
+@@ -85,15 +89,28 @@ typedef struct {
      unsigned anim_ms;
  } ui_view;
  
@@ -607,7 +622,7 @@ index 762419f..2abc570 100644
  #define UI_AREAS 3
  typedef struct {
      overlay_rect area[UI_AREAS];  /* in units, topmost first; every item is inside one */
-@@ -118,7 +133,7 @@ static void ui_round(ui_list *l, int x, int y, int w, int h, uint32_t color)
+@@ -149,7 +166,7 @@ static void ui_round(ui_list *l, int x, int y, int w, int h, uint32_t color)
  /* ---- text ---- */
  
  /* The next character that is in the font, or NULL at the end. UTF-8; others are skipped. */
@@ -616,7 +631,7 @@ index 762419f..2abc570 100644
  {
      for (const unsigned char *p = (const unsigned char *)*s; *p; p++) {
          int at = -1, len = 1;
-@@ -129,18 +144,33 @@ static const ui_glyph *ui_next(const char **s, int size)
+@@ -160,18 +177,33 @@ static const ui_glyph *ui_next(const char **s, int size)
          }
          if (at < 0) continue;
          *s = (const char *)p + len;
@@ -653,9 +668,9 @@ index 762419f..2abc570 100644
  static int ui_text_width(int size, const char *s)
  {
      return (ui_text_px(size, s) + UI_SCALE - 1) / UI_SCALE;
-@@ -149,13 +179,38 @@ static int ui_text_width(int size, const char *s)
+@@ -180,13 +212,38 @@ static int ui_text_width(int size, const char *s)
  /* Rows above and below the baseline that any letter of a size reaches, in display pixels. */
- static const short ui_up[3] = { 36, 48, 63 }, ui_down[3] = { 12, 16, 21 };
+ static const short ui_up[UI_FONTS] = { 24, 29, 32, 32, 41 }, ui_down[UI_FONTS] = { 7, 8, 9, 9, 11 };
  
 -static void ui_text_at(ui_list *l, int px, int y, int size, const char *s, uint32_t color)
 -{
@@ -695,66 +710,94 @@ index 762419f..2abc570 100644
 +    ui_text_at_ex(l, x * UI_SCALE, y, size, s, color, flags);
  }
  
- /* y is the baseline. */
-@@ -234,25 +289,33 @@ static void ui_box_uv(uint8_t *out, const ui_item *it, int dy)
+ /* Width of an icon, in units. */
+@@ -286,12 +343,19 @@ static void ui_box_uv(uint8_t *out, const ui_item *it, int dy)
+     }
  }
  
- /* Cover 0..15 of one pixel of a letter. */
--static inline int ui_ink(const ui_glyph *g, int gx, int gy)
+-/* Cover 0..15 of one pixel of a letter or an icon. */
+-static inline int ui_ink(const ui_glyph *g, const uint32_t *bits, int gx, int gy)
++/* Cover 0..15 of one pixel of a letter or an icon (optional bounds guard for custom N3FN packs). */
 +static inline int ui_ink_bits(const uint32_t *bits, uint32_t max_words, const ui_glyph *g, int gx, int gy)
  {
      if (gx < 0 || gy < 0 || gx >= g->w || gy >= g->h) return 0;
      const uint32_t at = g->at + (uint32_t)(gy * g->w + gx);
--    return (int)((ui_font_bits[at / 8] >> (4 * (at % 8))) & 15);
+-    return (int)((bits[at / 8] >> (4 * (at % 8))) & 15);
 +    const uint32_t widx = at / 8u;
 +    if (max_words && widx >= max_words) return 0;
 +    return (int)((bits[widx] >> (4u * (at % 8u))) & 15u);
++}
++
++static inline int ui_ink(const ui_glyph *g, const uint32_t *bits, int gx, int gy)
++{
++    return ui_ink_bits(bits, 0u, g, gx, gy);
  }
  
- static void ui_text_row(uint8_t *out, const ui_item *it, int dy, int chroma)
- {
+ /* Row gy of one glyph, its left edge at display pixel x0. */
+@@ -327,10 +391,40 @@ static void ui_text_row(uint8_t *out, const ui_item *it, int dy, int chroma)
+             ui_glyph_row(out, &ui_icon[(uint8_t)it->s[0]], ui_icon_bits, it->x, dy, chroma, it->color);
+         return;
+     }
 +    const ui_font_pack *fp = (it->flags & UI_FLAG_CUSTOM_FONT) ? ui_active_custom_font : NULL;
 +    const uint32_t *bits = fp && fp->bits ? fp->bits : ui_font_bits;
 +    const uint32_t max_w = fp && fp->bits ? fp->word_count : 0u;
-+    const int up = fp && fp->bits ? fp->up[it->size] : ui_up[it->size];
++    const int up = fp && fp->bits ? fp->up[it->size < 3 ? it->size : 2] : ui_up[it->size];
      const char *s = it->s;
-     const int width = (int)CANVAS_W * UI_SCALE;
++    const int width = (int)CANVAS_W * UI_SCALE;
      int pen = it->x;
--    for (const ui_glyph *g; (g = ui_next(&s, it->size)); pen += g->adv) {
--        const int gy = dy - ui_up[it->size] - g->y, x0 = pen + g->x;
+-    for (const ui_glyph *g; (g = ui_next(&s, it->size)); pen += g->adv)
+-        ui_glyph_row(out, g, ui_font_bits, pen + g->x, dy - ui_up[it->size] - g->y, chroma, it->color);
 +    for (const ui_glyph *g; (g = ui_next_ex(&s, it->size, fp && fp->bits ? fp : NULL)); pen += g->adv) {
++        if (!max_w) {
++            ui_glyph_row(out, g, bits, pen + g->x, dy - up - g->y, chroma, it->color);
++            continue;
++        }
 +        const int gy = dy - up - g->y, x0 = pen + g->x;
-         if (gy + chroma < 0 || gy >= g->h) continue;
-         if (!chroma) {
-             uint32_t at = g->at + (uint32_t)(gy * g->w);
-             for (int x = x0; x < x0 + g->w; x++, at++) {
--                const int ink = (int)((ui_font_bits[at / 8] >> (4 * (at % 8))) & 15);
++        if (gy + chroma < 0 || gy >= g->h) continue;
++        if (!chroma) {
++            uint32_t at = g->at + (uint32_t)(gy * g->w);
++            for (int x = x0; x < x0 + g->w; x++, at++) {
 +                const uint32_t widx = at / 8u;
-+                if (max_w && widx >= max_w) continue;
++                if (widx >= max_w) continue;
 +                const int ink = (int)((bits[widx] >> (4u * (at % 8u))) & 15u);
-                 if (!ink || x < 0 || x >= width) continue;
-                 out[x] = ink == 15 ? it->color.y : ui_mix(out[x], it->color.y, 17 * ink);
-             }
-@@ -260,7 +323,8 @@ static void ui_text_row(uint8_t *out, const ui_item *it, int dy, int chroma)
-         }
-         for (int x = x0 & ~1; x < x0 + g->w; x += 2) {
-             const int gx = x - x0;
--            const int ink = ui_ink(g, gx, gy) + ui_ink(g, gx + 1, gy) + ui_ink(g, gx, gy + 1) + ui_ink(g, gx + 1, gy + 1);
++                if (!ink || x < 0 || x >= width) continue;
++                out[x] = ink == 15 ? it->color.y : ui_mix(out[x], it->color.y, 17 * ink);
++            }
++            continue;
++        }
++        for (int x = x0 & ~1; x < x0 + g->w; x += 2) {
++            const int gx = x - x0;
 +            const int ink = ui_ink_bits(bits, max_w, g, gx, gy) + ui_ink_bits(bits, max_w, g, gx + 1, gy) +
 +                            ui_ink_bits(bits, max_w, g, gx, gy + 1) + ui_ink_bits(bits, max_w, g, gx + 1, gy + 1);
-             if (!ink || x < 0 || x >= width) continue;
-             out[x] = ui_mix(out[x], it->color.cb, ink * 256 / 60);
-             out[x + 1] = ui_mix(out[x + 1], it->color.cr, ink * 256 / 60);
-@@ -367,6 +431,7 @@ static void ui_settings_page(ui_list *l, const ui_view *v)
-         [SET_BRIGHTNESS] = "Brightness", [SET_CONTRAST] = "Contrast", [SET_SHARPNESS] = "Sharpness",
-         [SET_GAMMA] = "Gamma", [SET_DESPIKE] = "Streak filter", [SET_MONO_COMB] = "Mono comb filter",
-         [SET_CHROMA_SMOOTH] = "Chroma smooth", [SET_WEAK_ADAPT] = "Weak-signal adapt",
-+        [SET_PHONE_STREAM] = "Stream screen", [SET_ANALOG_BOOST] = "Boost profile",
-     };
-     static const ui_hint change[] = { { "‹ ›", "change" }, { "Back", "menu" }, { 0 } };
-     static const ui_hint clips[] = { { "‹ ›", "pick" }, { "OK", "play" }, { "Back", "menu" }, { 0 } };
-@@ -543,6 +608,8 @@ static void ui_search_card(ui_list *l, const ui_view *v)
-     ui_text(l, x + 18, y + 64, UI_TEXT, line, UI_MUTED);
++            if (!ink || x < 0 || x >= width) continue;
++            out[x] = ui_mix(out[x], it->color.cb, ink * 256 / 60);
++            out[x + 1] = ui_mix(out[x + 1], it->color.cr, ink * 256 / 60);
++        }
++    }
+ }
+ 
+ /* Something is on display row y, or on the colour row of rows y and y + 1. */
+@@ -392,6 +486,8 @@ static const char *ui_help(int tile, const char *value, int recording)
+     case SET_AUTOLEVEL: return UI_IS("On") ? "Evens out dark or bright scenes" : "The picture as the camera sends it";
+     case SET_VSIGN: return "Try -1 if NTSC colours look wrong";
+     case SET_RF_BW: return !strncmp(v, "20", 2) ? "Stronger colour, one antenna" : "Best on a weak signal";
++    case SET_PHONE_STREAM: return "Live stream to phone / view.local";
++    case SET_ANALOG_BOOST: return "Latency & signal boost profile";
+     default: return NULL;
+     }
+ #undef UI_IS
+@@ -428,7 +524,8 @@ static const char *const ui_tile_labels[] = {
+     [SET_VSIGN] = "NTSC V-sign", [SET_RF_BW] = "Bandwidth", [SET_BRIGHTNESS] = "Brightness",
+     [SET_CONTRAST] = "Contrast", [SET_SHARPNESS] = "Sharpness", [SET_GAMMA] = "Gamma",
+     [SET_DESPIKE] = "Streak filter", [SET_MONO_COMB] = "Mono comb", [SET_CHROMA_SMOOTH] = "Chroma smooth",
+-    [SET_WEAK_ADAPT] = "Weak-signal adapt", [TILE_CHANNEL] = "Channel", [TILE_RECORD] = "Record",
++    [SET_WEAK_ADAPT] = "Weak-signal adapt", [SET_PHONE_STREAM] = "Stream screen",
++    [SET_ANALOG_BOOST] = "Boost profile", [TILE_CHANNEL] = "Channel", [TILE_RECORD] = "Record",
+     [TILE_FIND] = "Find channel", [TILE_CLIPS] = "Clips", [TILE_MORE] = "Settings", [TILE_LEAVE] = "Analog",
+     [TILE_PICTURE] = "Picture", [TILE_FILTERS] = "Filters", [TILE_RECEIVER] = "Receiver",
+ };
+@@ -790,6 +887,8 @@ static void ui_corners(ui_list *l, const ui_view *v)
+     for (int i = 0; i < ll; i++) lx = ui_line_at(l, left[i], ln[i], lx + (i ? 10 : 0), UI_BASE, v);
  }
  
 +#include "n3_custom_osd.h"
@@ -762,10 +805,10 @@ index 762419f..2abc570 100644
  static void ui_draw(ui_list *l, const ui_view *v)
  {
      const menu_page_t page = v->menu->page;
-@@ -566,7 +633,10 @@ static void ui_draw(ui_list *l, const ui_view *v)
-         ui_warning(l, v->notice, v->notice_bad ? UI_DARK : UI_FG, v->notice_bad ? UI_RED : UI_PANEL, panel_right);
-     else if (warn == WARN_NO_SIGNAL) ui_warning(l, "No signal", UI_DARK, UI_RED, panel_right);
-     else if (warn == WARN_WEAK) ui_warning(l, "Weak signal", UI_DARK, UI_PICK, panel_right);
+@@ -821,7 +920,10 @@ static void ui_draw(ui_list *l, const ui_view *v)
+     if (v->hud->warn == WARN_NOTICE && v->notice)
+         ui_warning(l, v->notice, v->notice_bad ? UI_DARK : UI_FG, v->notice_bad ? UI_RED : UI_PANEL, panel_right,
+                    stack ? UI_MSG_Y_TALL : UI_MSG_Y);
 -    ui_corners(l, v);
 +    if (v->status_line && v->osd_mode >= OSD_MODE_CUSTOM)
 +        n3_custom_osd_draw(l, v, v->osd_cfg);
@@ -775,21 +818,25 @@ index 762419f..2abc570 100644
  
  static void ui_banner_at(ui_list *l, int y, const char *s, uint32_t color)
 diff --git a/device/analog-sdr/test_n3_ui.c b/device/analog-sdr/test_n3_ui.c
-index dbb00c3..52146f1 100644
+index d86a673..c088ccd 100644
 --- a/device/analog-sdr/test_n3_ui.c
 +++ b/device/analog-sdr/test_n3_ui.c
-@@ -195,7 +195,7 @@ static void menu_back_and_rows(void)
-         CHECK(m.row == 0 && up == (1u << n) - 1);
-     }
-     CHECK(menu_row_count(MP_MAIN) == 7 && menu_row_count(MP_PICTURE) == 8);
--    CHECK(menu_row_count(MP_RECORDINGS) == 2 && menu_row_count(MP_ADVANCED) == 10);
-+    CHECK(menu_row_count(MP_RECORDINGS) == 3 && menu_row_count(MP_ADVANCED) == 11);
-     /* Picture tuning: Brightness, Contrast, Sharpness after Colour; Gamma, Streak and Mono comb filter under Advanced. */
-     CHECK(k_menu_picture[2] == SET_BRIGHTNESS && k_menu_picture[3] == SET_CONTRAST && k_menu_picture[4] == SET_SHARPNESS);
-     CHECK(k_menu_advanced[2] == SET_GAMMA && k_menu_advanced[3] == SET_DESPIKE && k_menu_advanced[4] == SET_MONO_COMB);
-@@ -877,7 +877,8 @@ static ui_view view(menu_page_t page)
-     return (ui_view){ .menu = &g_m, .hud = &g_hud, .channel = "A1", .mhz = 5865, .db = -44, .rec_s = -1,
-                       .goggles_mv = 7945, .status_line = 1, .clip = "DJI_0005.MP4",
+@@ -192,9 +192,10 @@ static void menu_tiles(void)
+             CHECK(menu_cols(MP_MAIN, r) == (main_tiles[r][1] == TILE_NONE ? 1 : 2));
+         }
+     CHECK(menu_tile(MP_MAIN, 5, 0) == TILE_NONE && menu_tile(MP_MAIN, -1, 0) == TILE_NONE);
+-    CHECK(menu_rows(MP_MORE) == 3 && menu_tile(MP_MORE, 0, 0) == TILE_PICTURE && menu_tile(MP_MORE, 0, 1) == TILE_FILTERS);
++    CHECK(menu_rows(MP_MORE) == 4 && menu_tile(MP_MORE, 0, 0) == TILE_PICTURE && menu_tile(MP_MORE, 0, 1) == TILE_FILTERS);
+     CHECK(menu_tile(MP_MORE, 1, 0) == TILE_RECEIVER && menu_tile(MP_MORE, 1, 1) == SET_FORMAT);
+-    CHECK(menu_tile(MP_MORE, 2, 0) == TILE_BACK && menu_cols(MP_MORE, 2) == 1);
++    CHECK(menu_tile(MP_MORE, 2, 0) == SET_PHONE_STREAM && menu_tile(MP_MORE, 2, 1) == SET_ANALOG_BOOST);
++    CHECK(menu_tile(MP_MORE, 3, 0) == TILE_BACK && menu_cols(MP_MORE, 3) == 1);
+     CHECK(menu_rows(MP_PICTURE) == 4 && menu_tile(MP_PICTURE, 0, 0) == SET_BRIGHTNESS && menu_tile(MP_PICTURE, 0, 1) == SET_CONTRAST);
+     CHECK(menu_tile(MP_PICTURE, 1, 0) == SET_SHARPNESS && menu_tile(MP_PICTURE, 1, 1) == SET_GAMMA);
+     CHECK(menu_tile(MP_PICTURE, 2, 0) == SET_BW && menu_tile(MP_PICTURE, 2, 1) == SET_STANDARD);
+@@ -1062,7 +1063,8 @@ static ui_view view(menu_page_t page)
+                       .status_line = 1, .clip_name = { "DJI_0005.MP4" }, .filters_on = 4,
+                       .batt_pct = 82, .ant_label = "Quad", .ant_waves = 2, .left_shown = 1,
                        .value = { "16:9", "120 %", "Off", "NTSC", "Off", "MP4 + HUD", "Quality", "Off", "Quad", "+1",
 -                                 "-20", "+20", "Medium", "-20", "Off", "Off", "20 MHz next start", "Off", "Off" } };
 +                                 "-20", "+20", "Medium", "-20", "Off", "Off", "20 MHz next start", "Off", "Off",
@@ -797,32 +844,15 @@ index dbb00c3..52146f1 100644
  }
  
  static unsigned draw_checked(const ui_view *v, overlay_rect r[3])
-@@ -996,18 +997,21 @@ static void draw_pages(void)
+@@ -1174,7 +1176,7 @@ static void draw_pages(void)
+     v.filters_on = 3;
      draw_checked(&v, r);
-     CHECK(drew_part("Stop recording first") && !drew_part("..."));
- 
--    /* Advanced has 10 rows and shows 8: the top, then the window that ends on the selection, and where it is. */
-+    /* Advanced has 11 rows (incl. Boost profile) and shows 8: the top, then the window that ends on the selection, and where it is. */
-     v = view(MP_ADVANCED);
+     CHECK(drew("Adjusted") && drew("3 of 4 on") && !drew("All on"));
+-    g_m.row = 2;
++    g_m.row = 3;
      draw_checked(&v, r);
--    CHECK(drew("1/10") && drew("Decoder") && drew("Antenna") && !drew("Bandwidth") && !drew("NTSC V-sign"));
-+    CHECK(drew("1/11") && drew("Decoder") && drew("Antenna") && !drew("Bandwidth") && !drew("NTSC V-sign"));
-     g_m.row = 8;
-     draw_checked(&v, r);
--    CHECK(drew("9/10") && !drew("Decoder") && drew("Auto level") && drew("Bandwidth") && !drew("NTSC V-sign"));
-+    CHECK(drew("9/11") && !drew("Decoder") && drew("Auto level") && drew("Bandwidth") && !drew("NTSC V-sign"));
-     CHECK(drew("‹ 20 MHz next start ›"));
-     g_m.row = 9;
-     draw_checked(&v, r);
--    CHECK(drew("10/10") && !drew("Auto level") && drew("Gamma") && drew("NTSC V-sign"));
-+    CHECK(drew("10/11") && !drew("Auto level") && drew("Gamma") && drew("NTSC V-sign"));
-     CHECK(drew("Chroma smooth") && drew("Weak-signal adapt") && !drew_part("..."));
-+    g_m.row = 10;
-+    draw_checked(&v, r);
-+    CHECK(drew("11/11") && drew("Boost profile") && !drew_part("..."));
+     CHECK(drew("Back to the first page"));
      v = view(MP_PICTURE);
-     g_m.row = 7;
-     draw_checked(&v, r);
 diff --git a/src/openn3display/__main__.py b/src/openn3display/__main__.py
 index 3161e88..6d7476a 100644
 --- a/src/openn3display/__main__.py
@@ -899,12 +929,12 @@ index 7c71cc3..79361b7 100644
  
      def _on_close(self) -> None:
 diff --git a/src/openn3display/cli.py b/src/openn3display/cli.py
-index 8a5a656..7483710 100644
+index f8710f0..3e5a1b8 100644
 --- a/src/openn3display/cli.py
 +++ b/src/openn3display/cli.py
 @@ -11,6 +11,16 @@ import sys
  from . import __version__
- from .analog import AnalogController
+ from .analog import FPV_BANDS, AnalogController
  from .config import VALID_ENCODER_MODES, VALID_TRANSPORT_MODES, StreamConfig, load_settings
 +from .custom_osd import (
 +    OSD_PRESET_CATALOG,
@@ -919,7 +949,7 @@ index 8a5a656..7483710 100644
  from .device import DeviceController
  from .gpu_probe import detect_best_encoder
  from .install import Installer, steps
-@@ -111,6 +121,17 @@ def main(argv: list[str] | None = None) -> int:
+@@ -138,6 +148,17 @@ def main(argv: list[str] | None = None) -> int:
      p_advr.add_argument("--format", choices=["auto", "avi", "mp4", "mp4-osd"], default="auto",
                          help="auto records MP4, then AVI if MP4 fails. Every format needs an SD card in the goggles")
  
@@ -937,7 +967,7 @@ index 8a5a656..7483710 100644
      args = ap.parse_args(argv)
      cfg = load_settings()
  
-@@ -329,6 +350,66 @@ def main(argv: list[str] | None = None) -> int:
+@@ -356,6 +377,66 @@ def main(argv: list[str] | None = None) -> int:
  
          return 0 if screen_back and (stats is None or stats.frames > 0) else 1
  
