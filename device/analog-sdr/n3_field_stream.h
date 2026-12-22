@@ -73,10 +73,10 @@ static inline void n3_sleep_ms(unsigned ms) { usleep(ms * 1000u); }
 
 #define FIELD_STREAM_DEFAULT_PORT 8080
 #define FIELD_STREAM_MAX_CLIENTS  4
-#define FIELD_STREAM_JPEG_CAP     (256u * 1024u)
+#define FIELD_STREAM_JPEG_CAP     (512u * 1024u)
 #define FIELD_STREAM_INFO_FILE    "/data/local/tmp/odji/field_stream.status"
-#define FIELD_STREAM_W            640
-#define FIELD_STREAM_H            360
+#define FIELD_STREAM_W            960
+#define FIELD_STREAM_H            540
 
 static const char *const k_fs_boost_labels[4] = {
     "Balanced", "Race Low-Lat", "Crisp HQ", "Weak-Sig DX"
@@ -134,16 +134,14 @@ static const char k_n3_field_webapp_html[] =
 "<span class=\"pill\">Akku <b id=\"pbat\">--</b></span>"
 "<span class=\"pill\">OSD <b id=\"posd\">--</b></span>"
 "</div></div>"
-"<div class=\"stage\" id=\"stg\" onclick=\"tapStage()\"><img id=\"vid\" alt=\"Live Goggles Stream\"></div>"
+"<div class=\"stage\" id=\"stg\" onclick=\"tapStage()\" ondblclick=\"flipRot()\"><img id=\"vid\" alt=\"Live Goggles Stream\"></div>"
 "<div class=\"fshud\" id=\"fshud\">"
-"<button class=\"pri\" onclick=\"event.stopPropagation();rotScreen()\">Drehen 90&deg;</button>"
 "<button onclick=\"event.stopPropagation();exitFull()\">Beenden</button>"
 "</div>"
 "<div class=\"bar\">"
 "<button class=\"pri\" onclick=\"goFull()\">Vollbild</button>"
-"<button class=\"pri\" id=\"brot\" onclick=\"rotScreen()\">Drehen 90&deg;</button>"
 "<button id=\"bosd\" onclick=\"togStreamOsd()\">OSD: Ein</button>"
-"<select id=\"sfps\" onchange=\"reloadStream()\"><option value=\"30\" selected>30 FPS</option><option value=\"60\">60 FPS</option><option value=\"15\">15 FPS (Eco)</option></select>"
+"<select id=\"sfps\" onchange=\"reloadStream()\"><option value=\"25\" selected>25 FPS (HQ)</option><option value=\"30\">30 FPS</option><option value=\"15\">15 FPS (Eco)</option></select>"
 "<button onclick=\"snap()\">Foto</button>"
 "<button id=\"brec\" onclick=\"togRec()\">Clip REC</button>"
 "<button onclick=\"document.getElementById('drw').classList.toggle('open')\">OSD, Boost &amp; Kanal</button>"
@@ -179,20 +177,26 @@ static const char k_n3_field_webapp_html[] =
 "<div class=\"row\" style=\"margin-top:4px\"><button style=\"flex:1\" onclick=\"scanCh()\">Kanal automatisch suchen (Scan)</button></div>"
 "</div></div>"
 "<script>"
-"let showOsd=1,mrec=null,chunks=[],raf=0,curCh='',rot=0,isFs=0,hudT=0;"
+"let showOsd=1,mrec=null,chunks=[],raf=0,curCh='',rot=0,isFs=0,hudT=0,autoFs=0,sensOn=0,prefSide=90,tiltCand=0,tiltAt=0,lastTap=0;"
 "const bands=['R','F','E','B','A'],vid=document.getElementById('vid'),fshud=document.getElementById('fshud');"
 "function reloadStream(){const fps=document.getElementById('sfps').value;vid.src='/stream.mjpeg?osd='+showOsd+'&fps='+fps+'&t='+Date.now();}"
 "function togStreamOsd(){showOsd=showOsd?0:1;document.getElementById('bosd').textContent='OSD: '+(showOsd?'Ein':'Clean');reloadStream();}"
 "function showFsHud(){fshud.classList.remove('hide');clearTimeout(hudT);hudT=setTimeout(()=>fshud.classList.add('hide'),3000);}"
-"function tapStage(){if(!isFs)return;if(fshud.classList.contains('hide'))showFsHud();else fshud.classList.add('hide');}"
-"function applyFs(){document.body.classList.toggle('fs',!!isFs);document.body.classList.toggle('rot90',isFs&&rot===90);document.body.classList.toggle('rot270',isFs&&rot===270);if(isFs)showFsHud();}"
-"async function goFull(){isFs=isFs?0:1;if(!isFs)rot=0;applyFs();try{if(isFs){const el=document.documentElement;if(el.requestFullscreen)await el.requestFullscreen();else if(el.webkitRequestFullscreen)el.webkitRequestFullscreen();}else if(document.fullscreenElement)await document.exitFullscreen();}catch(e){}try{if(navigator.wakeLock)await navigator.wakeLock.request('screen');}catch(e){}}"
-"function exitFull(){isFs=0;rot=0;applyFs();try{if(document.fullscreenElement)document.exitFullscreen();}catch(e){}}"
-"function rotScreen(){rot=(rot===0)?90:(rot===90?270:0);isFs=(rot!==0)?1:isFs;applyFs();try{if(screen.orientation&&screen.orientation.lock)screen.orientation.lock(rot?'landscape':'any').catch(()=>{});}catch(e){}}"
+"function isPort(){return window.innerHeight>window.innerWidth;}"
+"function applyFs(){const p=isPort();const r=(isFs&&p)?rot:0;document.body.classList.toggle('fs',!!isFs);document.body.classList.toggle('rot90',r===90);document.body.classList.toggle('rot270',r===270);if(isFs)showFsHud();}"
+"function flipRot(){if(!isFs||!isPort())return;prefSide=(prefSide===90)?270:90;rot=prefSide;applyFs();}"
+"function tapStage(){enableTilt();const now=Date.now();if(isFs&&now-lastTap<320){lastTap=0;flipRot();return;}lastTap=now;if(!isFs)return;if(fshud.classList.contains('hide'))showFsHud();else fshud.classList.add('hide');}"
+"function onMotion(e){const g=e.accelerationIncludingGravity;if(!g||g.x==null||g.y==null)return;if(!isPort()){rot=0;applyFs();return;}const ax=Math.abs(g.x),ay=Math.abs(g.y);let want=rot;if(ax>5.8&&ay<4.8)want=(g.x>0)?270:90;else if(ay>6.2&&ax<4.5)want=0;if(want!==tiltCand){tiltCand=want;tiltAt=Date.now();return;}if(Date.now()-tiltAt<220)return;if(want!==0){prefSide=want;if(!isFs){isFs=1;autoFs=1;}if(rot!==want){rot=want;applyFs();}}else if(autoFs){autoFs=0;isFs=0;rot=0;applyFs();}}"
+"async function enableTilt(){if(sensOn)return;try{if(typeof DeviceMotionEvent!=='undefined'&&typeof DeviceMotionEvent.requestPermission==='function'){const st=await DeviceMotionEvent.requestPermission();if(st!=='granted')return;}if(typeof DeviceMotionEvent!=='undefined'){window.addEventListener('devicemotion',onMotion,true);sensOn=1;}}catch(e){}}"
+"function onViewportOrient(){if(!isPort()){rot=0;if(!isFs){isFs=1;autoFs=1;}applyFs();}else if(autoFs&&!rot){autoFs=0;isFs=0;applyFs();}else{applyFs();}}"
+"window.addEventListener('resize',onViewportOrient);window.addEventListener('orientationchange',()=>setTimeout(onViewportOrient,120));"
+"async function goFull(){await enableTilt();isFs=isFs?0:1;autoFs=0;rot=(isFs&&isPort())?prefSide:0;applyFs();try{if(isFs){const el=document.documentElement;if(el.requestFullscreen)await el.requestFullscreen();else if(el.webkitRequestFullscreen)el.webkitRequestFullscreen();if(screen.orientation&&screen.orientation.lock)screen.orientation.lock('landscape').catch(()=>{});}else if(document.fullscreenElement)await document.exitFullscreen();}catch(e){}try{if(navigator.wakeLock)await navigator.wakeLock.request('screen');}catch(e){}}"
+"function exitFull(){isFs=0;autoFs=0;rot=0;applyFs();try{if(document.fullscreenElement)document.exitFullscreen();}catch(e){}try{if(screen.orientation&&screen.orientation.unlock)screen.orientation.unlock();}catch(e){}}"
 "document.addEventListener('keydown',e=>{if(e.key==='Escape'&&isFs)exitFull();});"
 "document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement&&isFs&&!rot){isFs=0;applyFs();}});"
-"function snap(){const c=document.createElement('canvas');c.width=vid.naturalWidth||640;c.height=vid.naturalHeight||360;c.getContext('2d').drawImage(vid,0,0);const a=document.createElement('a');a.download='N3_'+Date.now()+'.jpg';a.href=c.toDataURL('image/jpeg',0.92);a.click();}"
-"function togRec(){const b=document.getElementById('brec');if(mrec){mrec.stop();return;}const c=document.createElement('canvas');c.width=vid.naturalWidth||640;c.height=vid.naturalHeight||360;const ctx=c.getContext('2d');function draw(){ctx.drawImage(vid,0,0,c.width,c.height);raf=requestAnimationFrame(draw);}draw();const st=c.captureStream(30);mrec=new MediaRecorder(st);chunks=[];mrec.ondataavailable=e=>{if(e.data.size)chunks.push(e.data);};mrec.onstop=()=>{cancelAnimationFrame(raf);const bl=new Blob(chunks,{type:mrec.mimeType||'video/webm'});const a=document.createElement('a');a.download='N3_Flight_'+Date.now()+'.webm';a.href=URL.createObjectURL(bl);a.click();mrec=null;b.className='';b.textContent='Clip REC';};mrec.start(500);b.className='rec';b.textContent='STOP REC';}"
+"if(typeof DeviceMotionEvent!=='undefined'&&typeof DeviceMotionEvent.requestPermission!=='function'){window.addEventListener('devicemotion',onMotion,true);sensOn=1;}"
+"function snap(){const c=document.createElement('canvas');c.width=vid.naturalWidth||960;c.height=vid.naturalHeight||540;c.getContext('2d').drawImage(vid,0,0);const a=document.createElement('a');a.download='N3_'+Date.now()+'.jpg';a.href=c.toDataURL('image/jpeg',0.95);a.click();}"
+"function togRec(){const b=document.getElementById('brec');if(mrec){mrec.stop();return;}const c=document.createElement('canvas');c.width=vid.naturalWidth||960;c.height=vid.naturalHeight||540;const ctx=c.getContext('2d');function draw(){ctx.drawImage(vid,0,0,c.width,c.height);raf=requestAnimationFrame(draw);}draw();const st=c.captureStream(30);mrec=new MediaRecorder(st);chunks=[];mrec.ondataavailable=e=>{if(e.data.size)chunks.push(e.data);};mrec.onstop=()=>{cancelAnimationFrame(raf);const bl=new Blob(chunks,{type:mrec.mimeType||'video/webm'});const a=document.createElement('a');a.download='N3_Flight_'+Date.now()+'.webm';a.href=URL.createObjectURL(bl);a.click();mrec=null;b.className='';b.textContent='Clip REC';};mrec.start(500);b.className='rec';b.textContent='STOP REC';}"
 "async function saveOsd(){const body='mode='+document.getElementById('omode').value+'&callsign='+encodeURIComponent(document.getElementById('ocs').value)+'&craft='+encodeURIComponent(document.getElementById('ocr').value)+'&reticle='+document.getElementById('oret').value;const r=await fetch('/api/osd',{method:'POST',body});document.getElementById('omsg').textContent=r.ok?'Gespeichert!':'Fehler';}"
 "async function setBoost(p){await fetch('/api/boost',{method:'POST',body:'profile='+p});poll();}"
 "async function upFont(inp){if(!inp.files.length)return;const buf=await inp.files[0].arrayBuffer();const r=await fetch('/api/font',{method:'POST',body:buf});document.getElementById('omsg').textContent=r.ok?'Custom Font aktiviert!':'Ungueltige .n3font Datei';}"
@@ -384,29 +388,43 @@ static void n3_fs_extract_clean_yuv420(const sdr_shm3_t *shm,
     }
 
     if (sfmt & 16u /* SHM3_FMT_YUV */) {
+        /* Smooth bilinear upscale/resample from Analog 640x480/576 4:2:2 -> 960x540 YUV420 */
         const uint8_t *base = (const uint8_t *)shm->pixels[sidx];
         const size_t pitch = (size_t)(2u * sstride);
+        const uint32_t sw_c = sw >> 1;
         for (int dy = 0; dy < FIELD_STREAM_H; dy++) {
-            uint32_t sy = ((uint32_t)dy * sh) / FIELD_STREAM_H;
-            const uint8_t *srow = base + (size_t)sy * pitch;
+            uint32_t fy_fp = ((uint32_t)dy * (sh - 1u) * 256u) / (uint32_t)(FIELD_STREAM_H - 1);
+            uint32_t sy0 = fy_fp >> 8;
+            uint32_t sy1 = (sy0 + 1u < sh) ? (sy0 + 1u) : sy0;
+            uint32_t wy1 = fy_fp & 255u, wy0 = 256u - wy1;
+            const uint8_t *r0 = base + (size_t)sy0 * pitch;
+            const uint8_t *r1 = base + (size_t)sy1 * pitch;
             uint8_t *ydst = y_out + dy * FIELD_STREAM_W;
-            if (sw == FIELD_STREAM_W) {
-                memcpy(ydst, srow, FIELD_STREAM_W);
-            } else {
-                for (int dx = 0; dx < FIELD_STREAM_W; dx++)
-                    ydst[dx] = srow[((uint32_t)dx * sw) / FIELD_STREAM_W];
+            for (int dx = 0; dx < FIELD_STREAM_W; dx++) {
+                uint32_t fx_fp = ((uint32_t)dx * (sw - 1u) * 256u) / (uint32_t)(FIELD_STREAM_W - 1);
+                uint32_t sx0 = fx_fp >> 8;
+                uint32_t sx1 = (sx0 + 1u < sw) ? (sx0 + 1u) : sx0;
+                uint32_t wx1 = fx_fp & 255u, wx0 = 256u - wx1;
+                uint32_t t0 = r0[sx0] * wx0 + r0[sx1] * wx1;
+                uint32_t t1 = r1[sx0] * wx0 + r1[sx1] * wx1;
+                ydst[dx] = (uint8_t)((t0 * wy0 + t1 * wy1 + 32768u) >> 16);
             }
             if ((dy & 1) == 0) {
-                uint32_t sy2 = ((uint32_t)(dy + 1) * sh) / FIELD_STREAM_H;
-                if (sy2 >= sh) sy2 = sh - 1;
-                const uint8_t *cb0 = srow + 640, *cr0 = srow + 960;
-                const uint8_t *srow2 = base + (size_t)sy2 * pitch;
-                const uint8_t *cb1 = srow2 + 640, *cr1 = srow2 + 960;
+                const uint8_t *cb0 = r0 + 640, *cr0 = r0 + 960;
+                const uint8_t *cb1 = r1 + 640, *cr1 = r1 + 960;
                 uint8_t *cbd = cb_out + (dy >> 1) * (FIELD_STREAM_W / 2);
                 uint8_t *crd = cr_out + (dy >> 1) * (FIELD_STREAM_W / 2);
                 for (int cx = 0; cx < FIELD_STREAM_W / 2; cx++) {
-                    cbd[cx] = (uint8_t)(((unsigned)cb0[cx] + (unsigned)cb1[cx] + 1u) >> 1);
-                    crd[cx] = (uint8_t)(((unsigned)cr0[cx] + (unsigned)cr1[cx] + 1u) >> 1);
+                    uint32_t fx_fp = ((uint32_t)cx * (sw_c - 1u) * 256u) / (uint32_t)(FIELD_STREAM_W / 2 - 1);
+                    uint32_t sx0 = fx_fp >> 8;
+                    uint32_t sx1 = (sx0 + 1u < sw_c) ? (sx0 + 1u) : sx0;
+                    uint32_t wx1 = fx_fp & 255u, wx0 = 256u - wx1;
+                    uint32_t b0 = cb0[sx0] * wx0 + cb0[sx1] * wx1;
+                    uint32_t b1 = cb1[sx0] * wx0 + cb1[sx1] * wx1;
+                    uint32_t r_0 = cr0[sx0] * wx0 + cr0[sx1] * wx1;
+                    uint32_t r_1 = cr1[sx0] * wx0 + cr1[sx1] * wx1;
+                    cbd[cx] = (uint8_t)((b0 * wy0 + b1 * wy1 + 32768u) >> 16);
+                    crd[cx] = (uint8_t)((r_0 * wy0 + r_1 * wy1 + 32768u) >> 16);
                 }
             }
         }
@@ -438,13 +456,13 @@ static void n3_fs_extract_clean_yuv420(const sdr_shm3_t *shm,
     }
 }
 
-/* Extract live DJI O4 Digital (VIDEO0) + optional DJI OSD/Menu (GRAP0) into 640x360 YUV420 planes.
+/* Extract live DJI O4 Digital (VIDEO0) + optional DJI OSD/Menu (GRAP0) into 960x540 YUV420 planes.
  * Runs exclusively in background n3_field_srv (Cores 1-2, nice +10) — zero stall on dji_glasses! */
 static int n3_fs_extract_dji_composite_yuv420(const n3_dji_tap_shm_t *vshm, int video_live,
                                               const n3_dji_grap_shm_t *gshm, int grap_valid,
                                               uint8_t *y_out, uint8_t *cb_out, uint8_t *cr_out)
 {
-    n3_dji_tap_frame_t tmp;
+    static n3_dji_tap_frame_t tmp;
     int have_v = (video_live && vshm && __atomic_load_n(&vshm->magic, __ATOMIC_ACQUIRE) == N3_DJI_TAP_MAGIC);
     int have_g = (grap_valid && gshm && __atomic_load_n(&gshm->magic, __ATOMIC_ACQUIRE) == N3_DJI_GRAP_MAGIC);
     if (!have_v && !have_g) return 0;
@@ -493,23 +511,21 @@ static int n3_fs_client_alive(n3_sock_t fd)
     return 1;
 }
 
-/* Burn 1920x1080 ui_list onto 640x360 YUV420 via 3x3 supersampled box filter on active ui.area bands only. */
+/* Burn 1920x1080 ui_list onto 960x540 YUV420 via exact 2x2 supersampled box filter on active ui.area bands. */
 static void n3_fs_burn_osd_yuv420(const ui_list *ui, uint8_t *y_plane, uint8_t *cb_plane, uint8_t *cr_plane)
 {
     if (!ui || !ui->areas || !ui->count) return;
-    uint8_t y1920[3][1920];
-    uint8_t uv1920[3][1920];
+    uint8_t y1920[2][1920];
+    uint8_t uv1920[2][1920];
 
     for (unsigned ry = 0; ry < FIELD_STREAM_H; ry += 2) {
+        const unsigned disp_y0 = ry * 2u;
+        const unsigned disp_y1 = disp_y0 + 3u;
         int active = 0;
         for (unsigned a = 0; a < ui->areas; a++) {
-            if (ry + 1 >= ui->area[a].first && ry < ui->area[a].end) { active = 1; break; }
+            if (disp_y1 >= ui->area[a].first * UI_SCALE && disp_y0 < ui->area[a].end * UI_SCALE) { active = 1; break; }
         }
         if (!active) continue;
-
-        uint16_t cb_sum[FIELD_STREAM_W / 2], cr_sum[FIELD_STREAM_W / 2];
-        memset(cb_sum, 0, sizeof cb_sum);
-        memset(cr_sum, 0, sizeof cr_sum);
 
         const uint8_t *cbs = cb_plane + (ry >> 1) * (FIELD_STREAM_W / 2);
         const uint8_t *crs = cr_plane + (ry >> 1) * (FIELD_STREAM_W / 2);
@@ -517,38 +533,40 @@ static void n3_fs_burn_osd_yuv420(const ui_list *ui, uint8_t *y_plane, uint8_t *
         for (unsigned sub_row = 0; sub_row < 2; sub_row++) {
             unsigned cy = ry + sub_row;
             const uint8_t *ys = y_plane + cy * FIELD_STREAM_W;
-            for (int k = 0; k < 3; k++) {
+            for (int k = 0; k < 2; k++) {
                 for (int x = 0; x < FIELD_STREAM_W; x++)
-                    y1920[k][3 * x] = y1920[k][3 * x + 1] = y1920[k][3 * x + 2] = ys[x];
-                ui_compose(y1920[k], (int)(cy * 3u + (unsigned)k), 0, ui);
+                    y1920[k][2 * x] = y1920[k][2 * x + 1] = ys[x];
+                ui_compose(y1920[k], (int)(cy * 2u + (unsigned)k), 0, ui);
             }
             uint8_t *yd = y_plane + cy * FIELD_STREAM_W;
             for (int x = 0; x < FIELD_STREAM_W; x++) {
-                unsigned s = (unsigned)y1920[0][3 * x] + y1920[0][3 * x + 1] + y1920[0][3 * x + 2] +
-                             (unsigned)y1920[1][3 * x] + y1920[1][3 * x + 1] + y1920[1][3 * x + 2] +
-                             (unsigned)y1920[2][3 * x] + y1920[2][3 * x + 1] + y1920[2][3 * x + 2];
-                yd[x] = (uint8_t)((s + 4u) / 9u);
+                unsigned s = (unsigned)y1920[0][2 * x] + y1920[0][2 * x + 1] +
+                             (unsigned)y1920[1][2 * x] + y1920[1][2 * x + 1];
+                yd[x] = (uint8_t)((s + 2u) >> 2);
             }
         }
 
-        for (int uk = 0; uk < 3; uk++) {
+        uint16_t cb_sum[FIELD_STREAM_W / 2], cr_sum[FIELD_STREAM_W / 2];
+        memset(cb_sum, 0, sizeof cb_sum);
+        memset(cr_sum, 0, sizeof cr_sum);
+        for (int uk = 0; uk < 2; uk++) {
             for (int cx = 0; cx < FIELD_STREAM_W / 2; cx++) {
-                for (int j = 0; j < 3; j++) {
-                    uv1920[uk][6 * cx + 2 * j]     = cbs[cx];
-                    uv1920[uk][6 * cx + 2 * j + 1] = crs[cx];
-                }
+                uv1920[uk][4 * cx]     = cbs[cx];
+                uv1920[uk][4 * cx + 1] = crs[cx];
+                uv1920[uk][4 * cx + 2] = cbs[cx];
+                uv1920[uk][4 * cx + 3] = crs[cx];
             }
-            ui_compose(uv1920[uk], (int)(ry * 3u + (unsigned)(2 * uk)), 1, ui);
+            ui_compose(uv1920[uk], (int)(ry * 2u + (unsigned)(2 * uk)), 1, ui);
             for (int cx = 0; cx < FIELD_STREAM_W / 2; cx++) {
-                cb_sum[cx] = (uint16_t)(cb_sum[cx] + uv1920[uk][6 * cx] + uv1920[uk][6 * cx + 2] + uv1920[uk][6 * cx + 4]);
-                cr_sum[cx] = (uint16_t)(cr_sum[cx] + uv1920[uk][6 * cx + 1] + uv1920[uk][6 * cx + 3] + uv1920[uk][6 * cx + 5]);
+                cb_sum[cx] = (uint16_t)(cb_sum[cx] + uv1920[uk][4 * cx] + uv1920[uk][4 * cx + 2]);
+                cr_sum[cx] = (uint16_t)(cr_sum[cx] + uv1920[uk][4 * cx + 1] + uv1920[uk][4 * cx + 3]);
             }
         }
         uint8_t *cbd = cb_plane + (ry >> 1) * (FIELD_STREAM_W / 2);
         uint8_t *crd = cr_plane + (ry >> 1) * (FIELD_STREAM_W / 2);
         for (int cx = 0; cx < FIELD_STREAM_W / 2; cx++) {
-            cbd[cx] = (uint8_t)((cb_sum[cx] + 4u) / 9u);
-            crd[cx] = (uint8_t)((cr_sum[cx] + 4u) / 9u);
+            cbd[cx] = (uint8_t)((cb_sum[cx] + 2u) >> 2);
+            crd[cx] = (uint8_t)((cr_sum[cx] + 2u) >> 2);
         }
     }
 }
@@ -693,7 +711,7 @@ static int n3_field_stream_serve_ex(const n3_fs_options *opt,
     }
 
     n3_jpeg_ctx jctx;
-    n3_jpeg_init(&jctx, opt->quality > 0 ? opt->quality : 78, 1);
+    n3_jpeg_init(&jctx, opt->quality > 0 ? opt->quality : 90, 1);
 
     uint8_t *y_clean  = (uint8_t *)malloc(FIELD_STREAM_W * FIELD_STREAM_H);
     uint8_t *cb_clean = (uint8_t *)malloc((FIELD_STREAM_W / 2) * (FIELD_STREAM_H / 2));
@@ -750,6 +768,7 @@ static int n3_field_stream_serve_ex(const n3_fs_options *opt,
     uint64_t start_us = now_us();
     uint64_t next_meta_us = 0, next_frame_check_us = 0, warmup_until_us = 0;
     uint64_t next_status_write_us = 0, next_beacon_us = 0, next_batt_us = 0;
+    (void)next_batt_us;
     int last_pub_clients = -1, last_pub_watching = -1, last_pub_usb = -1, last_pub_aoa = -1;
     uint32_t last_encoded_commit = 0xFFFFFFFFu;
     uint32_t prev_analog_seq = 0xFFFFFFFFu;

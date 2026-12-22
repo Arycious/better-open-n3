@@ -81,7 +81,7 @@ public class MainActivity extends Activity {
     private static final byte[] PKT_MAGIC = "N3F1PKT!".getBytes(StandardCharsets.US_ASCII);
     private static final int PKT_HDR_LEN = 28;
     private static final int PKT_CHUNK_MAX = 8100;
-    private static final int PKT_MAX_FRAME = 256 * 1024;
+    private static final int PKT_MAX_FRAME = 512 * 1024;
     private static final int FLAG_JPEG = 0;
     private static final int FLAG_STATUS = 1;
 
@@ -183,25 +183,29 @@ public class MainActivity extends Activity {
             + "<span class=\"pill\">Akku <b id=\"pbat\">--</b></span>"
             + "<span class=\"pill\">Link <b id=\"plink\">USB-AOA</b></span>"
             + "</div></div>"
-            + "<div class=\"stage\" id=\"stg\" onclick=\"tapStage()\"><img id=\"vid\" src=\"/stream.mjpeg\" alt=\"OpenN3 Live\"></div>"
+            + "<div class=\"stage\" id=\"stg\" onclick=\"tapStage()\" ondblclick=\"flipRot()\"><img id=\"vid\" src=\"/stream.mjpeg\" alt=\"OpenN3 Live\"></div>"
             + "<div class=\"fshud\" id=\"fshud\">"
-            + "<button class=\"pri\" onclick=\"event.stopPropagation();rotScreen()\">Drehen 90&deg;</button>"
             + "<button onclick=\"event.stopPropagation();exitFull()\">Beenden</button></div>"
             + "<div class=\"bar\">"
             + "<button class=\"pri\" onclick=\"goFull()\">Vollbild</button>"
-            + "<button class=\"pri\" onclick=\"rotScreen()\">Drehen 90&deg;</button>"
             + "<button onclick=\"reloadVid()\">Neu laden</button>"
             + "<button onclick=\"snap()\">Foto</button>"
             + "</div><script>"
-            + "let rot=0,isFs=0,hudT=0;const vid=document.getElementById('vid'),fshud=document.getElementById('fshud');"
+            + "let rot=0,isFs=0,hudT=0,autoFs=0,sensOn=0,prefSide=90,tiltCand=0,tiltAt=0,lastTap=0;const vid=document.getElementById('vid'),fshud=document.getElementById('fshud');"
             + "function reloadVid(){vid.src='/stream.mjpeg?t='+Date.now();}"
             + "vid.onerror=()=>setTimeout(reloadVid,1200);"
             + "function showFsHud(){fshud.classList.remove('hide');clearTimeout(hudT);hudT=setTimeout(()=>fshud.classList.add('hide'),3000);}"
-            + "function tapStage(){if(!isFs)return;if(fshud.classList.contains('hide'))showFsHud();else fshud.classList.add('hide');}"
-            + "function applyFs(){document.body.classList.toggle('fs',!!isFs);document.body.classList.toggle('rot90',isFs&&rot===90);document.body.classList.toggle('rot270',isFs&&rot===270);if(isFs)showFsHud();}"
-            + "async function goFull(){isFs=isFs?0:1;if(!isFs)rot=0;applyFs();try{if(isFs){const el=document.documentElement;if(el.requestFullscreen)await el.requestFullscreen();else if(el.webkitRequestFullscreen)el.webkitRequestFullscreen();}else if(document.fullscreenElement)await document.exitFullscreen();}catch(e){}}"
-            + "function exitFull(){isFs=0;rot=0;applyFs();try{if(document.fullscreenElement)document.exitFullscreen();}catch(e){}}"
-            + "function rotScreen(){rot=(rot===0)?90:(rot===90?270:0);isFs=(rot!==0)?1:isFs;applyFs();}"
+            + "function isPort(){return window.innerHeight>window.innerWidth;}"
+            + "function applyFs(){const p=isPort();const r=(isFs&&p)?rot:0;document.body.classList.toggle('fs',!!isFs);document.body.classList.toggle('rot90',r===90);document.body.classList.toggle('rot270',r===270);if(isFs)showFsHud();}"
+            + "function flipRot(){if(!isFs||!isPort())return;prefSide=(prefSide===90)?270:90;rot=prefSide;applyFs();}"
+            + "function tapStage(){enableTilt();const now=Date.now();if(isFs&&now-lastTap<320){lastTap=0;flipRot();return;}lastTap=now;if(!isFs)return;if(fshud.classList.contains('hide'))showFsHud();else fshud.classList.add('hide');}"
+            + "function onMotion(e){const g=e.accelerationIncludingGravity;if(!g||g.x==null||g.y==null)return;if(!isPort()){rot=0;applyFs();return;}const ax=Math.abs(g.x),ay=Math.abs(g.y);let want=rot;if(ax>5.8&&ay<4.8)want=(g.x>0)?270:90;else if(ay>6.2&&ax<4.5)want=0;if(want!==tiltCand){tiltCand=want;tiltAt=Date.now();return;}if(Date.now()-tiltAt<220)return;if(want!==0){prefSide=want;if(!isFs){isFs=1;autoFs=1;}if(rot!==want){rot=want;applyFs();}}else if(autoFs){autoFs=0;isFs=0;rot=0;applyFs();}}"
+            + "async function enableTilt(){if(sensOn)return;try{if(typeof DeviceMotionEvent!=='undefined'&&typeof DeviceMotionEvent.requestPermission==='function'){const st=await DeviceMotionEvent.requestPermission();if(st!=='granted')return;}if(typeof DeviceMotionEvent!=='undefined'){window.addEventListener('devicemotion',onMotion,true);sensOn=1;}}catch(e){}}"
+            + "function onViewportOrient(){if(!isPort()){rot=0;if(!isFs){isFs=1;autoFs=1;}applyFs();}else if(autoFs&&!rot){autoFs=0;isFs=0;applyFs();}else{applyFs();}}"
+            + "window.addEventListener('resize',onViewportOrient);window.addEventListener('orientationchange',()=>setTimeout(onViewportOrient,120));"
+            + "async function goFull(){await enableTilt();isFs=isFs?0:1;autoFs=0;rot=(isFs&&isPort())?prefSide:0;applyFs();try{if(isFs){const el=document.documentElement;if(el.requestFullscreen)await el.requestFullscreen();else if(el.webkitRequestFullscreen)el.webkitRequestFullscreen();if(screen.orientation&&screen.orientation.lock)screen.orientation.lock('landscape').catch(()=>{});}else if(document.fullscreenElement)await document.exitFullscreen();}catch(e){}}"
+            + "function exitFull(){isFs=0;autoFs=0;rot=0;applyFs();try{if(document.fullscreenElement)document.exitFullscreen();}catch(e){}try{if(screen.orientation&&screen.orientation.unlock)screen.orientation.unlock();}catch(e){}}"
+            + "if(typeof DeviceMotionEvent!=='undefined'&&typeof DeviceMotionEvent.requestPermission!=='function'){window.addEventListener('devicemotion',onMotion,true);sensOn=1;}"
             + "function snap(){const a=document.createElement('a');a.download='N3_'+Date.now()+'.jpg';a.href='/frame.jpg?t='+Date.now();a.click();}"
             + "async function poll(){try{const r=await fetch('/api/status');const j=await r.json();"
             + "document.getElementById('ldot').style.background='#4cc38a';"
@@ -453,7 +457,7 @@ public class MainActivity extends Activity {
         int curFlags = 0;
         int curReceived = 0;
         byte[] frameAsm = new byte[PKT_MAX_FRAME];
-        boolean[] chunkGot = new boolean[64];
+        boolean[] chunkGot = new boolean[128];
         CRC32 crc32 = new CRC32();
 
         long fpsWindowStart = System.currentTimeMillis();
@@ -495,7 +499,7 @@ public class MainActivity extends Activity {
                     int flags = getLe16(rxBuf, pos + 22);
                     long expectedCrc = getLe32(rxBuf, pos + 24);
 
-                    if (chunkCnt < 1 || chunkCnt > 64 || chunkIdx >= chunkCnt
+                    if (chunkCnt < 1 || chunkCnt > 128 || chunkIdx >= chunkCnt
                             || totalLen <= 0 || totalLen > PKT_MAX_FRAME || chunkLen > PKT_CHUNK_MAX) {
                         pos++;
                         continue;

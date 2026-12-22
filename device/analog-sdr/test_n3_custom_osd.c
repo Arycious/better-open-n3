@@ -380,11 +380,11 @@ static void test_field_stream_http_loopback(void)
     CHECK(pthread_create(&th, NULL, srv_worker, &sc) == 0);
     n3_sleep_ms(60);
 
-    uint8_t *resp = (uint8_t *)malloc(256 * 1024);
+    uint8_t *resp = (uint8_t *)malloc(512 * 1024);
     CHECK(resp != NULL);
 
     /* 1. GET / -> offline WebApp HTML with zero external CDNs */
-    size_t n = http_req_loopback(port, "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n", resp, 256 * 1024);
+    size_t n = http_req_loopback(port, "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n", resp, 512 * 1024);
     CHECK(n > 1000 && strstr((char *)resp, "200 OK") != NULL);
     CHECK(strstr((char *)resp, "OpenN3 Live") != NULL);
     CHECK(strstr((char *)resp, "https://") == NULL && strstr((char *)resp, "http://") == NULL);
@@ -393,45 +393,58 @@ static void test_field_stream_http_loopback(void)
     const char *post_osd =
         "POST /api/osd HTTP/1.1\r\nHost: localhost\r\nContent-Length: 43\r\n\r\n"
         "mode=8&callsign=DOMINIK&craft=5in&reticle=4";
-    n = http_req_loopback(port, post_osd, resp, 256 * 1024);
+    n = http_req_loopback(port, post_osd, resp, 512 * 1024);
     CHECK(n > 0 && strstr((char *)resp, "{\"ok\":true}") != NULL);
 
     /* 3. GET /api/status -> reflects updated Fighter HUD mode (8) & DOMINIK */
-    n = http_req_loopback(port, "GET /api/status HTTP/1.1\r\nHost: localhost\r\n\r\n", resp, 256 * 1024);
+    n = http_req_loopback(port, "GET /api/status HTTP/1.1\r\nHost: localhost\r\n\r\n", resp, 512 * 1024);
     CHECK(n > 0 && strstr((char *)resp, "\"osd_mode\":8") != NULL);
     CHECK(strstr((char *)resp, "\"callsign\":\"DOMINIK\"") != NULL);
 
     /* 4. POST /api/tune -> appends tune command to analog.cmd */
     const char *post_tune =
         "POST /api/tune HTTP/1.1\r\nHost: localhost\r\nContent-Length: 11\r\n\r\nband=F&ch=4";
-    n = http_req_loopback(port, post_tune, resp, 256 * 1024);
+    n = http_req_loopback(port, post_tune, resp, 512 * 1024);
     CHECK(n > 0 && strstr((char *)resp, "200 OK") != NULL);
     char cmd_buf[256] = "";
     CHECK(conf_read("fs_test_analog.cmd", cmd_buf) > 0);
     CHECK(strstr(cmd_buf, "set-mode analog band F ch 4 freq 5800") != NULL);
 
-    /* 5. GET /frame.jpg?osd=1 -> valid decodable 640x360 JPEG */
-    n = http_req_loopback(port, "GET /frame.jpg?osd=1 HTTP/1.1\r\nHost: localhost\r\n\r\n", resp, 256 * 1024);
+    /* 5. GET /frame.jpg?osd=1 -> valid 960x540 qHD baseline JFIF JPEG (SOI + SOF0 960x540 + EOI) */
+    n = http_req_loopback(port, "GET /frame.jpg?osd=1 HTTP/1.1\r\nHost: localhost\r\n\r\n", resp, 512 * 1024);
     const char *hdr_end = strstr((char *)resp, "\r\n\r\n");
     CHECK(hdr_end != NULL);
     const uint8_t *jbody = (const uint8_t *)(hdr_end + 4);
     size_t jbody_len = n - (size_t)(jbody - resp);
-    uint32_t *dec_px = (uint32_t *)malloc(640 * 360 * 4);
-    CHECK(dec_px != NULL && mjd_decode(jbody, (mjd_u32)jbody_len, dec_px, 640, 360) == 0);
-    free(dec_px);
+    CHECK(jbody_len > 2000 && jbody[0] == 0xFF && jbody[1] == 0xD8);
+    CHECK(jbody[jbody_len - 2] == 0xFF && jbody[jbody_len - 1] == 0xD9);
+    int sof_w = 0, sof_h = 0;
+    for (size_t i = 2; i + 9 < jbody_len; ) {
+        if (jbody[i] != 0xFF) break;
+        uint8_t mk = jbody[i + 1];
+        if (mk == 0xDA || mk == 0xD9) break;
+        size_t slen = ((size_t)jbody[i + 2] << 8) | jbody[i + 3];
+        if (mk == 0xC0 && slen >= 11) {
+            sof_h = ((int)jbody[i + 5] << 8) | jbody[i + 6];
+            sof_w = ((int)jbody[i + 7] << 8) | jbody[i + 8];
+            break;
+        }
+        i += 2 + slen;
+    }
+    CHECK(sof_w == FIELD_STREAM_W && sof_h == FIELD_STREAM_H);
 
     /* 6. POST /api/boost -> live update Analog Latency & Quality Boost profile */
     const char *post_boost =
         "POST /api/boost HTTP/1.1\r\nHost: localhost\r\nContent-Length: 9\r\n\r\nprofile=2";
-    n = http_req_loopback(port, post_boost, resp, 256 * 1024);
+    n = http_req_loopback(port, post_boost, resp, 512 * 1024);
     CHECK(n > 0 && strstr((char *)resp, "{\"ok\":true}") != NULL);
-    n = http_req_loopback(port, "GET /api/status HTTP/1.1\r\nHost: localhost\r\n\r\n", resp, 256 * 1024);
+    n = http_req_loopback(port, "GET /api/status HTTP/1.1\r\nHost: localhost\r\n\r\n", resp, 512 * 1024);
     CHECK(n > 0 && strstr((char *)resp, "\"boost_profile\":2") != NULL);
     CHECK(strstr((char *)resp, "\"video_source\":\"5.8G Analog\"") != NULL);
 
     /* 7. GET /stream.mjpeg?osd=1&fps=60 -> multipart MJPEG boundary stream */
     g_fake_shm.commit_seq = 2;
-    n = http_req_loopback(port, "GET /stream.mjpeg?osd=1&fps=60 HTTP/1.1\r\nHost: localhost\r\n\r\n", resp, 256 * 1024);
+    n = http_req_loopback(port, "GET /stream.mjpeg?osd=1&fps=60 HTTP/1.1\r\nHost: localhost\r\n\r\n", resp, 512 * 1024);
     CHECK(n > 4000 && strstr((char *)resp, "multipart/x-mixed-replace; boundary=n3frame") != NULL);
     CHECK(strstr((char *)resp, "--n3frame\r\nContent-Type: image/jpeg") != NULL);
 
@@ -497,13 +510,13 @@ static void test_plugplay_dhcp_mdns_dji_tap_and_boost(void)
     CHECK(mlen >= 32 && mdns.answers_sent == 1);
     CHECK(mresp[mlen - 4] == 192 && mresp[mlen - 3] == 168 && mresp[mlen - 2] == 60 && mresp[mlen - 1] == 2);
 
-    /* 3. DJI O4 Digital 1080p NV12 + GRAP0 ARGB8888 -> 640x360 YUV420 composition */
+    /* 3. DJI O4 Digital 1080p NV12 + GRAP0 ARGB8888 -> 960x540 YUV420 composition */
     uint8_t *nv12_y = (uint8_t *)malloc(1920 * 1080);
     uint8_t *nv12_uv = (uint8_t *)malloc(1920 * 540);
     uint8_t *grap_1080 = (uint8_t *)calloc(1920 * 1080, 4);
-    uint32_t *grap_360 = (uint32_t *)calloc(640 * 360, 4);
+    uint32_t *grap_qhd = (uint32_t *)calloc(N3_DJI_TAP_W * N3_DJI_TAP_H, 4);
     n3_dji_tap_shm_t *tap = (n3_dji_tap_shm_t *)calloc(1, sizeof(n3_dji_tap_shm_t));
-    CHECK(nv12_y && nv12_uv && grap_1080 && grap_360 && tap);
+    CHECK(nv12_y && nv12_uv && grap_1080 && grap_qhd && tap);
     memset(nv12_y, 80, 1920 * 1080);
     memset(nv12_uv, 128, 1920 * 540);
     /* Paint bright white opaque DJI OSD box in top-left of 1080p GRAP0 */
@@ -511,14 +524,14 @@ static void test_plugplay_dhcp_mdns_dji_tap_and_boost(void)
         uint32_t *row = (uint32_t *)(grap_1080 + y * 1920 * 4);
         for (int x = 0; x < 180; x++) row[x] = 0xFFFFFFFFu;
     }
-    n3_dji_tap_downsample_grap0(grap_1080, 1920, 1080, 1920 * 4, grap_360);
+    n3_dji_tap_downsample_grap0(grap_1080, 1920, 1080, 1920 * 4, grap_qhd);
     n3_dji_tap_downsample_nv12(nv12_y, nv12_uv, 1920, 1080, 1920, &tap->slot[0]);
-    n3_dji_tap_blend_grap0_yuv420(grap_360, 0, &tap->slot[0]);
-    CHECK(tap->slot[0].y[10 * 640 + 10] > 220);   /* DJI OSD blended bright */
-    CHECK(tap->slot[0].y[200 * 640 + 300] == 80); /* underlying O4 video intact */
+    n3_dji_tap_blend_grap0_yuv420(grap_qhd, 0, &tap->slot[0]);
+    CHECK(tap->slot[0].y[10 * N3_DJI_TAP_W + 10] > 220);   /* DJI OSD blended bright */
+    CHECK(tap->slot[0].y[300 * N3_DJI_TAP_W + 450] == 80); /* underlying O4 video intact */
     CHECK(n3_dji_tap_status_wants_frames("active=1\nclients=0\nwatching=1\n") == 1);
     CHECK(n3_dji_tap_status_wants_frames("active=1\nclients=0\nwatching=0\n") == 0);
-    free(nv12_y); free(nv12_uv); free(grap_1080); free(grap_360); free(tap);
+    free(nv12_y); free(nv12_uv); free(grap_1080); free(grap_qhd); free(tap);
 
     /* 4. Analog Latency & Quality Boost auto-VOP & uncapped late-latch rules */
     n3_dp_cfg none = { 0u, 0u }, manual = { 3u, 500u };

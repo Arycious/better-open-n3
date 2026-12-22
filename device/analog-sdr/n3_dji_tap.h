@@ -34,9 +34,9 @@
 
 #define N3_DJI_TAP_MAGIC  0x4E335450u /* "N3TP" — VIDEO0 YUV420 SHM */
 #define N3_DJI_GRAP_MAGIC 0x4E334750u /* "N3GP" — GRAP0 ARGB8888 SHM */
-#define N3_DJI_TAP_VER    1u
-#define N3_DJI_TAP_W      640u
-#define N3_DJI_TAP_H      360u
+#define N3_DJI_TAP_VER    2u          /* v2: 960x540 qHD anti-aliased 2:1 stream */
+#define N3_DJI_TAP_W      960u
+#define N3_DJI_TAP_H      540u
 #define N3_DJI_TAP_Y_SZ   (N3_DJI_TAP_W * N3_DJI_TAP_H)
 #define N3_DJI_TAP_C_SZ   ((N3_DJI_TAP_W / 2u) * (N3_DJI_TAP_H / 2u))
 #define N3_DJI_TAP_PATH   "/data/local/tmp/odji/dji-live-tap.bin"
@@ -85,71 +85,99 @@ static inline uint64_t n3_tap_mono_us(void)
     return (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)(ts.tv_nsec / 1000L);
 }
 
-/* Downsample 32-bit ARGB8888 plane (e.g. 1920x1080 stride 7680) into 640x360 ARGB8888.
+/* Downsample 32-bit ARGB8888 plane (e.g. 1920x1080 stride 7680) into 960x540 ARGB8888.
  * Copies each sampled row once into an L1-cached stack buffer via NEON memcpy (burst AXI reads
- * from uncached ION DMA memory) and uses a precomputed x-LUT (zero integer divisions in loop). */
+ * from uncached ION DMA memory) and uses horizontal 2-tap anti-aliased averaging on 1920x1080. */
 static inline void n3_dji_tap_downsample_grap0(const uint8_t *src, uint32_t sw, uint32_t sh, uint32_t stride_bytes,
-                                               uint32_t *dst640x360)
+                                               uint32_t *dst_out)
 {
-    if (!src || !dst640x360 || sw < 64u || sh < 64u || sw > 4096u || stride_bytes < sw * 4u) return;
+    if (!src || !dst_out || sw < 64u || sh < 64u || sw > 4096u || stride_bytes < sw * 4u) return;
     uint16_t xmap[N3_DJI_TAP_W];
-    if (sw == 1920u) {
-        for (uint32_t dx = 0; dx < N3_DJI_TAP_W; dx++) xmap[dx] = (uint16_t)(dx * 3u + 1u);
-    } else {
+    const int exact_2x = (sw == N3_DJI_TAP_W * 2u);
+    if (!exact_2x) {
         for (uint32_t dx = 0; dx < N3_DJI_TAP_W; dx++) xmap[dx] = (uint16_t)((dx * sw) / N3_DJI_TAP_W);
     }
     uint32_t row_buf[2048];
     const int use_buf = (sw <= 2048u);
     const size_t row_bytes = (size_t)sw * 4u;
     for (uint32_t dy = 0; dy < N3_DJI_TAP_H; dy++) {
-        uint32_t sy = (sh == 1080u) ? (dy * 3u + 1u) : ((dy * sh) / N3_DJI_TAP_H);
+        uint32_t sy = (sh == N3_DJI_TAP_H * 2u) ? (dy * 2u) : ((dy * sh) / N3_DJI_TAP_H);
         const uint32_t *srow = (const uint32_t *)(src + (size_t)sy * stride_bytes);
         if (use_buf) {
             memcpy(row_buf, srow, row_bytes);
             srow = row_buf;
         }
-        uint32_t *drow = dst640x360 + dy * N3_DJI_TAP_W;
-        for (uint32_t dx = 0; dx < N3_DJI_TAP_W; dx++)
-            drow[dx] = srow[xmap[dx]];
+        uint32_t *drow = dst_out + dy * N3_DJI_TAP_W;
+        if (exact_2x) {
+            /* Fast branchless 2-pixel ARGB average: ((a ^ b) >> 1) + (a & b) per byte */
+            for (uint32_t dx = 0; dx < N3_DJI_TAP_W; dx++) {
+                uint32_t a = srow[dx * 2u];
+                uint32_t b = srow[dx * 2u + 1u];
+                drow[dx] = (a & b) + (((a ^ b) & 0xFEFEFEFEu) >> 1);
+            }
+        } else {
+            for (uint32_t dx = 0; dx < N3_DJI_TAP_W; dx++)
+                drow[dx] = srow[xmap[dx]];
+        }
     }
 }
 
-/* Downsample semi-planar NV12/NV21 VIDEO0 plane into 640x360 planar YUV420.
- * Uses burst NEON memcpy into L1-cached stack line buffers + precomputed x-LUTs so
- * uncached ION DMA buffers (e.g. 1440x1080 O4 video) complete in < 1.5 ms with zero divisions. */
+/* Downsample semi-planar NV12/NV21 VIDEO0 plane into 960x540 planar YUV420.
+ * Uses burst NEON memcpy into L1-cached stack line buffers + horizontal 2-tap box averaging
+ * for anti-aliased, crisp qHD video while keeping ION DMA read time < 2 ms. */
 static inline void n3_dji_tap_downsample_nv12_ex(const uint8_t *y_src, const uint8_t *uv_src,
                                                  uint32_t sw, uint32_t sh,
                                                  uint32_t y_stride, uint32_t uv_stride, int swap_uv,
                                                  n3_dji_tap_frame_t *out)
 {
     if (!y_src || !uv_src || !out || sw < 64u || sh < 64u || sw > 4096u || y_stride < sw || uv_stride < sw) return;
+    const int exact_2x = (sw == N3_DJI_TAP_W * 2u);
     uint16_t xmap_y[N3_DJI_TAP_W];
     uint16_t xmap_uv[N3_DJI_TAP_W / 2u];
     const uint32_t uv_w = sw / 2u;
-    if (sw == 1920u) {
-        for (uint32_t dx = 0; dx < N3_DJI_TAP_W; dx++) xmap_y[dx] = (uint16_t)(dx * 3u + 1u);
-        for (uint32_t cx = 0; cx < N3_DJI_TAP_W / 2u; cx++) xmap_uv[cx] = (uint16_t)(cx * 6u);
-    } else {
+    if (!exact_2x) {
         for (uint32_t dx = 0; dx < N3_DJI_TAP_W; dx++) xmap_y[dx] = (uint16_t)((dx * sw) / N3_DJI_TAP_W);
         for (uint32_t cx = 0; cx < N3_DJI_TAP_W / 2u; cx++) xmap_uv[cx] = (uint16_t)(((cx * uv_w) / (N3_DJI_TAP_W / 2u)) * 2u);
     }
 
     uint8_t line_buf[4096];
     for (uint32_t dy = 0; dy < N3_DJI_TAP_H; dy++) {
-        uint32_t sy = (sh == 1080u) ? (dy * 3u + 1u) : ((dy * sh) / N3_DJI_TAP_H);
+        uint32_t sy = (sh == N3_DJI_TAP_H * 2u) ? (dy * 2u) : ((dy * sh) / N3_DJI_TAP_H);
         memcpy(line_buf, y_src + (size_t)sy * y_stride, sw);
         uint8_t *drow = out->y + dy * N3_DJI_TAP_W;
-        for (uint32_t dx = 0; dx < N3_DJI_TAP_W; dx++)
-            drow[dx] = line_buf[xmap_y[dx]];
+        if (exact_2x) {
+            for (uint32_t dx = 0; dx < N3_DJI_TAP_W; dx++)
+                drow[dx] = (uint8_t)(((unsigned)line_buf[dx * 2u] + (unsigned)line_buf[dx * 2u + 1u] + 1u) >> 1);
+        } else {
+            for (uint32_t dx = 0; dx < N3_DJI_TAP_W; dx++) {
+                uint32_t sx = xmap_y[dx];
+                uint32_t sx1 = (sx + 1u < sw) ? (sx + 1u) : sx;
+                drow[dx] = (uint8_t)(((unsigned)line_buf[sx] + (unsigned)line_buf[sx1] + 1u) >> 1);
+            }
+        }
     }
 
     const uint32_t uv_h = sh / 2u;
     for (uint32_t cy = 0; cy < N3_DJI_TAP_H / 2u; cy++) {
-        uint32_t sy = (sh == 1080u) ? (cy * 3u + 1u) : (uv_h ? ((cy * uv_h) / (N3_DJI_TAP_H / 2u)) : 0u);
+        uint32_t sy = (sh == N3_DJI_TAP_H * 2u) ? (cy * 2u) : (uv_h ? ((cy * uv_h) / (N3_DJI_TAP_H / 2u)) : 0u);
         memcpy(line_buf, uv_src + (size_t)sy * uv_stride, sw);
         uint8_t *dcb = out->cb + cy * (N3_DJI_TAP_W / 2u);
         uint8_t *dcr = out->cr + cy * (N3_DJI_TAP_W / 2u);
-        if (!swap_uv) {
+        if (exact_2x) {
+            if (!swap_uv) {
+                for (uint32_t cx = 0; cx < N3_DJI_TAP_W / 2u; cx++) {
+                    uint32_t o = cx * 4u;
+                    dcb[cx] = (uint8_t)(((unsigned)line_buf[o] + (unsigned)line_buf[o + 2u] + 1u) >> 1);
+                    dcr[cx] = (uint8_t)(((unsigned)line_buf[o + 1u] + (unsigned)line_buf[o + 3u] + 1u) >> 1);
+                }
+            } else {
+                for (uint32_t cx = 0; cx < N3_DJI_TAP_W / 2u; cx++) {
+                    uint32_t o = cx * 4u;
+                    dcr[cx] = (uint8_t)(((unsigned)line_buf[o] + (unsigned)line_buf[o + 2u] + 1u) >> 1);
+                    dcb[cx] = (uint8_t)(((unsigned)line_buf[o + 1u] + (unsigned)line_buf[o + 3u] + 1u) >> 1);
+                }
+            }
+        } else if (!swap_uv) {
             for (uint32_t cx = 0; cx < N3_DJI_TAP_W / 2u; cx++) {
                 uint16_t o = xmap_uv[cx];
                 dcb[cx] = line_buf[o];
