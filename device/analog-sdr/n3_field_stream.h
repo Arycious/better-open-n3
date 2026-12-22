@@ -49,6 +49,7 @@ static inline void n3_sleep_ms(unsigned ms) { Sleep(ms); }
 #include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/statvfs.h>
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
@@ -607,17 +608,38 @@ static void n3_fs_burn_osd_yuv420(const ui_list *ui, uint8_t *y_plane, uint8_t *
     }
 }
 
+/* Query remaining Goggles SD recording time (returns minutes + 1, or 0 if unavailable).
+ * Assumes 12 Mbps 1080p60 DVR (~90 MB/min). Throttled by callers to every 5 s. */
+static inline int n3_fs_sd_free_min_p1(void)
+{
+#ifndef _WIN32
+    static const char *const k_paths[] = { "/storage/sdcard0", "/mnt/media_rw/sdcard0", "/sdcard" };
+    struct statvfs sv;
+    for (unsigned i = 0; i < 3u; i++) {
+        if (statvfs(k_paths[i], &sv) == 0 && sv.f_blocks > 0 && sv.f_frsize > 0) {
+            uint64_t avail_bytes = (uint64_t)sv.f_bavail * (uint64_t)sv.f_frsize;
+            uint64_t free_min = avail_bytes / (90ULL * 1024ULL * 1024ULL);
+            if (free_min > 9999ULL) free_min = 9999ULL;
+            return (int)free_min + 1;
+        }
+    }
+#endif
+    return 0;
+}
+
 static void n3_fs_write_status_file(const char *path, int active, int port, int clients,
                                     int watching, int usb_plugged, unsigned dhcp_acks,
-                                    const char *ip, const char *vsrc, int aoa_conn, unsigned aoa_frames)
+                                    const char *ip, const char *vsrc, int aoa_conn, unsigned aoa_frames,
+                                    int stream_kbps, int sd_free_p1)
 {
     if (!path || !path[0]) return;
-    char tmp[192], text[320];
+    char tmp[192], text[384];
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
     int len = snprintf(text, sizeof text,
-                       "active=%d\nport=%d\nclients=%d\nwatching=%d\nusb=%d\ndhcp_acks=%u\nip=%s\nsource=%s\naoa=%d\naoa_frames=%u\n",
+                       "active=%d\nport=%d\nclients=%d\nwatching=%d\nusb=%d\ndhcp_acks=%u\nip=%s\nsource=%s\naoa=%d\naoa_frames=%u\nkbps=%d\nsd_min=%d\n",
                        active, port, clients, watching, usb_plugged, dhcp_acks,
-                       ip ? ip : "192.168.60.2", vsrc ? vsrc : "Standby", aoa_conn, aoa_frames);
+                       ip ? ip : "192.168.60.2", vsrc ? vsrc : "Standby", aoa_conn, aoa_frames,
+                       stream_kbps, sd_free_p1 > 0 ? (sd_free_p1 - 1) : -1);
     int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
     if (fd < 0) return;
 #ifndef _WIN32
@@ -793,7 +815,10 @@ static int n3_field_stream_serve_ex(const n3_fs_options *opt,
     const sdr_shm3_t *shm = injected_shm;
     const n3_dji_tap_shm_t *dji_tap = injected_dji_tap;
     const n3_dji_grap_shm_t *dji_grap = NULL;
-    int goggles_mv = 0;
+    int goggles_mv = 0, goggles_pct = -1;
+    int sd_free_p1 = n3_fs_sd_free_min_p1();
+    int live_kbps = 0;
+    uint64_t kbps_bytes = 0, kbps_win_us = 0;
     char ch_name[8] = "R5";
     unsigned ch_mhz = 5806;
     int rssi_db = -90, hsync = 0;
@@ -815,7 +840,7 @@ static int n3_field_stream_serve_ex(const n3_fs_options *opt,
     int aoa_connected = 0;
     int loops = 0;
 
-    n3_fs_write_status_file(opt->out_status_path, 1, opt->port, 0, 0, usb_plugged, dhcp.acks_sent, live_ip, video_source, 0, 0u);
+    n3_fs_write_status_file(opt->out_status_path, 1, opt->port, 0, 0, usb_plugged, dhcp.acks_sent, live_ip, video_source, 0, 0u, 0, sd_free_p1);
     last_pub_clients = 0; last_pub_watching = 0; last_pub_usb = usb_plugged; last_pub_aoa = 0;
     next_status_write_us = start_us + 8000000ULL;
 
@@ -941,10 +966,12 @@ static int n3_field_stream_serve_ex(const n3_fs_options *opt,
                                 ltail[gn] = '\0';
                                 batt_feed(&batt, ltail, (size_t)gn, now);
                                 goggles_mv = batt_mv(&batt, now);
+                                goggles_pct = batt_pct(&batt, now);
                             }
                         }
                         close(lfd_log);
                     }
+                    sd_free_p1 = n3_fs_sd_free_min_p1();
                 }
 #endif
                 if (analog_live && shm) {
@@ -966,7 +993,7 @@ static int n3_field_stream_serve_ex(const n3_fs_options *opt,
                 usb_plugged != last_pub_usb || aoa_connected != last_pub_aoa || now >= next_status_write_us) {
                 n3_fs_write_status_file(opt->out_status_path, 1, opt->port, n_stream, watching,
                                         usb_plugged, dhcp.acks_sent, live_ip, video_source,
-                                        aoa_connected, aoa.frames_sent);
+                                        aoa_connected, aoa.frames_sent, live_kbps, sd_free_p1);
                 last_pub_clients = n_stream;
                 last_pub_watching = watching;
                 last_pub_usb = usb_plugged;
@@ -1028,7 +1055,7 @@ static int n3_field_stream_serve_ex(const n3_fs_options *opt,
                 warmup_until_us = now + 6000000ULL;
                 n3_fs_write_status_file(opt->out_status_path, 1, opt->port, aoa_connected ? 1 : 0, 1,
                                         usb_plugged, dhcp.acks_sent, live_ip, video_source,
-                                        aoa_connected, aoa.frames_sent);
+                                        aoa_connected, aoa.frames_sent, live_kbps, sd_free_p1);
                 char hdr[256];
                 size_t hlen = sizeof k_n3_field_webapp_html - 1;
                 int n = snprintf(hdr, sizeof hdr,
@@ -1047,7 +1074,7 @@ static int n3_field_stream_serve_ex(const n3_fs_options *opt,
                 int jlen = snprintf(json, sizeof json,
                     "{\"video_source\":\"%s\",\"analog_live\":%s,\"dji_live\":%s,"
                     "\"channel\":\"%s\",\"mhz\":%u,\"rssi_db\":%d,\"hsync\":%d,"
-                    "\"goggles_mv\":%d,\"batt_pct\":%d,\"osd_mode\":%d,\"osd_name\":\"%s\","
+                    "\"goggles_mv\":%d,\"batt_pct\":%d,\"sd_free_min\":%d,\"stream_kbps\":%d,\"osd_mode\":%d,\"osd_name\":\"%s\","
                     "\"boost_profile\":%d,\"boost_name\":\"%s\","
                     "\"callsign\":\"%s\",\"craft\":\"%s\",\"reticle\":%d,"
                     "\"clients\":%d,\"usb_plugged\":%s,\"ip\":\"%s\",\"port\":%d}",
@@ -1055,7 +1082,8 @@ static int n3_field_stream_serve_ex(const n3_fs_options *opt,
                     analog_live ? ch_name : (dji_live ? "O4" : ch_name),
                     analog_live ? ch_mhz : 0u,
                     analog_live ? rssi_db : 0, analog_live ? hsync : 100,
-                    goggles_mv, n3_osd_batt_pct(goggles_mv), mode_idx, k_osd_mode_names[mode_idx],
+                    goggles_mv, goggles_pct >= 0 ? goggles_pct : n3_osd_batt_pct(goggles_mv),
+                    sd_free_p1 > 0 ? (sd_free_p1 - 1) : -1, live_kbps, mode_idx, k_osd_mode_names[mode_idx],
                     bp, k_fs_boost_labels[bp],
                     osd_cfg.callsign, osd_cfg.craft, osd_cfg.reticle,
                     n_stream, usb_plugged ? "true" : "false", live_ip, opt->port);
@@ -1209,9 +1237,10 @@ static int n3_field_stream_serve_ex(const n3_fs_options *opt,
                             .channel = analog_live ? ch_name : "O4",
                             .mhz = analog_live ? ch_mhz : 0u,
                             .db = analog_live ? rssi_db : -40,
-                            .rec_s = -1, .batt_mv = goggles_mv, .status_line = 1,
+                            .rec_s = -1, .batt_mv = goggles_mv, .batt_pct = goggles_pct, .status_line = 1,
                             .osd_mode = osd_cfg.mode, .flight_s = (int)((now - start_us) / 1000000ULL),
-                            .phone_stream_on = 1, .phone_clients = 1, .osd_cfg = &osd_cfg,
+                            .phone_stream_on = 1, .phone_clients = 1,
+                            .sd_free_min_p1 = sd_free_p1, .stream_kbps = live_kbps, .osd_cfg = &osd_cfg,
                             .value = { [SET_ANTENNA] = analog_live ? "Quad" : "O4" }
                         };
                         ui_list ulist;
@@ -1263,7 +1292,7 @@ static int n3_field_stream_serve_ex(const n3_fs_options *opt,
                             if (clients[i].active && clients[i].streaming) n_stream++;
                         n3_fs_write_status_file(opt->out_status_path, 1, opt->port, n_stream, 1,
                                                 usb_plugged, dhcp.acks_sent, live_ip, video_source,
-                                                aoa_connected, aoa.frames_sent);
+                                                aoa_connected, aoa.frames_sent, live_kbps, sd_free_p1);
                     } else {
                         n3_sock_close(cfd);
                     }
@@ -1344,9 +1373,10 @@ static int n3_field_stream_serve_ex(const n3_fs_options *opt,
                         .mhz = analog_live ? ch_mhz : 0u,
                         .db = analog_live ? rssi_db : -40,
                         .rec_s = (analog_live && shm && (shm->hud_meta & (1u << 10))) ? (int)((shm->hud_meta >> 11) & 0x1fffu) : -1,
-                        .batt_mv = goggles_mv, .status_line = 1,
+                        .batt_mv = goggles_mv, .batt_pct = goggles_pct, .status_line = 1,
                         .osd_mode = osd_cfg.mode, .flight_s = (int)((now - start_us) / 1000000ULL),
-                        .phone_stream_on = 1, .phone_clients = active_clients, .osd_cfg = &osd_cfg,
+                        .phone_stream_on = 1, .phone_clients = active_clients,
+                        .sd_free_min_p1 = sd_free_p1, .stream_kbps = live_kbps, .osd_cfg = &osd_cfg,
                         .value = { [SET_ANTENNA] = analog_live ? "Quad" : "O4" }
                     };
                     ui_list ulist;
@@ -1379,6 +1409,7 @@ static int n3_field_stream_serve_ex(const n3_fs_options *opt,
                     uint64_t step = 1000000ULL / (uint64_t)(clients[i].max_fps > 0 ? clients[i].max_fps : 30);
                     clients[i].next_send_us = now + step;
                     clients[i].last_ok_us = now;
+                    kbps_bytes += (uint64_t)jlen;
                 }
             }
 
@@ -1393,9 +1424,17 @@ static int n3_field_stream_serve_ex(const n3_fs_options *opt,
                     } else if (sr > 0) {
                         uint64_t astep = 1000000ULL / 25ULL;
                         aoa.next_send_us = now + astep;
+                        kbps_bytes += (uint64_t)jlen;
                     }
                 }
             }
+        }
+        if (kbps_win_us == 0) kbps_win_us = now;
+        if (now - kbps_win_us >= 1000000ULL) {
+            uint64_t dt_ms = (now - kbps_win_us) / 1000ULL;
+            live_kbps = dt_ms > 0 ? (int)((kbps_bytes * 8ULL) / dt_ms) : 0;
+            kbps_bytes = 0;
+            kbps_win_us = now;
         }
 
         if (aoa_connected && now >= aoa.next_status_us && now >= aoa.backoff_until_us) {
@@ -1456,7 +1495,7 @@ static int n3_field_stream_serve_ex(const n3_fs_options *opt,
     if (dlink.shm) munmap((void *)dlink.shm, sizeof(n3_dji_tap_shm_t));
     if (glink.shm) munmap((void *)glink.shm, sizeof(n3_dji_grap_shm_t));
 #endif
-    n3_fs_write_status_file(opt->out_status_path, 0, opt->port, 0, 0, 0, dhcp.acks_sent, live_ip, "Stopped", 0, aoa.frames_sent);
+    n3_fs_write_status_file(opt->out_status_path, 0, opt->port, 0, 0, 0, dhcp.acks_sent, live_ip, "Stopped", 0, aoa.frames_sent, 0, sd_free_p1);
     n3_custom_font_free(&font_store);
     ui_active_custom_font = NULL;
     free(y_clean); free(cb_clean); free(cr_clean);

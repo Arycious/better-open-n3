@@ -14,6 +14,7 @@
 #include "n3_overlay_yuv.h"
 #include "n3_ui_font.h"
 #include "n3_ui_icons.h"
+#include "n3_osd_warn_icons.h"
 
 #ifndef UI_ON_TEXT
 #define UI_ON_TEXT(x, y, w, size, s) ((void)0) /* the PC test looks at every text here */
@@ -75,6 +76,7 @@ typedef struct {
     const char *clip_name[3]; int clip_pick;              /* the clips page: up to 3 names, the selected one */
     const char *clip_note;                                /* no names: "Stop recording first"; NULL: none yet */
     int batt_mv, osd_mode, flight_s, phone_stream_on, phone_clients;
+    int sd_free_min_p1, stream_kbps;                      /* sd_free_min_p1: 0=unknown, >0 => free_min + 1 */
     const void *osd_cfg;
     const char *value[SET_COUNT];
     int tall;                                             /* the picture is 4:3 */
@@ -383,12 +385,43 @@ static void ui_glyph_row(uint8_t *out, const ui_glyph *g, const uint32_t *bits, 
     }
 }
 
-/* A text item (text 1) or an icon (text 2: its number in s[0], y the icon's top row). */
+static inline int ui_wicon_ink(const uint8_t *buf, int gx, int gy)
+{
+    if (gx < 0 || gy < 0 || gx >= N3_WARN_ICON_W || gy >= N3_WARN_ICON_H) return 0;
+    const unsigned idx = (unsigned)(gy * N3_WARN_ICON_W + gx);
+    return (int)((buf[idx >> 1] >> ((idx & 1u) ? 4u : 0u)) & 15u);
+}
+
+/* A text item (text 1), a UI icon (text 2), or a 54x54 Nano Banana warning icon (text 3). */
 static void ui_text_row(uint8_t *out, const ui_item *it, int dy, int chroma)
 {
     if (it->text == 2) {
         if ((uint8_t)it->s[0] < UI_ICONS)
             ui_glyph_row(out, &ui_icon[(uint8_t)it->s[0]], ui_icon_bits, it->x, dy, chroma, it->color);
+        return;
+    }
+    if (it->text == 3) {
+        const uint8_t wid = (uint8_t)it->s[0];
+        if (wid >= N3_WICON_COUNT || dy + chroma < 0 || dy >= N3_WARN_ICON_H) return;
+        const uint8_t *buf = k_n3_wicons[wid];
+        const int width = (int)CANVAS_W * UI_SCALE;
+        if (!chroma) {
+            for (int gx = 0; gx < N3_WARN_ICON_W; gx++) {
+                const int ink = ui_wicon_ink(buf, gx, dy);
+                const int x = it->x + gx;
+                if (!ink || x < 0 || x >= width) continue;
+                out[x] = ink == 15 ? it->color.y : ui_mix(out[x], it->color.y, 17 * ink);
+            }
+            return;
+        }
+        for (int x = it->x & ~1; x < it->x + N3_WARN_ICON_W; x += 2) {
+            const int gx = x - it->x;
+            const int ink = ui_wicon_ink(buf, gx, dy) + ui_wicon_ink(buf, gx + 1, dy) +
+                            ui_wicon_ink(buf, gx, dy + 1) + ui_wicon_ink(buf, gx + 1, dy + 1);
+            if (!ink || x < 0 || x >= width) continue;
+            out[x] = ui_mix(out[x], it->color.cb, ink * 256 / 60);
+            out[x + 1] = ui_mix(out[x + 1], it->color.cr, ink * 256 / 60);
+        }
         return;
     }
     const ui_font_pack *fp = (it->flags & UI_FLAG_CUSTOM_FONT) ? ui_active_custom_font : NULL;

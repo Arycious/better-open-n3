@@ -545,6 +545,50 @@ static void test_plugplay_dhcp_mdns_dji_tap_and_boost(void)
     CHECK(n3_boost_prestage_cap(0, 1010, 1080) == 1010);
 }
 
+static void test_warn_icons_sd_and_mbps(void)
+{
+    n3_menu m = { .page = MP_CLOSED };
+    hud_view h = { .bars = 3, .warn = WARN_NONE, .card = 0 };
+    n3_osd_config cfg;
+    n3_osd_apply_preset(&cfg, 1);
+    cfg.batt_view = 3;
+    cfg.reticle = 32;
+    snprintf(cfg.callsign, sizeof cfg.callsign, "BRIGHT");
+
+    /* LOW BATT (6880 mV -> Blitz icon) + SD 42 MIN + LIVE 14.2 MBPS */
+    ui_view v = {
+        .menu = &m, .hud = &h, .channel = "R5", .mhz = 5806, .db = -48,
+        .rec_s = -1, .batt_mv = 6880, .batt_pct = 24, .status_line = 1,
+        .osd_mode = OSD_MODE_CUSTOM, .flight_s = 95,
+        .phone_stream_on = 1, .phone_clients = 1,
+        .sd_free_min_p1 = 43, .stream_kbps = 14200, .osd_cfg = &cfg,
+        .value = { [SET_ANTENNA] = "Quad" }
+    };
+    ui_list list;
+    ui_draw(&list, &v);
+    verify_1080_bounds_and_pixels(&list);
+    int saw_bolt = 0, saw_sd = 0, saw_mbps = 0, saw_batt_pct = 0;
+    for (unsigned i = 0; i < list.count; i++) {
+        if (list.item[i].text == 3 && (uint8_t)list.item[i].s[0] == N3_WICON_BOLT_PRI) saw_bolt = 1;
+        if (list.item[i].text == 1 && strstr(list.item[i].s, "SD 42 MIN")) saw_sd = 1;
+        if (list.item[i].text == 1 && strstr(list.item[i].s, "14.2 MBPS")) saw_mbps = 1;
+        if (list.item[i].text == 1 && strstr(list.item[i].s, "24%")) saw_batt_pct = 1;
+    }
+    CHECK(saw_bolt && saw_sd && saw_mbps && saw_batt_pct);
+
+    /* LAND NOW (6500 mV -> Skull icon) + REC with SD remaining */
+    v.batt_mv = 6500;
+    v.rec_s = 84;
+    ui_draw(&list, &v);
+    verify_1080_bounds_and_pixels(&list);
+    int saw_skull = 0, saw_rec_sd = 0;
+    for (unsigned i = 0; i < list.count; i++) {
+        if (list.item[i].text == 3 && (uint8_t)list.item[i].s[0] == N3_WICON_SKULL_PRI) saw_skull = 1;
+        if (list.item[i].text == 1 && strstr(list.item[i].s, "REC 01:24 42M")) saw_rec_sd = 1;
+    }
+    CHECK(saw_skull && saw_rec_sd);
+}
+
 int main(int argc, char **argv)
 {
     test_all_10_presets_and_styles();
@@ -552,6 +596,7 @@ int main(int argc, char **argv)
     test_jpeg_encoder_roundtrip();
     test_field_stream_http_loopback();
     test_plugplay_dhcp_mdns_dji_tap_and_boost();
+    test_warn_icons_sd_and_mbps();
     printf("test_n3_custom_osd: %d checks, %d failed\n", g_checks, g_failures);
     return (!g_checks || g_failures) ? 1 : 0;
 }

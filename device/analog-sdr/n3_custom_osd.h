@@ -1234,6 +1234,65 @@ static int n3_osd_batt_cells(int mv)
     return cells;
 }
 
+static void n3_osd_draw_wicon(ui_list *l, int px, int py, int wicon_id, uint32_t color)
+{
+    if (wicon_id < 0 || wicon_id >= N3_WICON_COUNT) return;
+    ui_item *it = ui_add(l, px, py, N3_WARN_ICON_W, N3_WARN_ICON_H, color);
+    it->text = 3;
+    it->s[0] = (char)wicon_id;
+}
+
+static void n3_osd_draw_warn_banner(ui_list *l, const ui_view *v, const n3_osd_config *cfg, uint8_t font_flag)
+{
+    if (v->menu->page != MP_CLOSED || v->searching || v->hud->card || v->batt_mv <= 0) return;
+    const int is_land = v->batt_mv <= 6600;
+    const int is_low  = !is_land && v->batt_mv <= cfg->low_batt_mv;
+    if (!is_land && !is_low) return;
+
+    const int cells = n3_osd_batt_cells(v->batt_mv);
+    const int cell_cv = (v->batt_mv / cells + 5) / 10;
+    char msg[40];
+    snprintf(msg, sizeof msg, is_land ? "LAND NOW %d.%02dV/C" : "LOW BATT %d.%02dV/C",
+             cell_cv / 100, cell_cv % 100);
+
+    const ui_font_pack *fp = (font_flag & UI_FLAG_CUSTOM_FONT) ? ui_active_custom_font : NULL;
+    const int tw = ui_text_width_ex(UI_LARGE, msg, fp);
+    const int icon_u = (N3_WARN_ICON_W + UI_SCALE - 1) / UI_SCALE; /* 18 units */
+    const int pad = 8, gap = 6;
+    const int bw = pad + icon_u + gap + tw + pad;
+    const int bh = 28;
+    const int bx = 320 - bw / 2;
+    const int by = 46; /* cleanly above reticle #32 and side bars */
+
+    const int pulse = ((v->anim_ms / 380u) & 1u) != 0;
+    const uint32_t pri_col = is_land ? (pulse ? 0xFFFF3838u : 0xFFD92626u) : (pulse ? 0xFFFF802Au : 0xFFE56E1Fu);
+    const uint32_t hi_col  = is_land ? 0xFFFFFFFFu : 0xFFFFE66Du;
+    const uint32_t bg_col  = is_land ? 0xFF1F0A0Au : 0xFF1E1308u;
+
+    ui_round(l, bx, by, bw, bh, bg_col);
+    n3_osd_unit_line_h(l, bx + 3, by, bw - 6, 3, pri_col);
+    n3_osd_unit_line_h(l, bx + 3, by + bh - 1, bw - 6, 3, pri_col);
+
+    const int ipx = (bx + pad) * UI_SCALE;
+    const int ipy = by * UI_SCALE + (bh * UI_SCALE - N3_WARN_ICON_H) / 2;
+    n3_osd_draw_wicon(l, ipx, ipy, is_land ? N3_WICON_SKULL_PRI : N3_WICON_BOLT_PRI, pri_col);
+    n3_osd_draw_wicon(l, ipx, ipy, is_land ? N3_WICON_SKULL_HI  : N3_WICON_BOLT_HI,  hi_col);
+
+    const uint8_t fl = (uint8_t)(font_flag | UI_FLAG_OUTLINE);
+    ui_text_styled(l, bx + pad + icon_u + gap, by + 21, UI_LARGE, msg, pri_col, fl);
+}
+
+static void n3_osd_fmt_sd_min(char *out, size_t cap, int free_min, int short_form)
+{
+    if (free_min <= 0) {
+        snprintf(out, cap, short_form ? "FULL" : "SD FULL");
+    } else if (free_min >= 60) {
+        snprintf(out, cap, short_form ? "%dH%02dM" : "SD %dH%02dM", free_min / 60, free_min % 60);
+    } else {
+        snprintf(out, cap, short_form ? "%dM" : "SD %d MIN", free_min);
+    }
+}
+
 static void n3_custom_osd_draw(ui_list *l, const ui_view *v, const void *cfg_ptr)
 {
     n3_osd_config local_cfg;
@@ -1297,9 +1356,9 @@ static void n3_custom_osd_draw(ui_list *l, const ui_view *v, const void *cfg_ptr
         n3_osd_draw_badge(l, cfg, cfg->el[OSD_EL_DBM].x, cfg->el[OSD_EL_DBM].y,
                           cfg->el[OSD_EL_DBM].size, NULL, buf, dc, font_flag);
     }
-    /* 6. Goggles Battery Voltage (total, per-cell, and/or %) */
+    /* 6. Goggles Battery Voltage (total, per-cell, and/or exact DJI %) */
     if (cfg->el[OSD_EL_BATT].on && v->batt_mv > 0) {
-        int pct = n3_osd_batt_pct(v->batt_mv);
+        int pct = v->batt_pct >= 0 ? v->batt_pct : n3_osd_batt_pct(v->batt_mv);
         int cells = n3_osd_batt_cells(v->batt_mv);
         int cell_cv = (v->batt_mv / cells + 5) / 10; /* centivolts per cell, e.g. 395 -> 3.95V */
         if (cfg->batt_view == 1) {
@@ -1326,28 +1385,47 @@ static void n3_custom_osd_draw(ui_list *l, const ui_view *v, const void *cfg_ptr
         n3_osd_draw_badge(l, cfg, cfg->el[OSD_EL_TIMER].x, cfg->el[OSD_EL_TIMER].y,
                           cfg->el[OSD_EL_TIMER].size, "FLY", tm, cfg->fg_color, font_flag);
     }
-    /* 8. DVR Recording Indicator (always shown when recording, even if toggled off, for safety!) */
+    /* 8. DVR Recording Indicator & Goggles SD Remaining Recording Time */
     if (v->rec_s >= 0) {
-        char tm[16];
+        char tm[16], sds[16];
         snprintf(tm, sizeof tm, "%02d:%02d", v->rec_s / 60, v->rec_s % 60);
-        snprintf(buf, sizeof buf, "REC %s", tm);
+        if (v->sd_free_min_p1 > 0) {
+            n3_osd_fmt_sd_min(sds, sizeof sds, v->sd_free_min_p1 - 1, 1);
+            snprintf(buf, sizeof buf, "REC %s %s", tm, sds);
+        } else {
+            snprintf(buf, sizeof buf, "REC %s", tm);
+        }
         int rx = cfg->el[OSD_EL_REC].on ? cfg->el[OSD_EL_REC].x : 276;
         int ry = cfg->el[OSD_EL_REC].on ? cfg->el[OSD_EL_REC].y : 326;
         n3_osd_draw_badge(l, cfg, rx, ry, cfg->el[OSD_EL_REC].size, NULL, buf, cfg->warn_color, font_flag);
+    } else if (cfg->el[OSD_EL_REC].on && v->sd_free_min_p1 > 0) {
+        int fmin = v->sd_free_min_p1 - 1;
+        n3_osd_fmt_sd_min(buf, sizeof buf, fmin, 0);
+        uint32_t sc = fmin <= 5 ? cfg->warn_color : cfg->fg_color;
+        n3_osd_draw_badge(l, cfg, cfg->el[OSD_EL_REC].x, cfg->el[OSD_EL_REC].y,
+                          cfg->el[OSD_EL_REC].size, NULL, buf, sc, font_flag);
     }
     /* 9. Antenna Diversity Mode */
     if (cfg->el[OSD_EL_ANT].on && v->value[SET_ANTENNA]) {
         n3_osd_draw_badge(l, cfg, cfg->el[OSD_EL_ANT].x, cfg->el[OSD_EL_ANT].y,
                           cfg->el[OSD_EL_ANT].size, "ANT", v->value[SET_ANTENNA], cfg->accent_color, font_flag);
     }
-    /* 10. Field Phone Live-Stream Badge */
+    /* 10. Field Phone Live-Stream Badge (with live MBPS bitrate when active) */
     if (cfg->el[OSD_EL_STREAM].on && v->phone_stream_on) {
-        if (v->phone_clients > 0) snprintf(buf, sizeof buf, "LIVE (%d)", v->phone_clients);
-        else snprintf(buf, sizeof buf, "LIVE :8080");
+        if (v->stream_kbps > 0) {
+            int mb10 = (v->stream_kbps + 50) / 100;
+            snprintf(buf, sizeof buf, "LIVE %d.%d MBPS", mb10 / 10, mb10 % 10);
+        } else if (v->phone_clients > 0) {
+            snprintf(buf, sizeof buf, "LIVE (%d)", v->phone_clients);
+        } else {
+            snprintf(buf, sizeof buf, "LIVE :8080");
+        }
         n3_osd_draw_badge(l, cfg, cfg->el[OSD_EL_STREAM].x, cfg->el[OSD_EL_STREAM].y,
                           cfg->el[OSD_EL_STREAM].size, NULL, buf,
-                          v->phone_clients > 0 ? 0xFF4CC38Au : cfg->accent_color, font_flag);
+                          (v->phone_clients > 0 || v->stream_kbps > 0) ? 0xFF4CC38Au : cfg->accent_color, font_flag);
     }
+    /* 11. Nano Banana Cyber-Mecha Battery Warning Banner (Blitz LOW BATT / Skull LAND NOW) */
+    n3_osd_draw_warn_banner(l, v, cfg, font_flag);
 
     n3_osd_finalize_areas(l, keep_areas, start_idx);
 }

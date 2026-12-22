@@ -34,11 +34,15 @@ static struct {
     int bg_have_osd;
     int bg_clients;
     int bg_usb;
+    int bg_kbps;
+    int bg_sd_free_p1;
     uint32_t bg_gen;
     uint32_t seen_gen;
     int seen_boost;
     int phone_clients;
     int phone_usb;
+    int stream_kbps;
+    int sd_free_p1;
     int prev_clients;
     int prev_usb;
     int toast_primed;
@@ -172,8 +176,8 @@ static void n3_ext_load_startup_conf(input_ctl_t *ic)
 static void n3_ext_bg_poll(void)
 {
     static struct stat last_osd = {0}, last_font = {0};
-    static uint64_t last_spawn_us = 0;
-    static int inited = 0;
+    static uint64_t last_spawn_us = 0, last_sd_us = 0;
+    static int inited = 0, cached_sd_p1 = 0;
     struct stat st;
 
     int save_mode = atomic_exchange(&g_n3_ext.save_osd_mode_req, -1);
@@ -234,15 +238,21 @@ static void n3_ext_bg_poll(void)
     inited = 1;
 
     int want_fs = atomic_load(&g_n3_ext.want_fs);
-    int srv_alive = 0, clients = 0, usb_on = 0;
+    int srv_alive = 0, clients = 0, usb_on = 0, kbps = 0;
     if (stat(FIELD_STREAM_INFO_FILE, &st) == 0 && (time(NULL) - st.st_mtime) <= 4) {
-        char fbuf[256];
-        long aval = 0, cval = 0, uval = 0;
+        char fbuf[320];
+        long aval = 0, cval = 0, uval = 0, kval = 0;
         if (conf_read(FIELD_STREAM_INFO_FILE, fbuf) > 0) {
             if (status_int(fbuf, "active=", &aval) && aval > 0) srv_alive = 1;
             if (status_int(fbuf, "clients=", &cval) && cval >= 0) clients = (int)cval;
             if (status_int(fbuf, "usb=", &uval) && uval > 0) usb_on = 1;
+            if (status_int(fbuf, "kbps=", &kval) && kval > 0) kbps = (int)kval;
         }
+    }
+    uint64_t tnow_sd = now_us();
+    if (!inited || (tnow_sd - last_sd_us) >= 5000000ULL) {
+        last_sd_us = tnow_sd;
+        cached_sd_p1 = n3_fs_sd_free_min_p1();
     }
     if (want_fs && !srv_alive && access(PATH_DISP_STOP, F_OK) != 0) {
         uint64_t tnow = now_us();
@@ -254,11 +264,14 @@ static void n3_ext_bg_poll(void)
         }
     } else if (!want_fs) {
         clients = 0;
+        kbps = 0;
     }
 
     pthread_mutex_lock(&g_n3_ext.lock);
     g_n3_ext.bg_clients = clients;
     g_n3_ext.bg_usb = usb_on;
+    g_n3_ext.bg_kbps = kbps;
+    g_n3_ext.bg_sd_free_p1 = cached_sd_p1;
     pthread_mutex_unlock(&g_n3_ext.lock);
 }
 
@@ -297,6 +310,8 @@ static void n3_ext_augment_view(input_ctl_t *ic, ui_view *v, uint64_t now)
     if (pthread_mutex_trylock(&g_n3_ext.lock) == 0) {
         g_n3_ext.phone_clients = g_n3_ext.bg_clients;
         g_n3_ext.phone_usb = g_n3_ext.bg_usb;
+        g_n3_ext.stream_kbps = g_n3_ext.bg_kbps;
+        g_n3_ext.sd_free_p1 = g_n3_ext.bg_sd_free_p1;
         if (g_n3_ext.bg_have_osd && g_n3_ext.bg_gen != g_n3_ext.seen_gen) {
             g_n3_ext.osd_snap = g_n3_ext.bg_osd;
             g_n3_ext.seen_gen = g_n3_ext.bg_gen;
@@ -339,6 +354,8 @@ static void n3_ext_augment_view(input_ctl_t *ic, ui_view *v, uint64_t now)
     v->flight_s = now >= g_n3_ext.flight_start_us ? (int)((now - g_n3_ext.flight_start_us) / 1000000ULL) : 0;
     v->phone_stream_on = g_n3_ext.field_stream;
     v->phone_clients = g_n3_ext.phone_clients;
+    v->stream_kbps = g_n3_ext.stream_kbps;
+    v->sd_free_min_p1 = g_n3_ext.sd_free_p1;
     v->osd_cfg = &g_n3_ext.osd_snap;
     v->value[SET_STATUS_LINE] = k_osd_mode_names[eff_mode];
     v->value[SET_PHONE_STREAM] = ph_lbl;
