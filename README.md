@@ -12,7 +12,7 @@
 ![Analog](https://img.shields.io/badge/analog-40--50%20ms%20%7C%2060%20fps-4cc38a)
 [![License](https://img.shields.io/badge/license-GPL--3.0--or--later-8b909a)](#license)
 
-**[What's New](#whats-new-in-better-open-n3)** · **[Screenshots](#screenshots)** · **[Phone & Wi-Fi Live Stream](#goggles--phone--wi-fi-live-stream)** · **[Custom OSD, Fonts & Reticles](#custom-osd-30-fonts--33-reticles)** · **[Stay Up to Date with Upstream](#keeping-up-to-date-with-upstream-openn3display-updates)** · **[Quick Start](#quick-start)** · **[Safety & Uninstall](#uninstall)**
+**[What's New](#whats-new-in-better-open-n3)** · **[Screenshots](#screenshots)** · **[Hardware Compatibility](#hardware-compatibility-app-free-live-stream)** · **[Complete Installation Guide](#complete-installation-guide)** · **[Upstream Updates](#keeping-up-to-date-with-upstream-openn3display-updates)** · **[Uninstall](#uninstall)**
 
 </div>
 
@@ -195,6 +195,30 @@ Plug your Goggles N3 into your computer and open **`http://192.168.60.2:8080`** 
 
 ---
 
+## Hardware Compatibility (App-Free Live Stream)
+
+Which hardware works **completely without installing any phone app** (pure Safari / Chrome browser via `http://view.local` or `http://192.168.60.2:8080`), and what **does not work**:
+
+### ✅ Supported Hardware (App-Free Browser Stream)
+
+| Hardware | Connection | Works Without App? | Notes |
+| :--- | :--- | :---: | :--- |
+| **D-Link DWR-932** *(150 Mbps Mobile Wi-Fi Hotspot)* | USB-C OTG data cable → Goggles N3 | **✅ Yes (Live-Verified!)** | Plug & Play! Automatic SCSI CD-ROM modeswitch (`2001:ac03` → `2001:7e41`), built-in DHCP + mDNS **`http://view.local`**, **no SIM card & no router admin login needed**, up to **4 phones simultaneously** (iPhone Safari + Android Chrome). |
+| **USB RNDIS / CDC-ECM Pocket Wi-Fi Hotspots & Travel Routers** *(e.g. GL.iNet / OpenWrt travel routers in USB-RNDIS host/tether mode)* | USB-C OTG data cable → Goggles N3 | **✅ Yes** | Works whenever the device exposes a standard Linux `rndis_host` (`usb0`) or `cdc_ether` (`eth0`) interface with a DHCP server (built-in `udhcpc` + mDNS announces `http://view.local`). |
+| **iPhone / iPad / Android / Tablet** *(as Wi-Fi viewer)* | Wi-Fi to D-Link DWR-932 (or Android Relay) | **✅ Yes** | Zero app install! Open **`http://view.local`** in Safari or Chrome — includes **Fullscreen** & **`Drehen 90°`** landscape button (works even with iPhone Rotation Lock ON). |
+| **Windows / macOS / Linux PC** | Direct USB-C data cable → Goggles N3 | **✅ Yes** | Open **`http://192.168.60.2:8080`** in any browser. |
+
+### ❌ NOT Supported for App-Free Direct USB-C (and Alternatives)
+
+| Hardware | Why It Does NOT Work App-Free | Working Alternative |
+| :--- | :--- | :--- |
+| **iPhone directly via USB-C cable to Goggles N3** | iOS blocks automatic USB-RNDIS networking to uncertified USB hosts and does not support Android USB-AOA (`18d1:2d00`). | Use a **D-Link DWR-932** (`http://view.local`) **or** connect an Android phone (`OpenN3Field-Android.apk`) and open its Wi-Fi Hotspot relay in iPhone Safari. |
+| **Android phone directly via USB-C *without* the app** | Android 10–15 blocks automatic USB Tethering (`rndis0`) over OTG (especially without active mobile data / SIM) and defaults to charging/MTP. | Install **`OpenN3Field-Android.apk`** (Zero-Tap 480 Mbps USB-AOA, no tethering needed!) **or** use a **D-Link DWR-932** for 100 % app-free Wi-Fi viewing. |
+| **Locked MBIM / QMI-only LTE USB modems** *(or modems requiring proprietary Windows drivers)* | No standard Linux `rndis_host` / `cdc_ether` interface and non-standard USB modeswitch sequences. | Use a **D-Link DWR-932** or a standard USB-RNDIS/OpenWrt travel router. |
+| **Charge-only USB cables / non-OTG adapters** | Missing USB `D+`/`D-` data pins or missing USB-C OTG host role resistor (`5.1 kΩ` CC pull-down). | Always use a **data-capable USB-C OTG cable** (USB-C to Micro-USB OTG for D-Link DWR-932, or USB-C-to-C data cable for Android/PC). |
+
+---
+
 ## Custom OSD, 30 Fonts & 33 Reticles
 
 - **Visual Drag & Drop Editor:** Open the **OSD** tab in `OpenN3Display.exe` to drag elements freely, choose from **10 presets**, **30 built-in fonts** (or load any `.ttf`, `.otf`, Betaflight `.mcm`, or `.n3font` file), **33 reticles**, custom **Callsign / Craft**, custom **Text / Accent / Battery colors**, and **Per-Cell Battery Format** (`7.9V 3.95V/C`, `3.95V/C 82%`, `7.9V 3.95/C 82%`, or `7.9V 82%`).
@@ -263,29 +287,77 @@ python -m pytest -q tests/test_custom_osd_and_field_stream.py tests/test_goggles
 
 ---
 
-## Quick Start
+## Complete Installation Guide
 
-### What you need
+*(Komplette Schritt-für-Schritt-Anleitung — von 0 bis fertigem Analog-FPV, Custom OSD & Handy-Live-Stream)*
 
-- **DJI Goggles N3** on firmware **`01.00.0900`**, with **Settings › About › OTG Wired Connection** set to **OFF**
-- A **Windows 10 / 11 (x64)** PC and a USB-C cable
-- Optional: SD card in the goggles (for 1080p60 DVR recording), **D-Link DWR-932** pocket Wi-Fi hotspot (for `http://view.local`), or any **Android 8–15** phone (for USB-AOA live stream)
+### Step 0 — Prerequisites & Safety Checklist
 
-### Prebuilt release (recommended)
+- **DJI Goggles N3** on **firmware `01.00.0900`** *(Settings › About — **never** update to `01.00.1000` or later!)*
+- On the goggles: set **Settings › About › OTG Wired Connection** to **OFF**
+- Charge goggles battery to **≥ 40 %** before installing
+- **Windows 10 / 11 (x64)** PC + a **data-capable USB-C cable**
+- Optional: **microSD card** in the goggles (for 1080p60 DVR recording), **D-Link DWR-932** pocket Wi-Fi hotspot (for app-free `http://view.local` on iPhone & Android), or any **Android 8–15** phone
 
-1. Download from **[Releases](https://github.com/Arycious/better-open-n3/releases)**:
-   - `OpenN3Display.exe` (Windows 10/11 x64 — includes all 30 fonts, 33 reticles & ARM64 goggles binaries)
-   - `OpenN3Field-Android.apk` (optional — universal Android 8–15 USB-AOA viewer + iPhone Safari relay)
-2. Power on your Goggles N3, plug in USB-C, and open `OpenN3Display.exe`.
-3. Click **Install driver** if prompted, then **Connect**.
-4. **Analog & Live Stream:** open **Analog**, click **Install** (or **Update**) and reboot the goggles when prompted (battery ≥ 40 %).
-5. **Custom OSD:** open **OSD**, pick your preset / font / reticle / callsign / battery format and click **Auf Goggles speichern**.
-6. **PC Simulator Streaming:** open **Stream** and click **Start streaming** (or press `Ctrl+Alt+S`, 25–30 ms latency).
+### Step 1 — Download & Connect on Windows PC
+
+1. Open **[Releases](https://github.com/Arycious/better-open-n3/releases)** and download:
+   - **`OpenN3Display.exe`** (Windows 10/11 x64 — includes all ARM64 goggles binaries, 30 compiled fonts & 33 reticles)
+   - **`OpenN3Field-Android.apk`** *(only needed if you want direct USB-C Android streaming without a D-Link hotspot)*
+2. Power on your **DJI Goggles N3**, connect them to your Windows PC via USB-C, and launch **`OpenN3Display.exe`**.
+3. If the app prompts for a USB driver, click **Install driver**, then click **Connect**.
+
+### Step 2 — Safe Backup & Install on Goggles N3
+
+1. Open the **Analog** tab in `OpenN3Display.exe` and click **Install** *(or **Update now** if updating from an older OpenN3Display version — do **not** uninstall first!)*.
+2. The installer automatically:
+   - creates verified backups of `/vendor` (`vendor.img` & `vendor_2.img`) in `C:\n3-backup`
+   - verifies every file's SHA-256 checksum
+   - installs the native **Settings › Analog** menu, `v0.6.3` 5.8 GHz analog receiver, Custom OSD engine, and zero-idle live stream server
+   - remounts `/vendor` strictly read-only (`ro`)
+3. **Restart your Goggles N3** when prompted (power off completely, then power back on).
 
 > [!NOTE]
-> On a cold boot of the goggles, DJI's stock menu appears first for ~15 seconds, followed by one brief 2–3 second black screen while `OpenN3Display` safely attaches the **Settings › Analog** menu (keeping `/system` 100 % stock). After that, both the goggles display and live phone stream stay rock-solid.
+> On every cold boot of the goggles, DJI's stock menu appears first for ~15 seconds, followed by **one brief 2–3 second black screen** while `OpenN3Display` attaches the **Settings › Analog** menu (by design, keeping `/system` 100 % stock). Afterwards, both the goggles screen and phone stream stay completely stable.
 
-### From source
+### Step 3 — Set Up Your Custom OSD, Font & Reticle
+
+1. Keep the goggles plugged into your PC and open the **OSD** tab in `OpenN3Display.exe`.
+2. Customize your HUD:
+   - Pick one of the **10 OSD Presets** and drag elements freely in the live 16:9 preview
+   - Choose one of the **30 built-in fonts** (`01–30`) or click **Font-Datei (.ttf/.otf/.mcm)…** to compile your own font
+   - Choose your **Fadenkreuz / Reticle** (`0 = Aus`, `1–33`), **Callsign**, **Akku-Format** *(e.g. `7.9V 3.95V/C` per-cell)*, and **Text / Accent / Battery colors**
+   - Pick your **Analog-Boost** profile (*Balanced*, *Race Ultra-Low-Latency*, *Crisp HQ*, or *Long-Range DX*)
+3. Click **Auf Goggles speichern** — your OSD, font, and stream settings sync instantly to `/data/dji/analog/`.
+
+### Step 4 — Start Streaming to Your Phone (Pick Your Setup)
+
+#### Setup A — App-Free Wi-Fi Stream via D-Link DWR-932 (iPhone & Android, up to 4 Spectators)
+1. Charge & turn on the **D-Link DWR-932** *(no SIM card needed, no admin page needed!)*.
+2. Connect your **iPhone** or **Android** phone to the D-Link's Wi-Fi network *(SSID & password are printed inside the D-Link battery cover)*.
+3. Power on your **DJI Goggles N3** (wait ~15–20 s until boot finishes) and plug the **D-Link DWR-932** into the goggles' USB-C port using a **USB-C to Micro-USB OTG data cable**.
+4. Wait ~8–10 seconds for the goggles to auto-modeswitch the D-Link and pull DHCP.
+5. Open **`http://view.local`** in **iPhone Safari** or **Chrome** — your live goggles view appears immediately (both **DJI O4 Digital** and **5.8 GHz Analog**)!
+6. Tap **Vollbild** or **`Drehen 90°`** for full-screen landscape viewing (works even when iPhone Rotation Lock is turned ON).
+
+#### Setup B — Direct USB-C to Any Android 8–15 Phone + Optional iPhone Relay
+1. Copy **`OpenN3Field-Android.apk`** to your Android phone and install it (allow "Install from unknown sources").
+2. Plug your **DJI Goggles N3** directly into your Android phone via a **USB-C-to-C data cable** and approve the one-time USB accessory prompt — **no USB Tethering needed!**
+3. The live goggles feed launches automatically over **480 Mbps USB-AOA** with Fullscreen & 90° Rotate controls.
+4. *Optional iPhone Relay:* Turn on your Android phone's **Wi-Fi Hotspot**, connect an iPhone to it, and open the URL shown in the app's blue status bar (usually `http://192.168.43.1:8080`) in **iPhone Safari**.
+
+#### Setup C — Windows / Mac / Linux PC Browser
+1. Plug your **DJI Goggles N3** into your PC via USB-C and open **`http://192.168.60.2:8080`** in any browser.
+
+### Step 5 — Flying & In-Goggles Controls
+
+- **DJI O4 Digital:** Live phone streaming runs silently in the background (`0.00 %` idle CPU when nobody watches!). Toggle it anytime on the goggles under **Settings › Analog › Stream screen**.
+- **5.8 GHz Analog FPV:** Open **Settings › Analog › Launch Analog** on the goggles:
+  - Press **OK** to open the `v0.6.3` in-flight tile menu (40-channel grid, **Find channel**, **Record 1080p60 MP4**, **Shape `4:3` / `16:9`**, **Settings › More › Stream screen & Boost profile**).
+  - Hold **Back** for **1.2 s** to leave Analog and return immediately to DJI O4.
+- **PC Simulator Streaming (25–30 ms):** Plug goggles into your PC, open the **Stream** tab in `OpenN3Display.exe`, and click **Start streaming** (or press `Ctrl+Alt+S`).
+
+### From source (Developers)
 
 ```powershell
 git clone https://github.com/Arycious/better-open-n3.git
