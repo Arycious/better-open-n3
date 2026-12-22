@@ -614,18 +614,34 @@ static void test_warn_icons_sd_and_mbps(void)
         if (list.item[i].text == 1 && strstr(list.item[i].s, "30.0 MB")) saw_30_on = 1;
     CHECK(saw_30_on);
 
-    /* LAND NOW (6500 mV -> 96x96 Skull icon) + REC with SD remaining */
+    /* LAND NOW (6500 mV -> 116x116 Skull icon) + REC with stacked SD remaining */
     v.anim_ms = 0;
     v.batt_mv = 6500;
     v.rec_s = 84;
     ui_draw(&list, &v);
     verify_1080_bounds_and_pixels(&list);
-    int saw_skull = 0, saw_rec_sd = 0;
+    int saw_skull = 0, saw_rec_tm = 0, saw_sd_stack = 0;
     for (unsigned i = 0; i < list.count; i++) {
         if (list.item[i].text == 3 && (uint8_t)list.item[i].s[0] == N3_WICON_SKULL_PRI) saw_skull = 1;
-        if (list.item[i].text == 1 && strstr(list.item[i].s, "01:24  42M")) saw_rec_sd = 1;
+        if (list.item[i].text == 1 && strstr(list.item[i].s, "01:24")) saw_rec_tm = 1;
+        if (list.item[i].text == 4 && (uint8_t)list.item[i].s[0] == N3_HICON_SD_PRI) saw_sd_stack = 1;
     }
-    CHECK(saw_skull && saw_rec_sd);
+    CHECK(saw_skull && saw_rec_tm && saw_sd_stack);
+
+    /* Verify auto 4S / 6S cell detection for warnings (4S 13.8V -> Bolt, 6S 19.6V -> Skull) */
+    v.batt_mv = 13800; /* 4S @ 3.45V/C -> LOW BATT Bolt */
+    ui_draw(&list, &v);
+    int saw_4s_bolt = 0;
+    for (unsigned i = 0; i < list.count; i++)
+        if (list.item[i].text == 3 && (uint8_t)list.item[i].s[0] == N3_WICON_BOLT_PRI) saw_4s_bolt = 1;
+    CHECK(saw_4s_bolt);
+
+    v.batt_mv = 19600; /* 6S @ 3.26V/C -> LAND NOW Skull */
+    ui_draw(&list, &v);
+    int saw_6s_skull = 0;
+    for (unsigned i = 0; i < list.count; i++)
+        if (list.item[i].text == 3 && (uint8_t)list.item[i].s[0] == N3_WICON_SKULL_PRI) saw_6s_skull = 1;
+    CHECK(saw_6s_skull);
 }
 
 int main(int argc, char **argv)

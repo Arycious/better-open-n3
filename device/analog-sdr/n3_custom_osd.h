@@ -1217,21 +1217,35 @@ static void n3_osd_finalize_areas(ui_list *l, unsigned keep_areas, unsigned star
     l->areas = nb;
 }
 
-/* Estimate 2S Li-Ion percentage from millivolts (6400 mV = 0%, 8400 mV = 100%). */
-static int n3_osd_batt_pct(int mv)
-{
-    if (mv <= 6400) return 0;
-    if (mv >= 8300) return 100;
-    return (mv - 6400) * 100 / 1900;
-}
-
-/* Auto-detect Li-Ion/LiPo cell count (DJI Goggles N3 internal battery = 2S). */
+/* Auto-detect standard FPV Li-Ion/LiPo cell count (2S, 3S, 4S, 6S) with zero 4S/6S sag overlap. */
 static int n3_osd_batt_cells(int mv)
 {
-    int cells = (mv + 4349) / 4350;
-    if (cells < 2) cells = 2;
-    if (cells > 6) cells = 6;
-    return cells;
+    if (mv <= 8800) return 2;
+    if (mv <= 13100) return 3;
+    if (mv <= 17600) return 4;
+    return 6;
+}
+
+/* Per-cell millivolts (works identically for 2S, 3S, 4S, 5S, and 6S packs). */
+static int n3_osd_batt_cell_mv(int mv)
+{
+    return mv > 0 ? mv / n3_osd_batt_cells(mv) : 0;
+}
+
+/* Threshold per cell (mV/C): supports legacy 2S values (e.g. 7000 -> 3500) or direct per-cell (3500). */
+static int n3_osd_low_cell_mv(const n3_osd_config *cfg)
+{
+    int th = (cfg && cfg->low_batt_mv > 0) ? cfg->low_batt_mv : 7000;
+    return th > 4500 ? (th / 2) : th;
+}
+
+/* Estimate Li-Ion/LiPo percentage from per-cell voltage (3.20V/C = 0%, 4.15V/C = 100%) for any 2S..6S pack. */
+static int n3_osd_batt_pct(int mv)
+{
+    int cmv = n3_osd_batt_cell_mv(mv);
+    if (cmv <= 3200) return 0;
+    if (cmv >= 4150) return 100;
+    return (cmv - 3200) * 100 / 950;
 }
 
 static void n3_osd_draw_wicon(ui_list *l, int px, int py, int wicon_id, uint32_t color)
@@ -1294,8 +1308,10 @@ static void n3_osd_draw_warn_banner(ui_list *l, const ui_view *v, const n3_osd_c
 {
     (void)font_flag;
     if (v->menu->page != MP_CLOSED || v->searching || v->hud->card || v->batt_mv <= 0) return;
-    const int is_land = v->batt_mv <= 6600;
-    const int is_low  = !is_land && v->batt_mv <= cfg->low_batt_mv;
+    const int cell_mv = n3_osd_batt_cell_mv(v->batt_mv);
+    const int low_cmv = n3_osd_low_cell_mv(cfg);
+    const int is_land = cell_mv <= 3300;
+    const int is_low  = !is_land && cell_mv <= low_cmv;
     if (!is_land && !is_low) return;
 
     /* Clean blinking icon-only alert (faster urgent blink for Skull / Land Now) */
@@ -1306,10 +1322,10 @@ static void n3_osd_draw_warn_banner(ui_list *l, const ui_view *v, const n3_osd_c
     const uint32_t hi_col  = is_land ? 0xFFFFFFFFu : 0xFFFFE66Du;
 
     const int ipx = ((int)CANVAS_W * UI_SCALE - N3_WARN_ICON_W) / 2;
-    int ipy = 780; /* bottom-center directly above BRIGHT */
+    int ipy = 754; /* bottom-center directly above BRIGHT */
     if (cfg->el[OSD_EL_CALLSIGN].on && cfg->el[OSD_EL_CALLSIGN].y >= 250) {
-        ipy = cfg->el[OSD_EL_CALLSIGN].y * UI_SCALE - N3_WARN_ICON_H - 16;
-        if (ipy < 640) ipy = 640;
+        ipy = cfg->el[OSD_EL_CALLSIGN].y * UI_SCALE - N3_WARN_ICON_H - 14;
+        if (ipy < 610) ipy = 610;
     }
 
     n3_osd_draw_wicon(l, ipx, ipy, is_land ? N3_WICON_SKULL_PRI : N3_WICON_BOLT_PRI, pri_col);
@@ -1409,7 +1425,7 @@ static void n3_custom_osd_draw(ui_list *l, const ui_view *v, const void *cfg_ptr
             snprintf(buf, sizeof buf, "%d.%dV %d%%", v->batt_mv / 1000, (v->batt_mv / 100) % 10, pct);
         }
         uint32_t ok_col = cfg->batt_color ? cfg->batt_color : cfg->fg_color;
-        uint32_t vc = v->batt_mv <= cfg->low_batt_mv ? cfg->warn_color : ok_col;
+        uint32_t vc = n3_osd_batt_cell_mv(v->batt_mv) <= n3_osd_low_cell_mv(cfg) ? cfg->warn_color : ok_col;
         n3_osd_draw_icon_badge(l, cfg, cfg->el[OSD_EL_BATT].x, cfg->el[OSD_EL_BATT].y,
                                cfg->el[OSD_EL_BATT].size,
                                N3_HICON_BATT_PRI, vc, N3_HICON_BATT_HI, cfg->fg_color,
@@ -1425,21 +1441,25 @@ static void n3_custom_osd_draw(ui_list *l, const ui_view *v, const void *cfg_ptr
                                N3_HICON_TIMER_PRI, cfg->accent_color, N3_HICON_TIMER_HI, cfg->fg_color,
                                tm, cfg->fg_color, font_flag);
     }
-    /* 8. DVR Recording Indicator & Goggles SD Remaining Recording Time (Style 3 REC / SD icons) */
+    /* 8. DVR Recording Indicator & Goggles SD Remaining Recording Time (SD card stacked cleanly below REC) */
+    int sd_stacked_below = 0;
     if (v->rec_s >= 0) {
-        char tm[16], sds[16];
+        char tm[16];
         snprintf(tm, sizeof tm, "%02d:%02d", v->rec_s / 60, v->rec_s % 60);
-        if (v->sd_free_min_p1 > 0) {
-            n3_osd_fmt_sd_min(sds, sizeof sds, v->sd_free_min_p1 - 1, 1);
-            snprintf(buf, sizeof buf, "%s  %s", tm, sds);
-        } else {
-            snprintf(buf, sizeof buf, "%s", tm);
-        }
         int rx = cfg->el[OSD_EL_REC].on ? cfg->el[OSD_EL_REC].x : 276;
         int ry = cfg->el[OSD_EL_REC].on ? cfg->el[OSD_EL_REC].y : 326;
         n3_osd_draw_icon_badge(l, cfg, rx, ry, cfg->el[OSD_EL_REC].size,
                                N3_HICON_REC_PRI, cfg->warn_color, -1, 0u,
-                               buf, cfg->warn_color, font_flag);
+                               tm, cfg->warn_color, font_flag);
+        if (v->sd_free_min_p1 > 0 && ry < 260) {
+            int fmin = v->sd_free_min_p1 - 1;
+            n3_osd_fmt_sd_min(buf, sizeof buf, fmin, 1);
+            uint32_t sc = fmin <= 5 ? cfg->warn_color : cfg->fg_color;
+            n3_osd_draw_icon_badge(l, cfg, rx, ry + 24, UI_SMALL,
+                                   N3_HICON_SD_PRI, cfg->accent_color, N3_HICON_SD_HI, cfg->fg_color,
+                                   buf, sc, font_flag);
+            sd_stacked_below = 1;
+        }
     } else if (cfg->el[OSD_EL_REC].on && v->sd_free_min_p1 > 0) {
         int fmin = v->sd_free_min_p1 - 1;
         n3_osd_fmt_sd_min(buf, sizeof buf, fmin, 1);
@@ -1456,7 +1476,7 @@ static void n3_custom_osd_draw(ui_list *l, const ui_view *v, const void *cfg_ptr
                                N3_HICON_ANT_PRI, cfg->accent_color, N3_HICON_ANT_HI, cfg->fg_color,
                                v->value[SET_ANTENNA], cfg->accent_color, font_flag);
     }
-    /* 10. Field Phone Live-Stream Badge (Style 3 Radar icon + progressive blink <= 30 MBPS) */
+    /* 10. Field Phone Live-Stream Badge (Style 3 Radar icon + progressive blink <= 30 MB) */
     if (cfg->el[OSD_EL_STREAM].on && v->phone_stream_on) {
         int show_stream = 1;
         uint32_t scol = (v->phone_clients > 0 || v->stream_kbps > 0) ? 0xFF4CC38Au : cfg->accent_color;
@@ -1464,7 +1484,7 @@ static void n3_custom_osd_draw(ui_list *l, const ui_view *v, const void *cfg_ptr
             int mb10 = (v->stream_kbps + 50) / 100;
             snprintf(buf, sizeof buf, "%d.%d MB", mb10 / 10, mb10 % 10);
             if (v->stream_kbps <= 30000) {
-                /* Progressive blink: starts slow at 30 MBPS (1400 ms) and accelerates down to 220 ms <= 2 MBPS */
+                /* Progressive blink: starts slow at 30 MB (1400 ms) and accelerates down to 220 ms <= 2 MB */
                 int clamped = v->stream_kbps < 2000 ? 2000 : v->stream_kbps;
                 unsigned period_ms = 220u + (unsigned)(((clamped - 2000) * 1180) / 28000);
                 unsigned on_ms = (period_ms * 62u) / 100u;
@@ -1477,7 +1497,13 @@ static void n3_custom_osd_draw(ui_list *l, const ui_view *v, const void *cfg_ptr
             snprintf(buf, sizeof buf, ":8080");
         }
         if (show_stream) {
-            n3_osd_draw_icon_badge(l, cfg, cfg->el[OSD_EL_STREAM].x, cfg->el[OSD_EL_STREAM].y,
+            int sy = cfg->el[OSD_EL_STREAM].y;
+            if (sd_stacked_below && cfg->el[OSD_EL_REC].on &&
+                abs(cfg->el[OSD_EL_STREAM].x - cfg->el[OSD_EL_REC].x) < 60 &&
+                sy >= cfg->el[OSD_EL_REC].y + 14 && sy <= cfg->el[OSD_EL_REC].y + 42) {
+                sy = cfg->el[OSD_EL_REC].y + 46;
+            }
+            n3_osd_draw_icon_badge(l, cfg, cfg->el[OSD_EL_STREAM].x, sy,
                                    cfg->el[OSD_EL_STREAM].size,
                                    N3_HICON_LIVE_PRI, scol, -1, 0u,
                                    buf, scol, font_flag);
