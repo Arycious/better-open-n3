@@ -301,8 +301,8 @@ def test_every_tune_carries_the_4r_request_of_the_moment() -> None:
     assert ("const u32 ta1 = (g_tune_prearm ? ODJI_TUNE_PA_PREARM : 0u) | (quad4r_wanted() ? ODJI_TUNE_QUAD4R : 0u);"
             in tune)
     assert "g_tune_quad4r = (ta1 & ODJI_TUNE_QUAD4R) ? 1u : 0u;" in tune
-    # both tunes of the hop carry it: the neighbour and the channel
-    assert re.findall(r"s2_cmd\(fd, CMD_TUNE_5G, (\w+), (\w+), 0, 0,", tune) == [("aux", "ta1"), ("nf", "ta1")]
+    # both tunes of the hop carry it: the neighbour and the channel (every pass, issue 62)
+    assert re.findall(r"s2_cmd\(fd, CMD_TUNE_5G, (\w+), (\w+), 0, 0,", tune) == [("via", "ta1"), ("to", "ta1")]
     # g_ant_set follows the setting from the start
     assert re.search(r"^    u32 cur_ant  = ANT_DEFAULT;\n    g_ant_set = cur_ant;$", DAEMON, re.M)
 

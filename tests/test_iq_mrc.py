@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -656,9 +657,9 @@ int main(void)
 def test_quad_path_align_wiring() -> None:
     """Daemon aligns 4-ant QUAD path modes before CMD_TUNE_5G and restores on revert (0 hook bytes)."""
     tune = _between(DAEMON, "static int n3_tune_and_clock(int fd, u32 nf)", "\n}\n")
-    assert "if (ta1 & ODJI_TUNE_QUAD4R) quad_path_align(fd);" in tune
+    assert "int pa_recheck = (ta1 & ODJI_TUNE_QUAD4R) && quad_path_align(fd) == PA_ALIGN_UNSET;" in tune
     assert tune.index("quad_path_align(fd)") < tune.index("CMD_TUNE_5G")
-    align = _between(DAEMON, "static void quad_path_align(int fd)\n{", "\n}\n")
+    align = _between(DAEMON, "static int quad_path_align(int fd)\n{", "\n}\n")
     # Plans all mode-3 chains before writing any, verifies readback, and rolls back on failure
     assert align.index("quad_pa_plan_one") < align.index("quad_pa_write_words")
     assert "if (!quad_pa_holds(fd, i, now_w[i], 0u, PA_WORDS))" in align
@@ -666,4 +667,227 @@ def test_quad_path_align_wiring() -> None:
     rev = _between(DAEMON, "static void revert_to_stock_digital(int *fdp)", "\n}\n")
     assert "quad_path_align_restore(*fdp);" in rev
     assert rev.index("quad_path_align_restore(*fdp);") < rev.index("close_sparrow2_bulk10(*fdp);")
+
+
+# ---- issue 62: a radio whose PA_TABLE reads 4,4,4,4 until the first 10 MHz tune measures the chains ----
+
+def test_quad_path_modes_populated(tmp_path: Path) -> None:
+    """quad_path_modes_populated, compiled verbatim: at least two chains in mode 2 or 3."""
+    fn = _between(DAEMON, "static int quad_path_modes_populated(const u32 tab_w0[4])", "\n}\n") + "\n}\n"
+    cases = {
+        "unset_4444": ([4, 4, 4, 4], 0),     # issue 62, before the first 10 MHz tune
+        "zeros": ([0, 0, 0, 0], 0),
+        "one_valid": ([4, 4, 2, 4], 0),
+        "two_valid": ([4, 3, 2, 4], 1),
+        "mixed_3323": ([3, 3, 2, 3], 1),     # issue 62, after the first tune
+        "all2": ([2, 2, 2, 2], 1),
+        "unknown": ([7, 0xff, 1, 3], 0),
+    }
+    rows = "\n".join("    {%s}," % ", ".join(f"0x{_mode_word(m):08x}u" for m in v) for v, _ in cases.values())
+    out = _run(tmp_path, "#include <stdio.h>\ntypedef unsigned int u32;\n" + fn + r'''
+static const u32 T[][4] = {
+''' + rows + r'''
+};
+int main(void)
+{
+    for (unsigned i = 0; i < sizeof T / sizeof T[0]; i++) printf("%d\n", quad_path_modes_populated(T[i]));
+    return 0;
+}''')
+    assert dict(zip(cases, map(int, out.split()))) == {k: want for k, (_, want) in cases.items()}
+
+
+# A radio with path-mode tables. A tune to another channel is a slot switch: L1C takes PA_TABLE then (live), and
+# the first QUAD4R switch measures the chains into a table that holds no modes yet (measure; 0x100 = result not
+# valid, so that chain cannot be moved). Past DJI's start-up schedule, so first_tune_gate does not wait.
+PA_RADIO = r'''
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+typedef uint8_t u8; typedef uint16_t u16; typedef int16_t s16; typedef uint32_t u32; typedef int32_t s32;
+typedef unsigned long long u64; typedef long long s64;
+#include "n3_path_align.h"
+@DEFINES@
+struct odji_rsp { u32 magic, cmd, status, len; };
+static int g_dual_fallback, g_video_mode;
+static u32 g_rf_bw = 4u, g_hook_caps = ODJI_CAP_QUAD, g_cp_ready = 1u;
+static u64 t_ms = 9000u;
+static u32 hold = 0x7320e040u, cur_nf = 0x0a00u;
+static u32 tab[4][7], res[4][9], measure[4], live[4];
+static int switches, pa_writes;
+static void sleep_ms(u32 ms) { t_ms += ms; }
+static void log_write(int fd, const char *s, size_t n) { (void)fd; fwrite(s, 1, n, stdout); }
+static void out_str(const char *s) { fputs(s, stdout); }
+static void set_chain(u32 i, u32 m)
+{
+    static const s32 t[4] = { 10, 240, 20, -4 };       /* as mode 3, these taps move to mode 2 */
+    tab[i][0] = 0x5a000000u | ((m & 0xffu) << 16);
+    tab[i][1] = pa_pack(t[0], t[1]);
+    tab[i][2] = pa_pack(t[2], t[3]);
+    res[i][0] = 0xa5000000u | (m & 0xffu);
+    for (u32 k = 0u; k < 4u; k++) res[i][1u + k] = (u32)t[k];
+    res[i][8] = (m & 0x100u) ? 0u : 1u;
+}
+static u32 mode(u32 i) { return (tab[i][0] >> 16) & 0xffu; }
+static u32 *pa_word(u32 a)
+{
+    for (u32 i = 0u; i < 4u; i++) {
+        if (a >= PA_TABLE(i) && a < PA_TABLE(i) + 7u * 4u) return &tab[i][(a - PA_TABLE(i)) / 4u];
+        if (a >= PA_RESULT(i) && a < PA_RESULT(i) + 9u * 4u) return &res[i][(a - PA_RESULT(i)) / 4u];
+    }
+    return NULL;
+}
+static u32 reg(u32 a)
+{
+    const u32 *p = pa_word(a);
+    if (p) return *p;
+    switch (a) {
+    case 0x712070a0u: return (u32)(2u * t_ms) << 16;
+    case 0x712070a4u: return (u32)(2u * t_ms - 3u) & 0xffffu;
+    case 0x71238dacu: return 4u | (cur_nf << 16);
+    case 0x73029db0u: return hold;
+    }
+    return 0u;
+}
+static int s2_cmd(int fd, u32 cmd, u32 a0, u32 a1, u32 a2, u32 a3,
+                  struct odji_rsp *rsp, void *payload, u32 max_len, u32 tmo)
+{
+    (void)fd; (void)a2; (void)a3; (void)tmo;
+    u32 *w = (u32 *)payload;
+    t_ms += 1u;
+    rsp->status = 0u; rsp->len = 0u;
+    switch (cmd) {
+    case CMD_PING: w[0] = (u32)t_ms; rsp->len = 32u; break;
+    case CMD_R32:
+        for (u32 i = 0u; i < a1 && i * 4u < max_len; i++) w[i] = reg(a0 + 4u * i);
+        rsp->len = 4u * a1; break;
+    case CMD_W32: {
+        u32 *p = pa_word(a0);
+        if (p) { *p = a1; pa_writes++; }
+        if (a0 == 0x73029db0u) hold = a1;
+        w[0] = a1; rsp->len = 4u; break;
+    }
+    case CMD_SET_BW: w[0] = a0 << 16; rsp->len = 4u; break;
+    case CMD_TUNE_5G:
+        printf("T %04x\n", a0);
+        if (a0 == cur_nf) { w[0] = cur_nf; w[1] = 0u; rsp->len = 8u; break; }   /* the channel in use */
+        if (hold != 0x7320d040u) { printf("SWITCH WITH HOLD SET\n"); }
+        t_ms += 40u; cur_nf = a0; w[0] = a0; w[1] = 40u; switches++;
+        u32 set = 0u;
+        for (u32 i = 0u; i < 4u; i++) set += mode(i) == 2u || mode(i) == 3u;
+        if ((a1 & ODJI_TUNE_QUAD4R) && set < 2u)
+            for (u32 i = 0u; i < 4u; i++) set_chain(i, measure[i]);
+        for (u32 i = 0u; i < 4u; i++) live[i] = mode(i);
+        rsp->len = 8u; break;
+    }
+    return 0;
+}
+'''
+
+
+def _pa_receiver() -> str:
+    defines = "\n".join(re.findall(r"^#define (?:CMD_(?:PING|R32|W32|TUNE_5G|SET_BW)|ODJI_TUNE_\w+|ODJI_CAP_QUAD|ANT_\w+)\b.*$",
+                                   DAEMON, re.M))
+    helpers = _between(DAEMON, "static char *buf_str(char *p, const char *s)", "static u32 parse_hex(const char *s)")
+    first = _between(DAEMON, "static const u32 k_phy_arg1_ms[]", "/* Release/re-apply the N3")
+    quad = _between(DAEMON, "static u32 ant_in_use(u32 ant)", "/* 10 MHz QUAD4R refused at a cold start")
+    return (PA_RADIO.replace("@DEFINES@", defines) + helpers
+            + _between(DAEMON, "static int g_start_trace;", "\n") + "\n"
+            + _between(DAEMON, "static void start_trace(int fd, const char *step)", "\n}\n") + "\n}\n"
+            + _between(DAEMON, "static void trace_tune(int fd, u32 want, int trc, const u32 *tres)", "\n}\n") + "\n}\n"
+            + _between(DAEMON, "static int l1c_c001_queue_frozen(int fd)\n{", "\n}\n") + "\n}\n"
+            + first
+            + _between(DAEMON, "static void n3_set_slot_hold(int fd, int hold)", "\n}\n") + "\n}\n"
+            + _between(DAEMON, "static int n3_tune_and_clock(int fd, u32 nf)", "\n}\n") + "\n}\n"
+            + quad)
+
+
+def _pa_start(tmp_path: Path, boot: list[int], measure: list[int], first: int) -> dict[str, Any]:
+    """One start: boot modes, n3_tune_and_clock, the stream loop's quad_path_mode_check and antenna, then the
+    revert's quad_path_align_restore."""
+    pragmas = ('#pragma GCC diagnostic ignored "-Wsign-compare"\n'
+               '#if !defined(__clang__)\n#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"\n#endif\n')
+    out = _run(tmp_path, pragmas + _pa_receiver() + r'''
+static void modes(const char *tag, const u32 *m) { printf("%s %u,%u,%u,%u\n", tag, m[0], m[1], m[2], m[3]); }
+int main(void)
+{
+    static const u32 boot[4] = { @BOOT@ }, meas[4] = { @MEASURE@ };
+    for (u32 i = 0u; i < 4u; i++) { set_chain(i, boot[i]); measure[i] = meas[i]; }
+    g_ant_set = ANT_QUAD;
+    g_first_tune = @FIRST@u;
+    int rc = n3_tune_and_clock(3, 0x0a3cu);
+    g_first_tune = 0u;
+    if (!g_quad_pa_checked && ant_in_use(g_ant_set) == ANT_QUAD) quad_path_mode_check(3);
+    u32 tabm[4];
+    for (u32 i = 0u; i < 4u; i++) tabm[i] = mode(i);
+    printf("rc=%d switches=%d hold=%08x moved=%x fallback=%d ant=%u writes=%d\n",
+           rc, switches, hold, g_quad_pa_moved_mask, g_quad_pa_fallback, ant_in_use(g_ant_set), pa_writes);
+    modes("live", live); modes("table", tabm);
+    quad_path_align_restore(3);
+    for (u32 i = 0u; i < 4u; i++) tabm[i] = mode(i);
+    modes("restored", tabm);
+    printf("moved_after_restore=%x\n", g_quad_pa_moved_mask);
+    return 0;
+}'''.replace("@BOOT@", ", ".join(f"{m}u" for m in boot)).replace("@MEASURE@", ", ".join(f"{m}u" for m in measure))
+        .replace("@FIRST@", str(first)))
+    m = re.search(r"rc=(-?\d+) switches=(\d+) hold=(\w+) moved=(\w+) fallback=(\d+) ant=(\d+) writes=(\d+)", out)
+    assert m and "SWITCH WITH HOLD SET" not in out, out
+    grab = lambda tag: [int(x) for x in re.search(rf"^{tag} (\S+)$", out, re.M)[1].split(",")]
+    return {"rc": int(m[1]), "switches": int(m[2]), "hold": int(m[3], 16), "moved": int(m[4], 16),
+            "fallback": int(m[5]), "ant": int(m[6]), "writes": int(m[7]), "tuned": re.findall(r"^T (\w{4})$", out, re.M),
+            "live": grab("live"), "table": grab("table"), "restored": grab("restored"),
+            "moved_after_restore": int(re.search(r"moved_after_restore=(\w+)", out)[1], 16), "out": out}
+
+
+def test_quad_unset_modes_align_after_the_first_tune_and_retune_once(tmp_path: Path) -> None:
+    """Issue 62: 4,4,4,4 before the first tune, 3,3,2,3 after it. Aligned 3 -> 2 after the tune, then two single
+    hops (nf -> aux -> nf), so L1C runs all four chains in mode 2 and the stream starts as QUAD (no DUAL fallback,
+    which would commit a frame and end start_wait). The stop restores the measured modes."""
+    r = _pa_start(tmp_path, [4, 4, 4, 4], [3, 3, 2, 3], first=1)
+    assert r["rc"] == 0 and r["hold"] == 0x7320E040
+    assert r["tuned"] == ["0a3c", "0a3d", "0a3c"] and r["switches"] == 3
+    assert r["live"] == [2, 2, 2, 2] and r["table"] == [2, 2, 2, 2]
+    assert r["moved"] == 0xB and r["fallback"] == 0 and r["ant"] == 6
+    assert "[quad] path modes not set yet (m0..m3=4,4,4,4)" in r["out"]
+    assert "[quad] aligned path modes 3->2 (mask=0xb, was m0..m3=3,3,2,3)" in r["out"]
+    assert "path mode mismatch" not in r["out"]
+    assert r["restored"] == [3, 3, 2, 3] and r["moved_after_restore"] == 0
+
+
+def test_quad_unset_modes_on_an_ordinary_retune_take_one_more_retune(tmp_path: Path) -> None:
+    r = _pa_start(tmp_path, [4, 4, 4, 4], [3, 3, 2, 3], first=0)
+    assert r["rc"] == 0 and r["tuned"] == ["0a3d", "0a3c", "0a3d", "0a3c"]
+    assert r["live"] == [2, 2, 2, 2] and r["fallback"] == 0 and r["ant"] == 6
+    assert r["restored"] == [3, 3, 2, 3]
+
+
+def test_quad_modes_already_set_align_before_the_tune_with_no_extra_hop(tmp_path: Path) -> None:
+    """A unit that boots with modes (3,2,3,3, live-verified 2026-12-21) behaves as before: aligned before the tune."""
+    r = _pa_start(tmp_path, [3, 2, 3, 3], [3, 3, 2, 3], first=1)
+    assert r["rc"] == 0 and r["tuned"] == ["0a3c"] and r["switches"] == 1
+    assert r["live"] == [2, 2, 2, 2] and r["moved"] == 0xD and r["fallback"] == 0 and r["ant"] == 6
+    assert "[quad] aligned path modes 3->2 (mask=0xd, was m0..m3=3,2,3,3)" in r["out"]
+    assert "not set yet" not in r["out"] and "one more" not in r["out"]
+    assert r["restored"] == [3, 2, 3, 3] and r["moved_after_restore"] == 0
+
+
+@pytest.mark.parametrize("measure, live", [
+    ([2, 2, 2, 2], [2, 2, 2, 2]),        # the tune sets aligned modes: nothing to move
+    ([4, 4, 4, 4], [4, 4, 4, 4]),        # still unset after the tune: not judged, and no loop
+])
+def test_quad_unset_modes_that_need_no_move_take_no_extra_hop(tmp_path: Path, measure: list[int], live: list[int]) -> None:
+    r = _pa_start(tmp_path, [4, 4, 4, 4], measure, first=1)
+    assert r["rc"] == 0 and r["tuned"] == ["0a3c"] and r["switches"] == 1
+    assert r["live"] == live and r["moved"] == 0 and r["writes"] == 0
+    assert r["fallback"] == 0 and r["ant"] == 6
+    assert r["out"].count("[quad] path modes not set yet") == (2 if measure[0] == 4 else 1)
+    assert "one more" not in r["out"]
+
+
+def test_quad_unset_modes_that_cannot_move_still_fall_back_to_dual(tmp_path: Path) -> None:
+    """A measured chain whose result is not valid is refused: no extra hop, nothing written, and
+    quad_path_mode_check stays the safety net (DUAL), as before."""
+    r = _pa_start(tmp_path, [4, 4, 4, 4], [3, 0x103, 2, 3], first=1)
+    assert r["rc"] == 0 and r["tuned"] == ["0a3c"] and r["writes"] == 0 and r["moved"] == 0
+    assert "[quad] path align refused ant=1 code=4" in r["out"]
+    assert r["fallback"] == 1 and r["ant"] == 5
 

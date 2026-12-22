@@ -995,17 +995,31 @@ static u32 g_ant_set;
 static u32 g_tune_quad4r;
 static u32 quad4r_wanted(void);
 /* QUAD path modes (sdr/n3_path_align.h): the radio stores each chain's delay as path mode 2 or 3 in byte 2 of
- * PA_TABLE(ant) word 0 (0 RX0, 1 RX1, 2 ANT2, 3 ANT3). Before a QUAD4R tune, quad_path_align() moves any mode-3
- * chains to mode 2 via CMD_R32/CMD_W32 using the same tap-shift and guardrails as sdr/n3_path_align.h (0 hook bytes),
- * and quad_path_align_restore() restores the originals on revert. quad_path_mode_check() stays as the safety net: if
- * a chain's taps cannot be moved safely, QUAD falls back to DUAL. Both flags cleared by n3_tune_and_clock and
- * set-antenna quad. */
+ * PA_TABLE(ant) word 0 (0 RX0, 1 RX1, 2 ANT2, 3 ANT3). Before a QUAD4R tune (and once after it when the table held
+ * no modes yet, issue 62), quad_path_align() moves any mode-3 chains to mode 2 via CMD_R32/CMD_W32 using the same
+ * tap-shift and guardrails as sdr/n3_path_align.h (0 hook bytes), and quad_path_align_restore() restores the
+ * originals on revert. quad_path_mode_check() stays as the safety net: if a chain's taps cannot be moved safely,
+ * QUAD falls back to DUAL. Both flags cleared by n3_tune_and_clock and set-antenna quad. */
 static int g_quad_pa_fallback = 0;
 static int g_quad_pa_checked = 0;
 static u32 g_quad_pa_moved_mask = 0u;
 static u32 g_quad_pa_old[4][PA_WORDS];
 static u32 g_quad_pa_now[4][PA_WORDS];
-static void quad_path_align(int fd);
+/* quad_path_align(): 1 = chains moved 3 -> 2, 0 = nothing to do (aligned, refused, or a failed read/write), and
+ * PA_ALIGN_UNSET = fewer than two chains hold a path mode yet (issue 62: 4,4,4,4 before the first 10 MHz tune). */
+#define PA_ALIGN_UNSET (-1)
+static int quad_path_align(int fd);
+/* 1 when at least two chains hold a path mode (2 or 3). A radio that has not been tuned at 10 MHz since its boot can
+ * read 4,4,4,4: the first tune measures the chains and fills the table (issue 62). */
+static int quad_path_modes_populated(const u32 tab_w0[4])
+{
+    u32 n = 0u;
+    for (u32 i = 0u; i < 4u; i++) {
+        const u32 m = (tab_w0[i] >> 16) & 0xffu;
+        if (m == 2u || m == 3u) n++;
+    }
+    return n >= 2u;
+}
 /* 1 when every chain with a valid mode (2 or 3) has the same one; fewer than two valid modes are not judged. */
 static int quad_path_modes_aligned(const u32 tab_w0[4])
 {
@@ -1043,11 +1057,11 @@ static u32 quad_pa_plan_one(const u32 old_w[PA_WORDS], u32 res_valid, u32 now_w[
 }
 
 /* Wait on the radio's own clock until the hold may open (above). Each wait is checked again
- * against a fresh PING, so a late wake-up on Android moves on to the next window. */
-static void first_tune_gate(int fd)
+ * against a fresh PING, so a late wake-up on Android moves on to the next window. skip: the
+ * windows to let pass first ((g_first_tune - 1) % 3 for the tune itself, 0 for a follow-up hop). */
+static void first_tune_gate(int fd, u32 skip)
 {
     struct odji_rsp rsp;
-    u32 skip = (g_first_tune - 1u) % 3u;
     for (u32 k = 0u; k < 3u; k++) {
         u32 ping[8] = {0};
         if (s2_cmd(fd, CMD_PING, 0, 0, 0, 0, &rsp, ping, sizeof(ping), 500) != 0 || rsp.len < 4u) return;
@@ -1100,7 +1114,14 @@ static void n3_set_slot_hold(int fd, int hold)
  *   -1  USB transport failure
  *   -2  no confirmed switch after three hops
  *   -3  no confirmed switch, and L1C has stopped (its 0xc001 producer stands still):
- *       hopping on cannot help, and only a Sparrow2 reset brings it back (issues 14-16) */
+ *       hopping on cannot help, and only a Sparrow2 reset brings it back (issues 14-16)
+ * QUAD path modes (issue 62): aligned before the tune, since L1C reads PA_TABLE at the switch.
+ * A radio not yet tuned at 10 MHz since its boot can hold no modes (4,4,4,4); the tune measures
+ * them (e.g. 3,3,2,3), so they are aligned once more after it, and if a chain moved, one more
+ * retune lets L1C take the new modes. That retune keeps every rule above: each hop re-holds only
+ * after its own confirmed switch. After a setup it is two single hops (nf -> aux, aux -> nf), each
+ * in its own first_tune_gate window, so the hold is never open across a phy_arg_1; otherwise it
+ * is an ordinary retune (aux, nf). At most one such retune a call. */
 static int n3_tune_and_clock(int fd, u32 nf)
 {
     struct odji_rsp rsp;
@@ -1108,8 +1129,6 @@ static int n3_tune_and_clock(int fd, u32 nf)
     u32 rb = 0u;
     u32 aux = (nf + 1u <= 0x0adfu) ? nf + 1u : nf - 1u;
     int trc = -1;
-    int switched = 0;
-    int halted = 0;
     const int first = g_first_tune != 0u;
     /* A new tune: QUAD again (4R asked for below), and its path modes checked again before the next QUAD stream. */
     g_quad_pa_fallback = 0;
@@ -1118,54 +1137,69 @@ static int n3_tune_and_clock(int fd, u32 nf)
      * chains at the switch, and the hook writes the request word before it (and keeps its ring above L1C's). */
     const u32 ta1 = (g_tune_prearm ? ODJI_TUNE_PA_PREARM : 0u) | (quad4r_wanted() ? ODJI_TUNE_QUAD4R : 0u);
     g_tune_quad4r = (ta1 & ODJI_TUNE_QUAD4R) ? 1u : 0u;
-    if (ta1 & ODJI_TUNE_QUAD4R) quad_path_align(fd);
-    if (first) first_tune_gate(fd);
+    int pa_recheck = (ta1 & ODJI_TUNE_QUAD4R) && quad_path_align(fd) == PA_ALIGN_UNSET;
     if (ta1 & ODJI_TUNE_PA_PREARM) out_str("[sdr] exp_pa_prearm: path alignment armed with the first tune (DUAL, 10 MHz)\n");
-    start_trace(fd, "before tune");
-    n3_set_slot_hold(fd, 0);
-    start_trace(fd, "hold released");
-    s2_cmd(fd, CMD_SET_BW, g_rf_bw, 0, 0, 0, &rsp, &rb, 4u, 3000);
-    start_trace(fd, "bandwidth sent");
-    for (u32 k = 0u; k < 3u; k++) {
-        /* The first tune after a setup hops straight to nf when L1C is on another channel: that
-         * tune is itself a real slot switch (lock ms > 0, the re-hold condition below), and the
-         * one switch applies the new bandwidth, which both slots carry at 10 MHz (at 20 MHz the
-         * hook parks slot 0 on a neighbour, so the switch can only land on slot 1). One hop
-         * keeps the hold open for at most one 480 ms slot change + 35 ms instead of two, which
-         * fits between two of DJI's phy_arg_1 (first_tune_gate). Only when L1C is already on nf,
-         * or its channel can't be read, does it go through the neighbour as before (a tune to
-         * the channel in use returns at once, ms = 0). Ordinary retunes are unchanged. */
-        u32 curw = 0u;
-        const int hop_aux = !first ||
-            s2_cmd(fd, CMD_R32, 0x71238dacu, 1u, 0, 0, &rsp, &curw, 4u, 500) != 0 || rsp.len < 4u ||
-            ((curw >> 16) & 0xffffu) == nf;
-        if (hop_aux) {
+    /* to: this pass's channel, via: the neighbour hop. Pass 0 is the tune; any later pass is the one retune above. */
+    u32 to = nf, passes_left = 0u;
+    for (u32 pass = 0u; ; pass++) {
+        const u32 via = (to == nf) ? aux : nf;
+        int switched = 0;
+        int halted = 0;
+        if (first) first_tune_gate(fd, pass ? 0u : (g_first_tune - 1u) % 3u);
+        start_trace(fd, "before tune");
+        n3_set_slot_hold(fd, 0);
+        start_trace(fd, "hold released");
+        s2_cmd(fd, CMD_SET_BW, g_rf_bw, 0, 0, 0, &rsp, &rb, 4u, 3000);
+        start_trace(fd, "bandwidth sent");
+        for (u32 k = 0u; k < 3u; k++) {
+            /* The first tune after a setup hops straight to nf when L1C is on another channel: that
+             * tune is itself a real slot switch (lock ms > 0, the re-hold condition below), and the
+             * one switch applies the new bandwidth, which both slots carry at 10 MHz (at 20 MHz the
+             * hook parks slot 0 on a neighbour, so the switch can only land on slot 1). One hop
+             * keeps the hold open for at most one 480 ms slot change + 35 ms instead of two, which
+             * fits between two of DJI's phy_arg_1 (first_tune_gate). Only when L1C is already on
+             * this pass's channel (to), or its channel can't be read, does it go through the neighbour
+             * (via) as before (a tune to the channel in use returns at once, ms = 0). Ordinary
+             * retunes are unchanged. */
+            u32 curw = 0u;
+            const int hop_via = !first ||
+                s2_cmd(fd, CMD_R32, 0x71238dacu, 1u, 0, 0, &rsp, &curw, 4u, 500) != 0 || rsp.len < 4u ||
+                ((curw >> 16) & 0xffffu) == to;
+            if (hop_via) {
+                tres[0] = 0u; tres[1] = 0u;
+                int arc = s2_cmd(fd, CMD_TUNE_5G, via, ta1, 0, 0, &rsp, tres, sizeof(tres), 3000);
+                trace_tune(fd, via, arc, tres);
+            }
             tres[0] = 0u; tres[1] = 0u;
-            int arc = s2_cmd(fd, CMD_TUNE_5G, aux, ta1, 0, 0, &rsp, tres, sizeof(tres), 3000);
-            trace_tune(fd, aux, arc, tres);
+            trc = s2_cmd(fd, CMD_TUNE_5G, to, ta1, 0, 0, &rsp, tres, sizeof(tres), 3000);
+            if (trc == 0 && rsp.status == 0u && (tres[0] & 0xffffu) == to && tres[1] > 0u) {
+                switched = 1;
+                break;
+            }
+            trace_tune(fd, to, trc, tres);
+            if (trc != 0) break; /* USB gone: the caller's recovery takes over */
+            if (l1c_c001_queue_frozen(fd) == 2) { halted = 1; break; }
         }
-        tres[0] = 0u; tres[1] = 0u;
-        trc = s2_cmd(fd, CMD_TUNE_5G, nf, ta1, 0, 0, &rsp, tres, sizeof(tres), 3000);
-        if (trc == 0 && rsp.status == 0u && (tres[0] & 0xffffu) == nf && tres[1] > 0u) {
-            switched = 1;
-            break;
+        if (!switched) {
+            out_str("[sdr] tune: no confirmed channel switch; slot hold left released\n");
+            if (halted) {
+                out_str("[sdr] tune: L1C has stopped (0xc001 counters stand still) -> needs a Sparrow2 reset\n");
+                return -3;
+            }
+            return trc != 0 ? -1 : -2;
         }
-        trace_tune(fd, nf, trc, tres);
-        if (trc != 0) break; /* USB gone: the caller's recovery takes over */
-        if (l1c_c001_queue_frozen(fd) == 2) { halted = 1; break; }
+        n3_set_slot_hold(fd, 1);
+        trace_tune(fd, to, trc, tres);
+        start_trace(fd, "held");
+        if (passes_left) { passes_left--; to = nf; continue; }
+        if (!pa_recheck) return 0;
+        pa_recheck = 0;                          /* at most one post-tune alignment a call */
+        if (quad_path_align(fd) != 1) return 0;
+        out_str(first ? "[quad] path modes moved after the tune: one more hop pair (nf -> aux -> nf)\n"
+                      : "[quad] path modes moved after the tune: one more retune\n");
+        to = first ? aux : nf;
+        passes_left = first ? 1u : 0u;
     }
-    if (!switched) {
-        out_str("[sdr] tune: no confirmed channel switch; slot hold left released\n");
-        if (halted) {
-            out_str("[sdr] tune: L1C has stopped (0xc001 counters stand still) -> needs a Sparrow2 reset\n");
-            return -3;
-        }
-        return trc != 0 ? -1 : -2;
-    }
-    n3_set_slot_hold(fd, 1);
-    trace_tune(fd, nf, trc, tres);
-    start_trace(fd, "held");
-    return 0;
 }
 
 /* ---- Read E3T CPU/SoC temperature in Celsius ---- */
@@ -2625,24 +2659,27 @@ static int quad_pa_holds(int fd, u32 ant, const u32 w[PA_WORDS], u32 from, u32 t
     return 1;
 }
 /* Before CMD_TUNE_5G for a 10 MHz QUAD4R tune: align all 4 RX chains to path mode 2 if they landed on mixed
- * modes (2 vs 3) at radio boot. Plans all mode-3 chains before writing any; rolls back on readback mismatch. */
-static void quad_path_align(int fd)
+ * modes (2 vs 3) at radio boot. Plans all mode-3 chains before writing any; rolls back on readback mismatch.
+ * Returns 1 when chains moved, PA_ALIGN_UNSET when the table holds no modes yet (n3_tune_and_clock checks
+ * again after the tune, issue 62), else 0. */
+static int quad_path_align(int fd)
 {
     struct odji_rsp rsp;
     u32 tab[4] = {0};
     for (u32 i = 0u; i < 4u; i++) {
-        if (s2_cmd(fd, CMD_R32, PA_TABLE(i), 1u, 0, 0, &rsp, &tab[i], 4u, 500) != 0 || rsp.len < 4u) return;
+        if (s2_cmd(fd, CMD_R32, PA_TABLE(i), 1u, 0, 0, &rsp, &tab[i], 4u, 500) != 0 || rsp.len < 4u) return 0;
     }
-    if (quad_path_modes_aligned(tab)) {
-        char lb[80], *lp = lb;
-        lp = buf_str(lp, "[quad] path modes aligned (m0..m3=");
+    const int populated = quad_path_modes_populated(tab);
+    if (!populated || quad_path_modes_aligned(tab)) {
+        char lb[96], *lp = lb;
+        lp = buf_str(lp, populated ? "[quad] path modes aligned (m0..m3=" : "[quad] path modes not set yet (m0..m3=");
         for (u32 i = 0u; i < 4u; i++) {
             if (i > 0u) *lp++ = ',';
             lp = buf_s64(lp, (s64)((tab[i] >> 16) & 0xffu));
         }
         lp = buf_str(lp, ")\n");
         out_str(lb);
-        return;
+        return populated ? 0 : PA_ALIGN_UNSET;
     }
     u32 old_w[4][PA_WORDS], now_w[4][PA_WORDS];
     u32 want_mask = 0u;
@@ -2650,7 +2687,7 @@ static void quad_path_align(int fd)
         const u32 m = (tab[i] >> 16) & 0xffu;
         if (m != 3u) continue;
         u32 res_valid = 0u;
-        if (quad_pa_read_chain(fd, i, old_w[i], &res_valid) != 0) return;
+        if (quad_pa_read_chain(fd, i, old_w[i], &res_valid) != 0) return 0;
         const u32 code = quad_pa_plan_one(old_w[i], res_valid, now_w[i]);
         if (code != PA_MOVED) {
             char lb[96], *lp = lb;
@@ -2660,11 +2697,11 @@ static void quad_path_align(int fd)
             lp = buf_u64(lp, code);
             lp = buf_str(lp, "\n");
             out_str(lb);
-            return;
+            return 0;
         }
         want_mask |= (1u << i);
     }
-    if (!want_mask) return;
+    if (!want_mask) return 0;
     u32 written_mask = 0u;
     for (u32 i = 0u; i < 4u; i++) {
         if (!(want_mask & (1u << i))) continue;
@@ -2679,7 +2716,7 @@ static void quad_path_align(int fd)
             lp = buf_u64(lp, i);
             lp = buf_str(lp, ", rolled back\n");
             out_str(lb);
-            return;
+            return 0;
         }
         written_mask |= (1u << i);
     }
@@ -2701,6 +2738,7 @@ static void quad_path_align(int fd)
     }
     lp = buf_str(lp, ")\n");
     out_str(lb);
+    return 1;
 }
 /* Restore any chains moved by quad_path_align() before handing Sparrow2 back to stock DJI digital. */
 static void quad_path_align_restore(int fd)
