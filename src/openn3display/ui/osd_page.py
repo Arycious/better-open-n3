@@ -12,6 +12,7 @@ from .. import flow
 from ..config import StreamConfig
 from ..custom_osd import (
     ANALOG_BOOST_LABELS,
+    BATT_VIEW_LABELS,
     BOX_MODE_LABELS,
     BUILTIN_FONT_STYLES,
     CANVAS_H,
@@ -221,13 +222,18 @@ class OsdPage(Page):
         self.frame_select = Select(self._line(s_in, "HUD-Rahmen", 108), theme, self._set_hud_frame)
         self.frame_select.pack(side="left", fill="x", expand=True)
 
+        self.batt_view_select = Select(self._line(s_in, "Akku-Format", 108), theme, self._set_batt_view)
+        self.batt_view_select.pack(side="left", fill="x", expand=True)
+
         col_row = self._line(s_in, "Farben", 108)
         self.fg_btn = small_button(col_row, theme, f"Text {self.osd.fg_color}", lambda: self._pick_color("fg"))
-        self.fg_btn.pack(side="left", padx=(0, px(8)))
+        self.fg_btn.pack(side="left", padx=(0, px(6)))
         self.acc_btn = small_button(col_row, theme, f"Akzent {self.osd.accent_color}", lambda: self._pick_color("accent"))
-        self.acc_btn.pack(side="left", padx=(0, px(8)))
+        self.acc_btn.pack(side="left", padx=(0, px(6)))
+        self.batt_btn = small_button(col_row, theme, f"Akku {self.osd.batt_color or 'Auto'}", lambda: self._pick_color("batt"))
+        self.batt_btn.pack(side="left", padx=(0, px(6)))
         small_button(col_row, theme, "Alle an", lambda: self._set_all_elements(True)).pack(side="left", padx=(0, px(6)))
-        small_button(col_row, theme, "Reset Preset", lambda: self._apply_preset(str(self.osd.preset))).pack(side="left")
+        small_button(col_row, theme, "Reset", lambda: self._apply_preset(str(self.osd.preset))).pack(side="left")
 
         # ---- Card 3: Field Phone Live-Stream (Standalone On-Goggles WebServer) ----
         self.field_card, f_in = self._panel()
@@ -318,14 +324,40 @@ class OsdPage(Page):
 
     def _update_preview_font_family(self) -> None:
         src = self.osd.font_source
-        if src == "cyber_mono":
-            self._preview_family = "Consolas"
-        elif src == "racing_bold":
-            self._preview_family = "Bahnschrift"
-        elif src == "military_hud":
-            self._preview_family = "Lucida Console"
-        elif src == "arcade_pixel":
-            self._preview_family = "Courier New"
+        preview_map = {
+            "cyber_rog": "ROG Fonts",
+            "digital_lcd": "Consolas",
+            "ocr_avionics": "OCR A Extended",
+            "agency_race": "Agency FB",
+            "agency_turbo": "Agency FB",
+            "din_autobahn": "Bahnschrift",
+            "racing_bold": "Bahnschrift",
+            "rubik_modern": "Rubik",
+            "rubik_speed": "Rubik",
+            "eras_moto": "Eras Bold ITC",
+            "military_stencil": "Stencil",
+            "military_hud": "Lucida Console",
+            "cyber_mono": "Cascadia Mono",
+            "cinema_gothic": "Century Gothic",
+            "impact_static": "Impact",
+            "whoop_round": "Arial Rounded MT Bold",
+            "arcade_pixel": "Courier New",
+            "arcade_turbo": "Courier New",
+            "dot_matrix": "Courier New",
+            "cyber_scanline": "Agency FB",
+            "circuit_trace": "OCR A Extended",
+            "holo_wireframe": "Impact",
+            "glitch_shatter": "ROG Fonts",
+            "alien_geometric": "OCR A Extended",
+            "crystal_shard": "Courier New",
+            "quantum_barcode": "Impact",
+            "origami_shard": "ROG Fonts",
+            "neural_starmap": "OCR A Extended",
+            "monolith_rune": "OCR A Extended",
+            "sonar_ripple": "Impact",
+        }
+        if src in preview_map:
+            self._preview_family = preview_map[src]
         elif self._compiled_font is not None:
             self._preview_family = self._compiled_font.family_name or "Segoe UI"
         else:
@@ -352,9 +384,11 @@ class OsdPage(Page):
         self.box_select.show([(str(k), lbl) for k, lbl in BOX_MODE_LABELS], str(self.osd.box_mode))
         self.reticle_select.show([(str(k), lbl) for k, lbl in RETICLE_LABELS], str(self.osd.reticle))
         self.frame_select.show([(str(k), lbl) for k, lbl in HUD_FRAME_LABELS], str(self.osd.hud_frame))
+        self.batt_view_select.show([(str(k), lbl) for k, lbl in BATT_VIEW_LABELS], str(self.osd.batt_view))
 
         self.fg_btn.update_button(text=f"Text {self.osd.fg_color}")
         self.acc_btn.update_button(text=f"Akzent {self.osd.accent_color}")
+        self.batt_btn.update_button(text=f"Akku {self.osd.batt_color or 'Auto'}")
 
         el_opts = [
             (k, f"{'●' if self.osd.elements[k].on else '○'}  {ELEMENT_LABELS[k]}")
@@ -474,13 +508,25 @@ class OsdPage(Page):
         self._persist_local()
         self._refresh_controls()
 
+    def _set_batt_view(self, val: str) -> None:
+        self.osd.batt_view = max(0, min(3, int(val)))
+        self.osd.mode = OSD_MODE_CUSTOM
+        self._persist_local()
+        self._refresh_controls()
+
     def _pick_color(self, which: str) -> None:
-        initial = self.osd.fg_color if which == "fg" else self.osd.accent_color
+        initial = (
+            self.osd.fg_color if which == "fg"
+            else (self.osd.batt_color or "#FF802A") if which == "batt"
+            else self.osd.accent_color
+        )
         _, hex_col = colorchooser.askcolor(color=initial, parent=self, title="OSD-Farbe wählen")
         if not hex_col:
             return
         if which == "fg":
             self.osd.fg_color = hex_col.upper()
+        elif which == "batt":
+            self.osd.batt_color = hex_col.upper()
         else:
             self.osd.accent_color = hex_col.upper()
         self.osd.mode = OSD_MODE_CUSTOM
@@ -669,6 +715,135 @@ class OsdPage(Page):
                 _, py_line = self._to_canvas(0, uy)
                 c.create_line(24, py_line, 52, py_line, fill=acc, width=2)
                 c.create_line(w - 52, py_line, w - 24, py_line, fill=acc, width=2)
+        elif rt == 7:  # NERV Monolith Lock
+            for sx, sy in ((-1, -1), (1, -1), (-1, 1), (1, 1)):
+                c.create_line(cx + sx * 22, cy + sy * 12, cx + sx * 12, cy + sy * 12, fill=acc, width=3)
+                c.create_line(cx + sx * 22, cy + sy * 12, cx + sx * 22, cy + sy * 5, fill=fg, width=1)
+            c.create_line(cx - 10, cy, cx - 4, cy, fill=fg, width=1)
+            c.create_line(cx + 4, cy, cx + 10, cy, fill=fg, width=1)
+            c.create_rectangle(cx - 2, cy - 1, cx + 2, cy + 1, fill=acc, outline="")
+        elif rt == 8:  # Cyber Diamond
+            c.create_polygon(cx, cy - 10, cx + 10, cy, cx, cy + 10, cx - 10, cy, outline=acc, fill="", width=2)
+            c.create_line(cx - 18, cy, cx - 12, cy, fill=fg, width=1)
+            c.create_line(cx + 12, cy, cx + 18, cy, fill=fg, width=1)
+            c.create_oval(cx - 1, cy - 1, cx + 1, cy + 1, fill=fg, outline="")
+        elif rt == 9:  # X-Wing Tactical
+            for sx, sy in ((-1, -1), (1, -1), (-1, 1), (1, 1)):
+                c.create_line(cx + sx * 4, cy + sy * 4, cx + sx * 12, cy + sy * 12, fill=acc, width=2)
+            c.create_oval(cx - 1, cy - 1, cx + 1, cy + 1, fill=fg, outline="")
+        elif rt == 10:  # Hex-Lock
+            c.create_polygon(
+                cx - 14, cy - 6, cx - 7, cy - 13, cx + 7, cy - 13, cx + 14, cy - 6,
+                cx + 14, cy + 6, cx + 7, cy + 13, cx - 7, cy + 13, cx - 14, cy + 6,
+                outline=acc, fill="", width=2,
+            )
+            c.create_oval(cx - 1, cy - 1, cx + 1, cy + 1, fill=fg, outline="")
+        elif rt == 11:  # Sniper Chevron
+            c.create_line(cx - 9, cy + 9, cx, cy, cx + 9, cy + 9, fill=acc, width=2)
+            c.create_oval(cx - 1, cy + 8, cx + 1, cy + 10, fill=fg, outline="")
+            c.create_oval(cx - 1, cy + 14, cx + 1, cy + 16, fill=fg, outline="")
+        elif rt == 12:  # Orbital Glitch Cross
+            c.create_line(cx - 16, cy - 2, cx - 6, cy - 2, fill=acc, width=2)
+            c.create_line(cx + 6, cy + 2, cx + 16, cy + 2, fill=acc, width=2)
+            c.create_line(cx - 1, cy - 14, cx - 1, cy - 6, fill=fg, width=2)
+            c.create_line(cx + 1, cy + 6, cx + 1, cy + 14, fill=fg, width=2)
+            c.create_oval(cx - 1, cy - 1, cx + 1, cy + 1, fill=acc, outline="")
+        elif rt == 13:  # NERV Delta
+            c.create_polygon(cx - 12, cy - 8, cx + 12, cy - 8, cx, cy + 10, outline=acc, fill="", width=2)
+            c.create_oval(cx - 1, cy - 2, cx + 1, cy, fill=fg, outline="")
+        elif rt == 14:  # Stealth Wing W
+            c.create_line(cx - 24, cy, cx - 14, cy, cx - 7, cy + 7, cx, cy, cx + 7, cy + 7, cx + 14, cy, cx + 24, cy, fill=acc, width=2)
+        elif rt == 15:  # Double Concentric
+            c.create_oval(cx - 12, cy - 12, cx + 12, cy + 12, outline=acc, width=2, dash=(6, 4))
+            c.create_oval(cx - 6, cy - 6, cx + 6, cy + 6, outline=fg, width=1)
+        elif rt == 16:  # Cyber Target Scope
+            c.create_line(cx - 20, cy, cx - 4, cy, fill=fg, width=1)
+            c.create_line(cx + 4, cy, cx + 20, cy, fill=fg, width=1)
+            c.create_line(cx, cy - 16, cx, cy - 4, fill=fg, width=1)
+            c.create_line(cx, cy + 4, cx, cy + 16, fill=fg, width=1)
+            for t in (8, 15):
+                c.create_line(cx - t, cy - 3, cx - t, cy + 3, fill=acc, width=1)
+                c.create_line(cx + t, cy - 3, cx + t, cy + 3, fill=acc, width=1)
+        elif rt == 17:  # Alien Eye
+            c.create_oval(cx - 12, cy - 7, cx + 12, cy + 7, outline=acc, width=2)
+            c.create_line(cx, cy - 5, cx, cy + 5, fill=fg, width=2)
+        elif rt == 18:  # Twin Vertical Bars
+            c.create_line(cx - 12, cy - 10, cx - 12, cy + 10, fill=acc, width=2)
+            c.create_line(cx + 12, cy - 10, cx + 12, cy + 10, fill=acc, width=2)
+            c.create_oval(cx - 2, cy - 2, cx + 2, cy + 2, fill=acc, outline="")
+        elif rt == 19:  # Tri-Star Y
+            c.create_line(cx, cy - 14, cx, cy - 4, fill=acc, width=2)
+            c.create_line(cx - 4, cy + 3, cx - 12, cy + 9, fill=acc, width=2)
+            c.create_line(cx + 4, cy + 3, cx + 12, cy + 9, fill=acc, width=2)
+            c.create_oval(cx - 1, cy - 1, cx + 1, cy + 1, fill=fg, outline="")
+        elif rt == 20:  # Predator Tri-Laser
+            for dx, dy in ((0, -8), (-8, 5), (8, 5)):
+                c.create_oval(cx + dx - 2, cy + dy - 2, cx + dx + 2, cy + dy + 2, fill=acc, outline="")
+        elif rt == 21:  # Quantum Corner Shards
+            for sx, sy in ((-1, -1), (1, -1), (-1, 1), (1, 1)):
+                c.create_polygon(cx + sx * 14, cy + sy * 10, cx + sx * 6, cy + sy * 10, cx + sx * 14, cy + sy * 4, fill=acc, outline="")
+        elif rt == 22:  # Horizon Artificial Bar
+            c.create_line(cx - 32, cy, cx - 8, cy, fill=acc, width=2)
+            c.create_line(cx + 8, cy, cx + 32, cy, fill=acc, width=2)
+            c.create_oval(cx - 2, cy - 2, cx + 2, cy + 2, fill=fg, outline="")
+        elif rt == 23:  # Cyber Octagon
+            c.create_polygon(
+                cx - 6, cy - 13, cx + 6, cy - 13, cx + 13, cy - 6, cx + 13, cy + 6,
+                cx + 6, cy + 13, cx - 6, cy + 13, cx - 13, cy + 6, cx - 13, cy - 6,
+                outline=acc, fill="", width=2,
+            )
+            c.create_oval(cx - 1, cy - 1, cx + 1, cy + 1, fill=acc, outline="")
+        elif rt == 24:  # Pulse Wave
+            c.create_line(cx - 22, cy, cx - 10, cy, cx - 5, cy - 4, cx - 2, cy + 4, cx + 1, cy - 8, cx + 5, cy + 4, cx + 9, cy, cx + 22, cy, fill=acc, width=2)
+        elif rt == 25:  # Starburst Micro
+            for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                c.create_line(cx + dx * 5, cy + dy * 5, cx + dx * 12, cy + dy * 12, fill=acc, width=2)
+            for dx, dy in ((1, 1), (-1, 1), (1, -1), (-1, -1)):
+                c.create_line(cx + dx * 4, cy + dy * 4, cx + dx * 9, cy + dy * 9, fill=fg, width=1)
+        elif rt == 26:  # Glitch Matrix
+            c.create_rectangle(cx - 18, cy - 8, cx - 11, cy - 5, fill=acc, outline="")
+            c.create_rectangle(cx - 15, cy + 5, cx - 9, cy + 8, fill=fg, outline="")
+            c.create_rectangle(cx + 11, cy - 8, cx + 18, cy - 5, fill=acc, outline="")
+            c.create_rectangle(cx + 9, cy + 5, cx + 15, cy + 8, fill=fg, outline="")
+        elif rt == 27:  # Zero-Void Ring
+            c.create_oval(cx - 5, cy - 5, cx + 5, cy + 5, outline=acc, width=2)
+        elif rt == 28:  # Needle Cross
+            c.create_line(cx - 18, cy, cx - 5, cy, fill=fg, width=1)
+            c.create_line(cx + 5, cy, cx + 18, cy, fill=fg, width=1)
+            c.create_line(cx, cy - 15, cx, cy - 5, fill=fg, width=1)
+            c.create_line(cx, cy + 5, cx, cy + 15, fill=fg, width=1)
+            c.create_oval(cx - 2, cy - 2, cx + 2, cy + 2, fill=acc, outline="")
+        elif rt == 29:  # Horizon Dash
+            c.create_line(cx - 24, cy, cx - 6, cy, fill=fg, width=2)
+            c.create_line(cx + 6, cy, cx + 24, cy, fill=fg, width=2)
+            c.create_oval(cx - 2, cy - 2, cx + 2, cy + 2, fill=acc, outline="")
+        elif rt == 30:  # Lightning Zacken
+            c.create_line(cx - 24, cy, cx - 16, cy, cx - 12, cy + 4, cx - 9, cy - 4, cx - 5, cy, fill=fg, width=1)
+            c.create_line(cx + 5, cy, cx + 9, cy - 4, cx + 12, cy + 4, cx + 16, cy, cx + 24, cy, fill=fg, width=1)
+            c.create_oval(cx - 2, cy - 2, cx + 2, cy + 2, fill=acc, outline="")
+        elif rt == 31:  # Spike Cross
+            c.create_line(cx - 20, cy, cx - 5, cy, fill=fg, width=1)
+            c.create_line(cx + 5, cy, cx + 20, cy, fill=fg, width=1)
+            c.create_line(cx, cy - 13, cx, cy - 5, fill=fg, width=1)
+            c.create_line(cx, cy + 5, cx, cy + 13, fill=fg, width=1)
+            c.create_line(cx - 20, cy - 4, cx - 15, cy, cx - 20, cy + 4, fill=acc, width=1)
+            c.create_line(cx + 20, cy - 4, cx + 15, cy, cx + 20, cy + 4, fill=acc, width=1)
+            c.create_oval(cx - 2, cy - 2, cx + 2, cy + 2, fill=acc, outline="")
+        elif rt == 32:  # T-Blade Horizon + 2 upper-outer vertical bars
+            c.create_line(cx - 22, cy, cx - 5, cy, fill=fg, width=1)
+            c.create_line(cx + 5, cy, cx + 22, cy, fill=fg, width=1)
+            c.create_line(cx, cy + 5, cx, cy + 13, fill=fg, width=1)
+            c.create_line(cx - 22, cy, cx - 22, cy + 4, fill=acc, width=1)
+            c.create_line(cx + 22, cy, cx + 22, cy + 4, fill=acc, width=1)
+            c.create_line(cx - 46, cy - 34, cx - 46, cy - 6, fill=fg, width=1)
+            c.create_line(cx + 46, cy - 34, cx + 46, cy - 6, fill=fg, width=1)
+            c.create_oval(cx - 2, cy - 2, cx + 2, cy + 2, fill=acc, outline="")
+        elif rt == 33:  # Razor Fang
+            c.create_line(cx - 16, cy - 4, cx - 6, cy, cx - 16, cy + 4, fill=fg, width=1)
+            c.create_line(cx + 16, cy - 4, cx + 6, cy, cx + 16, cy + 4, fill=fg, width=1)
+            c.create_line(cx - 24, cy, cx - 12, cy, fill=acc, width=1)
+            c.create_line(cx + 12, cy, cx + 24, cy, fill=acc, width=1)
+            c.create_oval(cx - 2, cy - 2, cx + 2, cy + 2, fill=acc, outline="")
 
         # Draw each active OSD Element
         f_sizes = {UI_SMALL: 9, UI_TEXT: 11, UI_LARGE: 14}
@@ -681,10 +856,20 @@ class OsdPage(Page):
                 sample = self.osd.callsign or "PILOT"
             elif key == "craft":
                 sample = self.osd.craft or "N3 FPV"
+            elif key == "batt":
+                sample = (
+                    "7.9V 3.95V/C" if self.osd.batt_view == 1
+                    else "3.95V/C 82%" if self.osd.batt_view == 2
+                    else "7.9V 3.95/C 82%" if self.osd.batt_view == 3
+                    else "7.9V 82%"
+                )
             text_str = f"{lbl} {sample}".strip() if lbl else sample
             val_col = (
                 self.osd.warn_color if key == "rec"
-                else ("#4CC38A" if key == "stream" else (acc if key in ("craft", "ant", "bars") else fg))
+                else ("#4CC38A" if key == "stream" else (
+                    (self.osd.batt_color or fg) if key == "batt"
+                    else (acc if key in ("craft", "ant", "bars") else fg)
+                ))
             )
             fnt = (self._preview_family, f_sizes.get(el.size, 11), "bold")
             px_x, px_y = self._to_canvas(el.x, el.y)

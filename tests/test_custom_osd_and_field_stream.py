@@ -88,13 +88,24 @@ def test_custom_font_compilers_arcade_mcm_and_ttf(tmp_path: Path) -> None:
     assert ok, msg
     assert arcade.word_count > 100
 
-    # 2. Built-in styles
+    # 2. All 30 built-in styles compile cleanly, stay <= 256 KB upload cap, and are visually distinct
+    from openn3display.custom_osd import BUILTIN_FONT_STYLES
+    import hashlib
+
     assert compile_builtin_font("default") is None
-    for style_id in ("cyber_mono", "racing_bold", "military_hud", "arcade_pixel"):
+    seen_hashes: dict[str, str] = {}
+    custom_styles = [sid for sid, _ in BUILTIN_FONT_STYLES if sid != "default"]
+    assert len(custom_styles) == 30
+    for style_id in custom_styles:
         pack = compile_builtin_font(style_id)
         assert pack is not None
         ok_b, msg_b = validate_n3fn_bytes(pack.data)
         assert ok_b, f"{style_id}: {msg_b}"
+        assert len(pack.data) <= 262144, f"{style_id} exceeds 256 KB upload cap ({len(pack.data)} B)"
+        if sys.platform == "win32":
+            digest = hashlib.sha256(pack.data).hexdigest()
+            assert digest not in seen_hashes, f"{style_id} collides with {seen_hashes[digest]}"
+            seen_hashes[digest] = style_id
 
     # 3. Betaflight / INAV MAX7456 .mcm file
     mcm_file = tmp_path / "betaflight_bold.mcm"

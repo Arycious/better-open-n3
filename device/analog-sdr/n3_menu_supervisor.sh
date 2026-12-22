@@ -278,6 +278,32 @@ pid_is_menu_sup() {
     return 0
 }
 
+# Bring up USB-Host Ethernet/Tethering (usb0/eth0 for D-Link DWR-932, MiFi hotspots & USB-C Ethernet)
+# via BusyBox udhcpc, falling back to 192.168.60.2/24 if no upstream DHCP exists (direct adapter).
+# Runs in start_dji_system (cold boot) or dji_services helper (post-install), never in u:r:su:s0
+# where SELinux denies net_raw / nlmsg_write on udhcpc/ifconfig.
+ensure_usb_host_net_direct() {
+    for nif in usb0 eth0; do
+        [ -d "/sys/class/net/$nif" ] || continue
+        ip link set "$nif" up 2>/dev/null || ifconfig "$nif" up 2>/dev/null || true
+        cur_ip="$(ip addr show dev "$nif" 2>/dev/null | sed -n 's/.*inet \([0-9.]*\).*/\1/p' | head -n 1)"
+        if [ -n "$cur_ip" ] && [ "$cur_ip" != "192.168.60.2" ]; then
+            continue
+        fi
+        # Use /vendor/odji_n3_analog_disp as the udhcpc -s handler (u:object_r:vendor_file:s0,
+        # SELinux-executable from start_dji_system and dji_services, zero /data exec denials!).
+        dhcp_cb="/vendor/odji_n3_analog_disp"
+        [ -x "$dhcp_cb" ] || dhcp_cb="$ANALOG_HOME/n3_analog_disp"
+        if [ -x /sbin/busybox ] && [ -x "$dhcp_cb" ]; then
+            /sbin/busybox udhcpc -i "$nif" -n -q -t 6 -T 1 -s "$dhcp_cb" >/dev/null 2>&1 || true
+        fi
+        if ! ip addr show dev "$nif" 2>/dev/null | grep -q 'inet '; then
+            ifconfig "$nif" 192.168.60.2 netmask 255.255.255.0 up 2>/dev/null ||
+                ip addr replace 192.168.60.2/24 dev "$nif" 2>/dev/null || true
+        fi
+    done
+}
+
 # ---- Role 1: dji_services helper (owns ONLY dji_glasses stop/start) ----
 if [ "$1" = "helper" ]; then
     PIDFILE="$RUN_DIR/menu_helper.pid"
@@ -314,6 +340,9 @@ if [ "$1" = "helper" ]; then
         elif [ -f "$RUN_DIR/media_tap_start" ]; then
             rm -f "$RUN_DIR/media_tap_start"
             ensure_media_tap
+        elif [ -f "$RUN_DIR/usb_net_up" ]; then
+            rm -f "$RUN_DIR/usb_net_up"
+            ensure_usb_host_net_direct
         fi
         sleep 0.25
     done
@@ -376,27 +405,18 @@ case "$ctx" in
         ;;
 esac
 
-# Bring up USB-Host Ethernet/Tethering (usb0/eth0 for Motorola One & USB-C Ethernet adapters)
-# via BusyBox udhcpc, falling back to 192.168.60.2/24 if no upstream DHCP exists (direct adapter).
 ensure_usb_host_net() {
-    for nif in usb0 eth0; do
-        [ -d "/sys/class/net/$nif" ] || continue
-        ip link set "$nif" up 2>/dev/null || ifconfig "$nif" up 2>/dev/null || true
-        if ip addr show dev "$nif" 2>/dev/null | grep -q 'inet '; then
-            continue
-        fi
-        if [ ! -x "$RUN_DIR/n3_udhcpc.sh" ]; then
-            printf '#!/system/bin/sh\n[ "$1" = bound ] || [ "$1" = renew ] || exit 0\nifconfig "$interface" "$ip" netmask "${subnet:-255.255.255.0}" up 2>/dev/null || ip addr replace "$ip/24" dev "$interface" 2>/dev/null\n' > "$RUN_DIR/n3_udhcpc.sh"
-            chmod 755 "$RUN_DIR/n3_udhcpc.sh" 2>/dev/null || true
-        fi
-        if [ -x /sbin/busybox ]; then
-            /sbin/busybox udhcpc -i "$nif" -n -q -t 4 -T 1 -s "$RUN_DIR/n3_udhcpc.sh" >/dev/null 2>&1 || true
-        fi
-        if ! ip addr show dev "$nif" 2>/dev/null | grep -q 'inet '; then
-            ifconfig "$nif" 192.168.60.2 netmask 255.255.255.0 up 2>/dev/null ||
-                ip addr replace 192.168.60.2/24 dev "$nif" 2>/dev/null || true
-        fi
-    done
+    [ -d /sys/class/net/usb0 ] || [ -d /sys/class/net/eth0 ] || return 0
+    sctx="$(cat /proc/self/attr/current 2>/dev/null || true)"
+    case "$sctx" in
+        *":su:"*)
+            if [ -f "$RUN_DIR/menu_helper.pid" ]; then
+                echo 1 > "$RUN_DIR/usb_net_up" 2>/dev/null || true
+                return 0
+            fi
+            ;;
+    esac
+    ensure_usb_host_net_direct
 }
 
 # Keep USB-C RNDIS/Host Plug & Play and standalone screen-stream daemon (`--field-stream`)

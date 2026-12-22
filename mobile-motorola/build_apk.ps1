@@ -74,7 +74,7 @@ if (Test-Path $ResDir) {
     $CompiledRes = @($ResZip)
 }
 $UnsignedApk = Join-Path $OutDir "unsigned.apk"
-& $Aapt2 link --manifest (Join-Path $Root "AndroidManifest.xml") -I $AndroidJar -o $UnsignedApk --min-sdk-version 26 --target-sdk-version 29 @CompiledRes
+& $Aapt2 link --manifest (Join-Path $Root "AndroidManifest.xml") -I $AndroidJar -o $UnsignedApk --min-sdk-version 26 --target-sdk-version 34 @CompiledRes
 if ($LASTEXITCODE -ne 0) { throw "aapt2 link failed" }
 
 Write-Host "2. Compiling Java 8 bytecode..."

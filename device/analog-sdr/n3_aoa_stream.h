@@ -109,6 +109,7 @@ typedef struct {
     uint64_t next_status_us;
     uint64_t backoff_until_us;
     int connected;
+    uint64_t next_msw_us;
     char dev_name[32];
 } n3_aoa_link;
 
@@ -218,8 +219,70 @@ static void n3_aoa_try_unbind_driver(const char *dev_name)
     }
 }
 
-/* Probe /sys/bus/usb/devices for an Android Open Accessory device (18d1:2d00..2d05).
- * Returns 1 when connected and ready to stream, 0 otherwise. */
+static int n3_usb_is_modeswitch_cdrom(unsigned long vid_v, unsigned long pid_v)
+{
+    /* Verified D-Link DWR-932 (2001:ac03 -> 2001:7e41 RNDIS) and sibling D-Link RNDIS CD-ROMs */
+    if (vid_v == 0x2001ul &&
+        (pid_v == 0xac03ul || pid_v == 0xa407ul || pid_v == 0xa706ul ||
+         pid_v == 0xa707ul || pid_v == 0xa80bul || pid_v == 0xab00ul)) {
+        return 1;
+    }
+    return 0;
+}
+
+/* Send standard 31-byte USB Mass Storage BOT SCSI START STOP UNIT (Eject) to switch
+ * mobile Wi-Fi hotspots like D-Link DWR-932 (2001:ac03) from virtual CD-ROM to RNDIS (usb0). */
+static void n3_usb_modeswitch_cdrom(const char *dev_name, int bus, int dev)
+{
+    char usb_node[64];
+    snprintf(usb_node, sizeof usb_node, "/dev/bus/usb/%03d/%03d", bus, dev);
+    int fd = open(usb_node, O_RDWR | O_CLOEXEC);
+    if (fd < 0) return;
+
+    struct usbdevfs_ioctl dis;
+    memset(&dis, 0, sizeof dis);
+    dis.ifno = 0;
+    dis.ioctl_code = USBDEVFS_DISCONNECT;
+    if (ioctl(fd, USBDEVFS_IOCTL, &dis) < 0 && errno != ENODATA) {
+        char ifname[48];
+        snprintf(ifname, sizeof ifname, "%s:1.0", dev_name);
+        int ufd = open("/sys/bus/usb/drivers/usb-storage/unbind", O_WRONLY | O_CLOEXEC);
+        if (ufd >= 0) {
+            (void)write(ufd, ifname, strlen(ifname));
+            close(ufd);
+        }
+    }
+
+    int iface = 0;
+    if (ioctl(fd, USBDEVFS_CLAIMINTERFACE, &iface) == 0) {
+        unsigned ep_out = n3_aoa_find_bulk_out_ep(dev_name);
+        static const uint8_t cbw_eject[31] = {
+            0x55, 0x53, 0x42, 0x43, /* "USBC" */
+            0x12, 0x34, 0x56, 0x78, /* tag */
+            0x00, 0x00, 0x00, 0x00, /* transfer length = 0 */
+            0x00,                   /* flags = OUT */
+            0x00,                   /* LUN 0 */
+            0x06,                   /* CDB length = 6 */
+            0x1B, 0x00, 0x00, 0x00, 0x02, 0x00, /* SCSI START STOP UNIT: Eject */
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+        };
+        uint8_t buf[31];
+        memcpy(buf, cbw_eject, sizeof buf);
+        struct usbdevfs_bulktransfer bt;
+        memset(&bt, 0, sizeof bt);
+        bt.ep = ep_out;
+        bt.len = sizeof buf;
+        bt.timeout = 1000u;
+        bt.data = buf;
+        (void)ioctl(fd, USBDEVFS_BULK, &bt);
+        (void)ioctl(fd, USBDEVFS_RELEASEINTERFACE, &iface);
+    }
+    close(fd);
+}
+
+/* Probe /sys/bus/usb/devices for an Android Open Accessory device (18d1:2d00..2d05)
+ * or a mobile Wi-Fi hotspot in virtual CD-ROM mode (e.g. D-Link DWR-932 2001:ac03 -> RNDIS).
+ * Returns 1 when an Android AOA device is connected and ready to stream, 0 otherwise. */
 static int n3_aoa_poll_connect(n3_aoa_link *a, uint64_t now_us)
 {
     if (!a) return 0;
@@ -249,12 +312,28 @@ static int n3_aoa_poll_connect(n3_aoa_link *a, uint64_t now_us)
         if (de->d_name[0] == '.' || strchr(de->d_name, ':') != NULL) continue;
         snprintf(path, sizeof path, "/sys/bus/usb/devices/%s/idVendor", de->d_name);
         if (n3_aoa_read_sysfs_str(path, vid, sizeof vid) <= 0) continue;
-        if (strcasecmp(vid, "18d1") != 0) continue;
+        unsigned long vid_v = strtoul(vid, NULL, 16);
 
         snprintf(path, sizeof path, "/sys/bus/usb/devices/%s/idProduct", de->d_name);
         if (n3_aoa_read_sysfs_str(path, pid, sizeof pid) <= 0) continue;
         unsigned long pid_v = strtoul(pid, NULL, 16);
-        if (pid_v < 0x2d00ul || pid_v > 0x2d05ul) continue;
+
+        if (n3_usb_is_modeswitch_cdrom(vid_v, pid_v)) {
+            if (now_us >= a->next_msw_us) {
+                snprintf(path, sizeof path, "/sys/bus/usb/devices/%s/busnum", de->d_name);
+                if (n3_aoa_read_sysfs_str(path, bus_s, sizeof bus_s) <= 0) continue;
+                snprintf(path, sizeof path, "/sys/bus/usb/devices/%s/devnum", de->d_name);
+                if (n3_aoa_read_sysfs_str(path, dev_s, sizeof dev_s) <= 0) continue;
+                int bus = atoi(bus_s), dev = atoi(dev_s);
+                if (bus > 0 && dev > 0) {
+                    a->next_msw_us = now_us + 3000000ULL;
+                    n3_usb_modeswitch_cdrom(de->d_name, bus, dev);
+                }
+            }
+            continue;
+        }
+
+        if (vid_v != 0x18d1ul || pid_v < 0x2d00ul || pid_v > 0x2d05ul) continue;
 
         snprintf(path, sizeof path, "/sys/bus/usb/devices/%s/busnum", de->d_name);
         if (n3_aoa_read_sysfs_str(path, bus_s, sizeof bus_s) <= 0) continue;

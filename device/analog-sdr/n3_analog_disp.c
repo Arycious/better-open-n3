@@ -1447,6 +1447,9 @@ static ui_view ui_now(input_ctl_t *ic, const sdr_shm3_t *shm, uint64_t frame_age
 
 int main(int argc, char **argv)
 {
+    if (argc >= 2 && (!strcmp(argv[1], "bound") || !strcmp(argv[1], "renew") ||
+                      !strcmp(argv[1], "deconfig") || !strcmp(argv[1], "leasefail") || !strcmp(argv[1], "nak")))
+        _exit(n3_udhcpc_hook_main(argv[1]));
     if (argc >= 2 && !strcmp(argv[1], "--field-stream"))
         _exit(n3_field_stream_cli_main(argc, argv));
     if (argc == 2 && !strcmp(argv[1], "--avc-test"))

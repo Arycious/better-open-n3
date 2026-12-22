@@ -64,6 +64,7 @@ Neither PC streaming nor basic Analog requires `/system` writes. To use Analog a
 - **Works in BOTH flight modes:** Native **DJI O4 Digital** (Air Unit video + DJI OSD/Menu via zero-stall Dual-SHM tap) **and** **5.8 GHz Analog FPV**.
 - **Zero-Tap Android Plug & Play ([mobile-motorola/](mobile-motorola/README.md)):** Install `OpenN3Field-Android.apk` from Releases and plug your Goggles N3 into any Android 8.0+ phone over USB-C. The app auto-launches over **480 Mbps USB-AOA** (no USB-Tethering required!) and displays the goggles feed fullscreen (< 15 ms).
 - **Watch on iPhone Safari simultaneously:** Enable the Wi-Fi Hotspot on the Android phone and open `http://192.168.43.1:8080` (shown in the app's blue bar) in **iPhone Safari** — zero iOS app install required.
+- **Direct Mobile Wi-Fi Hotspot (e.g. D-Link DWR-932, up to 4 phones at once):** Plug a supported USB RNDIS mobile Wi-Fi hotspot directly into the Goggles N3 (built-in auto-modeswitch for D-Link `2001:ac03` → `2001:7e41` + automatic DHCP + hot-plug mDNS) and open **`http://view.local`** (or `http://view.local:8080` / `http://n3.local:8080`) on any iPhone, Android, or tablet connected to the hotspot Wi-Fi!
 - **Watch on Windows PC:** Plug Goggles N3 into your PC and open `http://192.168.60.2:8080` in any browser.
 - **Battery friendly:** `0.00%` idle CPU (`poll()` deep sleep) whenever no viewer is connected; toggleable anytime in **Settings > Analog > Stream screen** on the goggles.
 

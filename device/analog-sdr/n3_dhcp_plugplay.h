@@ -281,7 +281,8 @@ static int n3_mdns_match_host(const uint8_t *pkt, size_t len, size_t *after_qnam
         if (lab == 0) {
             host[hp] = '\0';
             *after_qname = pos;
-            return !strcmp(host, "n3.local") || !strcmp(host, "openn3.local") || !strcmp(host, "goggles.local");
+            return !strcmp(host, "view.local") || !strcmp(host, "n3.local") ||
+                   !strcmp(host, "openn3.local") || !strcmp(host, "goggles.local");
         }
         if ((lab & 0xC0u) || pos + lab > len || hp + lab + 1 >= sizeof host)
             return 0;
@@ -408,12 +409,60 @@ static void n3_mdns_stop(n3_mdns_server *m)
     m->fd = N3_DHCP_BAD_SOCK;
 }
 
+static void n3_mdns_announce_one(n3_mdns_server *m, const uint8_t *qname, size_t qname_len)
+{
+    uint8_t pkt[64];
+    if (12 + qname_len + 14 > sizeof pkt) return;
+    memset(pkt, 0, sizeof pkt);
+    pkt[2] = 0x84u; /* QR=1, AA=1 */
+    pkt[7] = 0x01u; /* ANCOUNT = 1 */
+    size_t p = 12;
+    memcpy(pkt + p, qname, qname_len);
+    p += qname_len;
+    pkt[p++] = 0x00; pkt[p++] = 0x01; /* Type A */
+    pkt[p++] = 0x80; pkt[p++] = 0x01; /* Class IN | Cache-Flush */
+    pkt[p++] = 0x00; pkt[p++] = 0x00; pkt[p++] = 0x00; pkt[p++] = 120; /* TTL 120s */
+    pkt[p++] = 0x00; pkt[p++] = 0x04; /* RDLENGTH 4 */
+    memcpy(pkt + p, m->ip, 4);
+    p += 4;
+
+    struct sockaddr_in mcast;
+    memset(&mcast, 0, sizeof mcast);
+    mcast.sin_family = AF_INET;
+    mcast.sin_port = htons(m->port);
+    mcast.sin_addr.s_addr = inet_addr("224.0.0.251");
+    (void)sendto(m->fd, (const char *)pkt, (int)p, 0, (struct sockaddr *)&mcast, sizeof mcast);
+}
+
+static void n3_mdns_announce(n3_mdns_server *m)
+{
+    if (!m || m->fd == N3_DHCP_BAD_SOCK) return;
+    /* Gratuitous RFC 6762 A-record announcements for view.local and n3.local -> m->ip */
+    static const uint8_t qname_view[] = { 4, 'v', 'i', 'e', 'w', 5, 'l', 'o', 'c', 'a', 'l', 0 };
+    static const uint8_t qname_n3[]   = { 2, 'n', '3', 5, 'l', 'o', 'c', 'a', 'l', 0 };
+    n3_mdns_announce_one(m, qname_view, sizeof qname_view);
+    n3_mdns_announce_one(m, qname_n3, sizeof qname_n3);
+}
+
 static inline void n3_mdns_set_ip_str(n3_mdns_server *m, const char *ip_str)
 {
     if (!m || !ip_str || !ip_str[0]) return;
     unsigned a = 0, b = 0, c = 0, d = 0;
     if (sscanf(ip_str, "%u.%u.%u.%u", &a, &b, &c, &d) == 4 && a <= 255 && b <= 255 && c <= 255 && d <= 255) {
+        int changed = (m->ip[0] != (uint8_t)a || m->ip[1] != (uint8_t)b ||
+                       m->ip[2] != (uint8_t)c || m->ip[3] != (uint8_t)d);
         m->ip[0] = (uint8_t)a; m->ip[1] = (uint8_t)b; m->ip[2] = (uint8_t)c; m->ip[3] = (uint8_t)d;
+        if (changed && m->fd != N3_DHCP_BAD_SOCK) {
+            struct in_addr ifa;
+            ifa.s_addr = inet_addr(ip_str);
+            struct ip_mreq mreq;
+            memset(&mreq, 0, sizeof mreq);
+            mreq.imr_multiaddr.s_addr = inet_addr("224.0.0.251");
+            mreq.imr_interface = ifa;
+            (void)setsockopt(m->fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, (const char *)&mreq, sizeof mreq);
+            (void)setsockopt(m->fd, IPPROTO_IP, IP_MULTICAST_IF, (const char *)&ifa, sizeof ifa);
+            n3_mdns_announce(m);
+        }
     }
 }
 

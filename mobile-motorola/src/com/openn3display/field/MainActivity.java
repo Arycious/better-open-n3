@@ -13,6 +13,7 @@ import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.hardware.usb.UsbAccessory;
 import android.hardware.usb.UsbManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -161,8 +162,16 @@ public class MainActivity extends Activity {
             + ".pills{display:flex;gap:6px;flex-wrap:wrap;font-size:12px}"
             + ".pill{background:#1a222c;padding:4px 9px;border-radius:99px;border:1px solid #2a3441;font-variant-numeric:tabular-nums}"
             + ".pill b{color:#fff}.pill.mode b{color:#5ac8fa}"
-            + ".stage{flex:1;display:flex;align-items:center;justify-content:center;background:#000;min-height:240px}"
-            + "#vid{width:100%;max-height:85vh;object-fit:contain;display:block;background:#05070a}"
+            + ".stage{flex:1;display:flex;align-items:center;justify-content:center;background:#000;min-height:240px;overflow:hidden}"
+            + "#vid{width:100%;max-height:85vh;object-fit:contain;display:block;background:#05070a;transition:transform .15s ease}"
+            + "body.fs{overflow:hidden}body.fs .top,body.fs .bar{display:none!important}"
+            + "body.fs .stage{position:fixed;inset:0;width:100vw;height:100vh;height:100dvh;z-index:999}"
+            + "body.fs #vid{width:100vw;height:100vh;height:100dvh;max-height:none;object-fit:contain}"
+            + "body.fs.rot90 #vid{width:100vh;width:100dvh;height:100vw;max-width:none;max-height:none;-webkit-transform:rotate(90deg);transform:rotate(90deg)}"
+            + "body.fs.rot270 #vid{width:100vh;width:100dvh;height:100vw;max-width:none;max-height:none;-webkit-transform:rotate(-90deg);transform:rotate(-90deg)}"
+            + ".fshud{display:none;position:fixed;right:calc(12px + env(safe-area-inset-right,0px));bottom:calc(14px + env(safe-area-inset-bottom,0px));z-index:1001;gap:8px;opacity:.92;transition:opacity .2s}"
+            + "body.fs .fshud{display:flex}body.fs .fshud.hide{opacity:0;pointer-events:none}"
+            + ".fshud button{background:rgba(16,21,27,.82);border:1px solid rgba(255,255,255,.25);padding:8px 12px;font-size:12px}"
             + ".bar{display:flex;gap:8px;padding:10px 12px;background:#10151b;border-top:1px solid #222b35;justify-content:center;flex-wrap:wrap}"
             + "button{background:#1d2530;color:#e8edf2;border:1px solid #313d4d;border-radius:8px;padding:9px 14px;font-size:13px;font-weight:600;min-height:40px}"
             + "button.pri{background:#f2c94c;color:#11161c;border-color:#f2c94c}"
@@ -174,16 +183,25 @@ public class MainActivity extends Activity {
             + "<span class=\"pill\">Akku <b id=\"pbat\">--</b></span>"
             + "<span class=\"pill\">Link <b id=\"plink\">USB-AOA</b></span>"
             + "</div></div>"
-            + "<div class=\"stage\" id=\"stg\"><img id=\"vid\" src=\"/stream.mjpeg\" alt=\"OpenN3 Live\"></div>"
+            + "<div class=\"stage\" id=\"stg\" onclick=\"tapStage()\"><img id=\"vid\" src=\"/stream.mjpeg\" alt=\"OpenN3 Live\"></div>"
+            + "<div class=\"fshud\" id=\"fshud\">"
+            + "<button class=\"pri\" onclick=\"event.stopPropagation();rotScreen()\">Drehen 90&deg;</button>"
+            + "<button onclick=\"event.stopPropagation();exitFull()\">Beenden</button></div>"
             + "<div class=\"bar\">"
             + "<button class=\"pri\" onclick=\"goFull()\">Vollbild</button>"
+            + "<button class=\"pri\" onclick=\"rotScreen()\">Drehen 90&deg;</button>"
             + "<button onclick=\"reloadVid()\">Neu laden</button>"
             + "<button onclick=\"snap()\">Foto</button>"
             + "</div><script>"
-            + "const vid=document.getElementById('vid');"
+            + "let rot=0,isFs=0,hudT=0;const vid=document.getElementById('vid'),fshud=document.getElementById('fshud');"
             + "function reloadVid(){vid.src='/stream.mjpeg?t='+Date.now();}"
             + "vid.onerror=()=>setTimeout(reloadVid,1200);"
-            + "async function goFull(){const el=document.getElementById('stg');if(el.requestFullscreen)await el.requestFullscreen();else if(el.webkitRequestFullscreen)el.webkitRequestFullscreen();}"
+            + "function showFsHud(){fshud.classList.remove('hide');clearTimeout(hudT);hudT=setTimeout(()=>fshud.classList.add('hide'),3000);}"
+            + "function tapStage(){if(!isFs)return;if(fshud.classList.contains('hide'))showFsHud();else fshud.classList.add('hide');}"
+            + "function applyFs(){document.body.classList.toggle('fs',!!isFs);document.body.classList.toggle('rot90',isFs&&rot===90);document.body.classList.toggle('rot270',isFs&&rot===270);if(isFs)showFsHud();}"
+            + "async function goFull(){isFs=isFs?0:1;if(!isFs)rot=0;applyFs();try{if(isFs){const el=document.documentElement;if(el.requestFullscreen)await el.requestFullscreen();else if(el.webkitRequestFullscreen)el.webkitRequestFullscreen();}else if(document.fullscreenElement)await document.exitFullscreen();}catch(e){}}"
+            + "function exitFull(){isFs=0;rot=0;applyFs();try{if(document.fullscreenElement)document.exitFullscreen();}catch(e){}}"
+            + "function rotScreen(){rot=(rot===0)?90:(rot===90?270:0);isFs=(rot!==0)?1:isFs;applyFs();}"
             + "function snap(){const a=document.createElement('a');a.download='N3_'+Date.now()+'.jpg';a.href='/frame.jpg?t='+Date.now();a.click();}"
             + "async function poll(){try{const r=await fetch('/api/status');const j=await r.json();"
             + "document.getElementById('ldot').style.background='#4cc38a';"
@@ -321,7 +339,11 @@ public class MainActivity extends Activity {
         filter.addAction(ACTION_USB_PERMISSION);
         filter.addAction(UsbManager.ACTION_USB_ACCESSORY_ATTACHED);
         filter.addAction(UsbManager.ACTION_USB_ACCESSORY_DETACHED);
-        registerReceiver(usbReceiver, filter);
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(usbReceiver, filter, Context.RECEIVER_EXPORTED);
+        } else {
+            registerReceiver(usbReceiver, filter);
+        }
 
         handleUsbIntent(getIntent());
         startRelayServer();
@@ -368,7 +390,10 @@ public class MainActivity extends Activity {
         } else if (!aoaPermissionAsked) {
             aoaPermissionAsked = true;
             updateStatusUi("Bitte USB-Zugriff für Goggles N3 erlauben...", "#F2C94C");
-            PendingIntent pi = PendingIntent.getBroadcast(this, 0, new Intent(ACTION_USB_PERMISSION), 0);
+            Intent permIntent = new Intent(ACTION_USB_PERMISSION);
+            permIntent.setPackage(getPackageName());
+            int piFlags = Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0;
+            PendingIntent pi = PendingIntent.getBroadcast(this, 0, permIntent, piFlags);
             usbManager.requestPermission(acc, pi);
         }
     }
@@ -645,7 +670,11 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             try {
                 startActivity(new Intent(Settings.ACTION_WIRELESS_SETTINGS));
-            } catch (Exception ignored) {
+            } catch (Exception e2) {
+                try {
+                    startActivity(new Intent(Settings.ACTION_SETTINGS));
+                } catch (Exception ignored) {
+                }
             }
         }
     }
@@ -673,7 +702,7 @@ public class MainActivity extends Activity {
                     if (!(addr instanceof Inet4Address) || addr.isLoopbackAddress()) continue;
                     String ip = addr.getHostAddress();
                     if (ip == null || ip.equals(gogglesHost)) continue;
-                    if (name.startsWith("ap") || name.startsWith("wlan") || name.startsWith("swlan")) {
+                    if (name.startsWith("ap") || name.startsWith("softap") || name.startsWith("wlan") || name.startsWith("swlan")) {
                         return ip;
                     }
                     if (!name.startsWith("rndis") && !name.startsWith("usb") && fallback == null) {
@@ -818,7 +847,7 @@ public class MainActivity extends Activity {
                         + "<meta name='viewport' content='width=device-width,initial-scale=1'></head>"
                         + "<body style='background:#090c10;color:#e8edf2;font-family:-apple-system,sans-serif;text-align:center;padding:40px'>"
                         + "<h2 style='color:#f2c94c'>OpenN3 Relay bereit</h2>"
-                        + "<p style='margin-top:12px'>Bitte Goggles N3 per USB-C am Motorola One anschliessen.</p>"
+                        + "<p style='margin-top:12px'>Bitte Goggles N3 per USB-C am Android-Handy anschliessen.</p>"
                         + "<p style='margin-top:8px;color:#9fb0bf;font-size:13px'>Sobald die Brille verbunden ist, startet der Live-Stream hier automatisch.</p>"
                         + "<script>setTimeout(()=>location.reload(),1500)</script></body></html>";
                 sendSimpleResponse(out, "200 OK", "text/html; charset=utf-8", waitHtml);

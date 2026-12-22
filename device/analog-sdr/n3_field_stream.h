@@ -96,8 +96,16 @@ static const char k_n3_field_webapp_html[] =
 ".pills{display:flex;gap:6px;flex-wrap:wrap;font-size:12px}"
 ".pill{background:#1a222c;padding:4px 9px;border-radius:99px;border:1px solid #2a3441;font-variant-numeric:tabular-nums}"
 ".pill b{color:#fff}.pill.mode b{color:#5ac8fa}"
-".stage{position:relative;flex:1;display:flex;align-items:center;justify-content:center;background:#000;min-height:220px}"
-"#vid{width:100%;max-height:82vh;object-fit:contain;display:block;background:#05070a}"
+".stage{position:relative;flex:1;display:flex;align-items:center;justify-content:center;background:#000;min-height:220px;overflow:hidden}"
+"#vid{width:100%;max-height:82vh;object-fit:contain;display:block;background:#05070a;transition:transform .15s ease}"
+"body.fs{overflow:hidden}body.fs .top,body.fs .bar,body.fs .drawer{display:none!important}"
+"body.fs .stage{position:fixed;inset:0;width:100vw;height:100vh;height:100dvh;z-index:999;max-height:none}"
+"body.fs #vid{width:100vw;height:100vh;height:100dvh;max-height:none;object-fit:contain}"
+"body.fs.rot90 #vid{width:100vh;width:100dvh;height:100vw;max-width:none;max-height:none;-webkit-transform:rotate(90deg);transform:rotate(90deg)}"
+"body.fs.rot270 #vid{width:100vh;width:100dvh;height:100vw;max-width:none;max-height:none;-webkit-transform:rotate(-90deg);transform:rotate(-90deg)}"
+".fshud{display:none;position:fixed;right:calc(12px + env(safe-area-inset-right,0px));bottom:calc(14px + env(safe-area-inset-bottom,0px));z-index:1001;gap:8px;opacity:.92;transition:opacity .2s}"
+"body.fs .fshud{display:flex}body.fs .fshud.hide{opacity:0;pointer-events:none}"
+".fshud button{background:rgba(16,21,27,.82);border:1px solid rgba(255,255,255,.25);backdrop-filter:blur(6px);padding:8px 12px;font-size:12px}"
 ".bar{display:flex;gap:8px;padding:10px 12px;background:#10151b;border-top:1px solid #222b35;flex-wrap:wrap;justify-content:center}"
 "button,select,input{background:#1d2530;color:#e8edf2;border:1px solid #313d4d;border-radius:8px;padding:9px 13px;font-size:13px;font-weight:600;min-height:40px}"
 "button:active{transform:scale(0.97)}"
@@ -126,9 +134,14 @@ static const char k_n3_field_webapp_html[] =
 "<span class=\"pill\">Akku <b id=\"pbat\">--</b></span>"
 "<span class=\"pill\">OSD <b id=\"posd\">--</b></span>"
 "</div></div>"
-"<div class=\"stage\" id=\"stg\"><img id=\"vid\" alt=\"Live Goggles Stream\"></div>"
+"<div class=\"stage\" id=\"stg\" onclick=\"tapStage()\"><img id=\"vid\" alt=\"Live Goggles Stream\"></div>"
+"<div class=\"fshud\" id=\"fshud\">"
+"<button class=\"pri\" onclick=\"event.stopPropagation();rotScreen()\">Drehen 90&deg;</button>"
+"<button onclick=\"event.stopPropagation();exitFull()\">Beenden</button>"
+"</div>"
 "<div class=\"bar\">"
 "<button class=\"pri\" onclick=\"goFull()\">Vollbild</button>"
+"<button class=\"pri\" id=\"brot\" onclick=\"rotScreen()\">Drehen 90&deg;</button>"
 "<button id=\"bosd\" onclick=\"togStreamOsd()\">OSD: Ein</button>"
 "<select id=\"sfps\" onchange=\"reloadStream()\"><option value=\"30\" selected>30 FPS</option><option value=\"60\">60 FPS</option><option value=\"15\">15 FPS (Eco)</option></select>"
 "<button onclick=\"snap()\">Foto</button>"
@@ -166,11 +179,18 @@ static const char k_n3_field_webapp_html[] =
 "<div class=\"row\" style=\"margin-top:4px\"><button style=\"flex:1\" onclick=\"scanCh()\">Kanal automatisch suchen (Scan)</button></div>"
 "</div></div>"
 "<script>"
-"let showOsd=1,mrec=null,chunks=[],raf=0,curCh='';"
-"const bands=['R','F','E','B','A'],vid=document.getElementById('vid');"
+"let showOsd=1,mrec=null,chunks=[],raf=0,curCh='',rot=0,isFs=0,hudT=0;"
+"const bands=['R','F','E','B','A'],vid=document.getElementById('vid'),fshud=document.getElementById('fshud');"
 "function reloadStream(){const fps=document.getElementById('sfps').value;vid.src='/stream.mjpeg?osd='+showOsd+'&fps='+fps+'&t='+Date.now();}"
 "function togStreamOsd(){showOsd=showOsd?0:1;document.getElementById('bosd').textContent='OSD: '+(showOsd?'Ein':'Clean');reloadStream();}"
-"async function goFull(){const el=document.getElementById('stg');if(el.requestFullscreen)await el.requestFullscreen();else if(el.webkitRequestFullscreen)el.webkitRequestFullscreen();try{if(navigator.wakeLock)await navigator.wakeLock.request('screen');}catch(e){}}"
+"function showFsHud(){fshud.classList.remove('hide');clearTimeout(hudT);hudT=setTimeout(()=>fshud.classList.add('hide'),3000);}"
+"function tapStage(){if(!isFs)return;if(fshud.classList.contains('hide'))showFsHud();else fshud.classList.add('hide');}"
+"function applyFs(){document.body.classList.toggle('fs',!!isFs);document.body.classList.toggle('rot90',isFs&&rot===90);document.body.classList.toggle('rot270',isFs&&rot===270);if(isFs)showFsHud();}"
+"async function goFull(){isFs=isFs?0:1;if(!isFs)rot=0;applyFs();try{if(isFs){const el=document.documentElement;if(el.requestFullscreen)await el.requestFullscreen();else if(el.webkitRequestFullscreen)el.webkitRequestFullscreen();}else if(document.fullscreenElement)await document.exitFullscreen();}catch(e){}try{if(navigator.wakeLock)await navigator.wakeLock.request('screen');}catch(e){}}"
+"function exitFull(){isFs=0;rot=0;applyFs();try{if(document.fullscreenElement)document.exitFullscreen();}catch(e){}}"
+"function rotScreen(){rot=(rot===0)?90:(rot===90?270:0);isFs=(rot!==0)?1:isFs;applyFs();try{if(screen.orientation&&screen.orientation.lock)screen.orientation.lock(rot?'landscape':'any').catch(()=>{});}catch(e){}}"
+"document.addEventListener('keydown',e=>{if(e.key==='Escape'&&isFs)exitFull();});"
+"document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement&&isFs&&!rot){isFs=0;applyFs();}});"
 "function snap(){const c=document.createElement('canvas');c.width=vid.naturalWidth||640;c.height=vid.naturalHeight||360;c.getContext('2d').drawImage(vid,0,0);const a=document.createElement('a');a.download='N3_'+Date.now()+'.jpg';a.href=c.toDataURL('image/jpeg',0.92);a.click();}"
 "function togRec(){const b=document.getElementById('brec');if(mrec){mrec.stop();return;}const c=document.createElement('canvas');c.width=vid.naturalWidth||640;c.height=vid.naturalHeight||360;const ctx=c.getContext('2d');function draw(){ctx.drawImage(vid,0,0,c.width,c.height);raf=requestAnimationFrame(draw);}draw();const st=c.captureStream(30);mrec=new MediaRecorder(st);chunks=[];mrec.ondataavailable=e=>{if(e.data.size)chunks.push(e.data);};mrec.onstop=()=>{cancelAnimationFrame(raf);const bl=new Blob(chunks,{type:mrec.mimeType||'video/webm'});const a=document.createElement('a');a.download='N3_Flight_'+Date.now()+'.webm';a.href=URL.createObjectURL(bl);a.click();mrec=null;b.className='';b.textContent='Clip REC';};mrec.start(500);b.className='rec';b.textContent='STOP REC';}"
 "async function saveOsd(){const body='mode='+document.getElementById('omode').value+'&callsign='+encodeURIComponent(document.getElementById('ocs').value)+'&craft='+encodeURIComponent(document.getElementById('ocr').value)+'&reticle='+document.getElementById('oret').value;const r=await fetch('/api/osd',{method:'POST',body});document.getElementById('omsg').textContent=r.ok?'Gespeichert!':'Fehler';}"
@@ -231,6 +251,9 @@ static int n3_fs_detect_ip(char out[32])
     int s = socket(AF_INET, SOCK_DGRAM, 0);
     if (s < 0) return 0;
     for (unsigned i = 0; i < sizeof ifaces / sizeof ifaces[0]; i++) {
+        char sysp[48];
+        snprintf(sysp, sizeof sysp, "/sys/class/net/%s", ifaces[i]);
+        if (access(sysp, F_OK) != 0) continue;
         struct ifreq ifr;
         memset(&ifr, 0, sizeof ifr);
         snprintf(ifr.ifr_name, sizeof ifr.ifr_name, "%s", ifaces[i]);
@@ -640,6 +663,26 @@ static int n3_field_stream_serve_ex(const n3_fs_options *opt,
     }
     (void)n3_sock_set_nonblock(lfd);
 
+    /* Best-effort port 80 alias so http://view.local works directly without typing :8080 */
+    n3_sock_t lfd80 = N3_INVALID_SOCK;
+    if (opt->enable_plugplay_net && opt->port != 80) {
+        n3_sock_t s80 = socket(AF_INET, SOCK_STREAM, 0);
+        if (s80 != N3_INVALID_SOCK) {
+            setsockopt(s80, SOL_SOCKET, SO_REUSEADDR, (const char *)&one, sizeof one);
+            struct sockaddr_in sa80;
+            memset(&sa80, 0, sizeof sa80);
+            sa80.sin_family = AF_INET;
+            sa80.sin_addr.s_addr = htonl(INADDR_ANY);
+            sa80.sin_port = htons(80);
+            if (bind(s80, (struct sockaddr *)&sa80, sizeof sa80) == 0 && listen(s80, 8) == 0) {
+                (void)n3_sock_set_nonblock(s80);
+                lfd80 = s80;
+            } else {
+                n3_sock_close(s80);
+            }
+        }
+    }
+
     n3_dhcp_server dhcp = { .fd = N3_DHCP_BAD_SOCK };
     n3_mdns_server mdns = { .fd = N3_DHCP_BAD_SOCK };
     n3_aoa_link aoa;
@@ -666,6 +709,7 @@ static int n3_field_stream_serve_ex(const n3_fs_options *opt,
         free(jpg_clean); free(jpg_osd);
         n3_dhcp_stop(&dhcp);
         n3_mdns_stop(&mdns);
+        n3_sock_close(lfd80);
         n3_sock_close(lfd);
         return 1;
     }
@@ -712,6 +756,7 @@ static int n3_field_stream_serve_ex(const n3_fs_options *opt,
     uint64_t last_analog_change_us = 0;
     size_t jpg_clean_len = 0, jpg_osd_len = 0;
     int usb_plugged = n3_usb_rndis_plugged();
+    int usb_host_net = 0;
     int aoa_connected = 0;
     int loops = 0;
 
@@ -729,9 +774,9 @@ static int n3_field_stream_serve_ex(const n3_fs_options *opt,
 #endif
         uint64_t now = now_us();
 
-        /* Poll non-blocking USB-C Plug & Play DHCP + mDNS responders + USB-AOA host link */
+        /* Poll non-blocking USB-C Plug & Play DHCP (rndis0 only, never on usb0 router!) + mDNS + USB-AOA/modeswitch */
         if (opt->enable_plugplay_net) {
-            n3_dhcp_poll(&dhcp, 0);
+            if (!usb_host_net) n3_dhcp_poll(&dhcp, 0);
             n3_mdns_poll(&mdns, 0);
             if (!injected_shm && !injected_dji_tap) {
                 int was_aoa = aoa_connected;
@@ -855,10 +900,12 @@ static int n3_field_stream_serve_ex(const n3_fs_options *opt,
             }
             usb_plugged = n3_usb_rndis_plugged();
             int is_usb_host = n3_fs_detect_ip(live_ip);
+            usb_host_net = is_usb_host;
             n3_mdns_set_ip_str(&mdns, live_ip);
             if (opt->enable_plugplay_net && is_usb_host && now >= next_beacon_us) {
                 n3_beacon_send(live_ip, opt->port);
-                next_beacon_us = now + 2000000ULL;
+                n3_mdns_announce(&mdns);
+                next_beacon_us = now + 5000000ULL;
             }
             if (n_stream != last_pub_clients || watching != last_pub_watching ||
                 usb_plugged != last_pub_usb || aoa_connected != last_pub_aoa || now >= next_status_write_us) {
@@ -873,11 +920,15 @@ static int n3_field_stream_serve_ex(const n3_fs_options *opt,
             }
         }
 
-        /* 2. Accept any incoming HTTP connections */
+        /* 2. Accept any incoming HTTP connections (on primary :8080 and optional :80 alias) */
         for (;;) {
             struct sockaddr_in peer;
             socklen_t plen = sizeof peer;
             n3_sock_t cfd = accept(lfd, (struct sockaddr *)&peer, &plen);
+            if (cfd == N3_INVALID_SOCK && lfd80 != N3_INVALID_SOCK) {
+                plen = sizeof peer;
+                cfd = accept(lfd80, (struct sockaddr *)&peer, &plen);
+            }
             if (cfd == N3_INVALID_SOCK) break;
             setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, (const char *)&one, sizeof one);
             (void)n3_sock_set_nonblock(cfd);
@@ -1325,9 +1376,10 @@ static int n3_field_stream_serve_ex(const n3_fs_options *opt,
         } else {
 #ifndef _WIN32
             /* True 0.00% CPU deep idle sleep until an HTTP, DHCP, or mDNS packet arrives! */
-            struct pollfd pfds[3];
+            struct pollfd pfds[4];
             int np = 0;
             pfds[np++] = (struct pollfd){ .fd = lfd, .events = POLLIN };
+            if (lfd80 != N3_INVALID_SOCK) pfds[np++] = (struct pollfd){ .fd = lfd80, .events = POLLIN };
             if (dhcp.fd != N3_DHCP_BAD_SOCK) pfds[np++] = (struct pollfd){ .fd = dhcp.fd, .events = POLLIN };
             if (mdns.fd != N3_DHCP_BAD_SOCK) pfds[np++] = (struct pollfd){ .fd = mdns.fd, .events = POLLIN };
             (void)poll(pfds, (nfds_t)np, 2000);
@@ -1343,6 +1395,7 @@ static int n3_field_stream_serve_ex(const n3_fs_options *opt,
     n3_aoa_close(&aoa);
     n3_dhcp_stop(&dhcp);
     n3_mdns_stop(&mdns);
+    n3_sock_close(lfd80);
     n3_sock_close(lfd);
 #ifndef _WIN32
     if (dlink.shm) munmap((void *)dlink.shm, sizeof(n3_dji_tap_shm_t));
@@ -1360,6 +1413,49 @@ static int n3_field_stream_serve_ex(const n3_fs_options *opt,
 static inline int n3_field_stream_serve(const n3_fs_options *opt, const sdr_shm3_t *injected_shm, volatile int *stop_flag)
 {
     return n3_field_stream_serve_ex(opt, injected_shm, NULL, stop_flag);
+}
+
+/* SELinux-clean built-in BusyBox udhcpc callback (`udhcpc -s /vendor/odji_n3_analog_disp`).
+ * Applies the DHCP-leased IP + netmask to usb0/eth0 directly via SIOCSIFADDR/SIOCSIFNETMASK
+ * so zero executable scripts are ever needed on /data (`system_data_file` is noexec in start_dji_system). */
+static int n3_udhcpc_hook_main(const char *ev)
+{
+    if (!ev || (strcmp(ev, "bound") != 0 && strcmp(ev, "renew") != 0))
+        return 0;
+#if !defined(_WIN32) && defined(SIOCSIFADDR)
+    const char *iface = getenv("interface");
+    const char *ip = getenv("ip");
+    const char *mask = getenv("subnet");
+    if (!iface || !iface[0] || !ip || !ip[0]) return 0;
+    if (!mask || !mask[0]) mask = "255.255.255.0";
+
+    int s = socket(AF_INET, SOCK_DGRAM, 0);
+    if (s < 0) return 1;
+
+    struct ifreq ifr;
+    memset(&ifr, 0, sizeof ifr);
+    snprintf(ifr.ifr_name, sizeof ifr.ifr_name, "%s", iface);
+    struct sockaddr_in *sin = (struct sockaddr_in *)&ifr.ifr_addr;
+    sin->sin_family = AF_INET;
+    if (inet_aton(ip, &sin->sin_addr)) {
+        (void)ioctl(s, SIOCSIFADDR, &ifr);
+    }
+    memset(&ifr, 0, sizeof ifr);
+    snprintf(ifr.ifr_name, sizeof ifr.ifr_name, "%s", iface);
+    sin = (struct sockaddr_in *)&ifr.ifr_netmask;
+    sin->sin_family = AF_INET;
+    if (inet_aton(mask, &sin->sin_addr)) {
+        (void)ioctl(s, SIOCSIFNETMASK, &ifr);
+    }
+    memset(&ifr, 0, sizeof ifr);
+    snprintf(ifr.ifr_name, sizeof ifr.ifr_name, "%s", iface);
+    if (ioctl(s, SIOCGIFFLAGS, &ifr) == 0) {
+        ifr.ifr_flags |= IFF_UP | IFF_RUNNING;
+        (void)ioctl(s, SIOCSIFFLAGS, &ifr);
+    }
+    close(s);
+#endif
+    return 0;
 }
 
 static int n3_field_stream_cli_main(int argc, char **argv)

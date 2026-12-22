@@ -41,14 +41,41 @@ enum {
 };
 
 enum {
-    OSD_RETICLE_OFF       = 0,
-    OSD_RETICLE_DOT       = 1,
-    OSD_RETICLE_CROSS     = 2,
-    OSD_RETICLE_BRACKETS  = 3,
-    OSD_RETICLE_FIGHTER   = 4,
-    OSD_RETICLE_CIRCLEDOT = 5,
-    OSD_RETICLE_CINEMA235 = 6,
-    OSD_RETICLE_COUNT     = 7
+    OSD_RETICLE_OFF        = 0,
+    OSD_RETICLE_DOT        = 1,
+    OSD_RETICLE_CROSS      = 2,
+    OSD_RETICLE_BRACKETS   = 3,
+    OSD_RETICLE_FIGHTER    = 4,
+    OSD_RETICLE_CIRCLEDOT  = 5,
+    OSD_RETICLE_CINEMA235  = 6,
+    OSD_RETICLE_MONOLITH   = 7,
+    OSD_RETICLE_DIAMOND    = 8,
+    OSD_RETICLE_XWING      = 9,
+    OSD_RETICLE_HEXLOCK    = 10,
+    OSD_RETICLE_CHEVRON    = 11,
+    OSD_RETICLE_CYBERGL    = 12,
+    OSD_RETICLE_DELTA      = 13,
+    OSD_RETICLE_STEALTHW   = 14,
+    OSD_RETICLE_DUALARC    = 15,
+    OSD_RETICLE_SCOPE      = 16,
+    OSD_RETICLE_ALIENEYE   = 17,
+    OSD_RETICLE_TWINBARS   = 18,
+    OSD_RETICLE_TRISTAR    = 19,
+    OSD_RETICLE_PREDATOR   = 20,
+    OSD_RETICLE_QSHARDS    = 21,
+    OSD_RETICLE_HORIZON    = 22,
+    OSD_RETICLE_OCTAGON    = 23,
+    OSD_RETICLE_PULSEWAVE  = 24,
+    OSD_RETICLE_STARBURST  = 25,
+    OSD_RETICLE_GLITCHMTX  = 26,
+    OSD_RETICLE_ZERORING   = 27,
+    OSD_RETICLE_NEEDLE     = 28,
+    OSD_RETICLE_DASH       = 29,
+    OSD_RETICLE_ZACKEN     = 30,
+    OSD_RETICLE_SPIKECROSS = 31,
+    OSD_RETICLE_TBLADE     = 32,
+    OSD_RETICLE_RAZORFANG  = 33,
+    OSD_RETICLE_COUNT      = 34
 };
 
 enum {
@@ -111,9 +138,11 @@ typedef struct {
     int hud_frame;        /* OSD_FRAME_* */
     uint32_t fg_color;    /* ARGB 0xFFRRGGBB */
     uint32_t accent_color;
+    uint32_t batt_color;  /* 0 = use fg_color; non-zero = dedicated battery color */
     uint32_t warn_color;
     uint32_t bg_color;
     int low_batt_mv;      /* e.g. 7000 mV (7.0 V 2S warning threshold) */
+    int batt_view;        /* 0: 7.9V 82%, 1: 7.9V 3.95V/C, 2: 3.95V/C 82%, 3: 7.9V 3.95V/C 82% */
     int weak_dbm;         /* e.g. -68 dBm */
     char callsign[28];
     char craft[28];
@@ -253,6 +282,7 @@ static void n3_osd_apply_preset(n3_osd_config *c, int preset_1based)
     c->mode = OSD_MODE_PRESET_FIRST + preset_1based - 1;
     c->use_custom_font = 1;
     c->low_batt_mv = 7000;
+    c->batt_view = 1; /* show total + per-cell voltage (e.g. 7.9V 3.95V/C) */
     c->weak_dbm = -68;
     c->bg_color = UI_PANEL;
     c->warn_color = 0xFFFF5252u;
@@ -504,6 +534,9 @@ static void n3_osd_parse_conf(n3_osd_config *c, const char *text)
         } else if (!strcmp(k, "accent_color")) {
             c->accent_color = n3_osd_parse_color(v, c->accent_color);
             saw_osd_key = 1;
+        } else if (!strcmp(k, "batt_color")) {
+            c->batt_color = (v[0] && strcmp(v, "0") != 0) ? n3_osd_parse_color(v, 0u) : 0u;
+            saw_osd_key = 1;
         } else if (!strcmp(k, "warn_color")) {
             c->warn_color = n3_osd_parse_color(v, c->warn_color);
             saw_osd_key = 1;
@@ -513,6 +546,9 @@ static void n3_osd_parse_conf(n3_osd_config *c, const char *text)
         } else if (!strcmp(k, "low_batt_mv")) {
             int mv = atoi(v);
             if (mv >= 5500 && mv <= 9000) { c->low_batt_mv = mv; saw_osd_key = 1; }
+        } else if (!strcmp(k, "batt_view")) {
+            int bv = atoi(v);
+            if (bv >= 0 && bv <= 3) { c->batt_view = bv; saw_osd_key = 1; }
         } else if (!strcmp(k, "weak_dbm")) {
             int db = atoi(v);
             if (db >= -95 && db <= -30) { c->weak_dbm = db; saw_osd_key = 1; }
@@ -551,7 +587,8 @@ static void n3_osd_parse_conf(n3_osd_config *c, const char *text)
     /* If mode selects one of the 10 presets directly (3..12), load its preset geometry/style
      * while preserving the user's callsign, craft name, stream flags, and alarm thresholds. */
     if (c->mode >= OSD_MODE_PRESET_FIRST && c->mode < OSD_MODE_COUNT) {
-        int keep_mv = c->low_batt_mv, keep_db = c->weak_dbm, keep_font = c->use_custom_font;
+        int keep_mv = c->low_batt_mv, keep_bv = c->batt_view, keep_db = c->weak_dbm, keep_font = c->use_custom_font;
+        uint32_t keep_bc = c->batt_color;
         int keep_fs = c->field_stream, keep_fp = c->field_port, keep_ff = c->field_fps, keep_fo = c->field_osd;
         int keep_ab = c->analog_boost;
         char keep_cs[28], keep_cr[28];
@@ -561,8 +598,10 @@ static void n3_osd_parse_conf(n3_osd_config *c, const char *text)
         n3_osd_apply_preset(c, m - OSD_MODE_PRESET_FIRST + 1);
         c->mode = m;
         c->low_batt_mv = keep_mv;
+        c->batt_view = keep_bv;
         c->weak_dbm = keep_db;
         c->use_custom_font = keep_font;
+        c->batt_color = keep_bc;
         c->field_stream = keep_fs;
         c->field_port = keep_fp;
         c->field_fps = keep_ff;
@@ -669,6 +708,380 @@ static void n3_osd_draw_reticle(ui_list *l, int kind, uint32_t accent, uint32_t 
         n3_osd_unit_line_h(l, 40, 316, 24, 2, accent);
         n3_osd_unit_line_h(l, 576, 316, 24, 2, accent);
         n3_osd_px_rect(l, cx - 2, cy - 2, 4, 4, fg);
+        break;
+    case OSD_RETICLE_MONOLITH:
+        /* 7. NERV Monolith Lock: brutalist thick corner slabs + razor horizon + floating core */
+        n3_osd_px_rect(l, cx - 54, cy - 28, 22, 5, accent);
+        n3_osd_px_rect(l, cx - 54, cy - 28, 2, 16, fg);
+        n3_osd_px_rect(l, cx + 32, cy - 28, 22, 5, accent);
+        n3_osd_px_rect(l, cx + 52, cy - 28, 2, 16, fg);
+        n3_osd_px_rect(l, cx - 54, cy + 23, 22, 5, accent);
+        n3_osd_px_rect(l, cx - 54, cy + 12, 2, 16, fg);
+        n3_osd_px_rect(l, cx + 32, cy + 23, 22, 5, accent);
+        n3_osd_px_rect(l, cx + 52, cy + 12, 2, 16, fg);
+        n3_osd_px_rect(l, cx - 24, cy - 1, 12, 2, fg);
+        n3_osd_px_rect(l, cx + 12, cy - 1, 12, 2, fg);
+        n3_osd_px_rect(l, cx - 4, cy - 2, 8, 4, accent);
+        break;
+    case OSD_RETICLE_DIAMOND:
+        /* 8. Cyber Diamond: hollow 45-deg diamond perimeter + pinpoint core */
+        for (int i = 0; i <= 20; i += 2) {
+            n3_osd_px_rect(l, cx - 20 + i, cy - i, 3, 3, accent);
+            n3_osd_px_rect(l, cx + 20 - i, cy - i, 3, 3, accent);
+            n3_osd_px_rect(l, cx - 20 + i, cy + i, 3, 3, accent);
+            n3_osd_px_rect(l, cx + 20 - i, cy + i, 3, 3, accent);
+        }
+        n3_osd_px_rect(l, cx - 40, cy - 1, 12, 2, fg);
+        n3_osd_px_rect(l, cx + 28, cy - 1, 12, 2, fg);
+        n3_osd_px_rect(l, cx - 2, cy - 2, 4, 4, fg);
+        break;
+    case OSD_RETICLE_XWING:
+        /* 9. X-Wing Tactical: open-center 45-deg diagonal blades */
+        for (int i = 8; i <= 26; i += 2) {
+            n3_osd_px_rect(l, cx - i, cy - i, 3, 3, accent);
+            n3_osd_px_rect(l, cx + i - 2, cy - i, 3, 3, accent);
+            n3_osd_px_rect(l, cx - i, cy + i - 2, 3, 3, accent);
+            n3_osd_px_rect(l, cx + i - 2, cy + i - 2, 3, 3, accent);
+        }
+        n3_osd_px_rect(l, cx - 2, cy - 2, 4, 4, fg);
+        break;
+    case OSD_RETICLE_HEXLOCK:
+        /* 10. Hex-Lock Telemetry: hexagonal side cheeks + top/bottom range ticks */
+        n3_osd_px_rect(l, cx - 36, cy - 12, 3, 24, accent);
+        n3_osd_px_rect(l, cx + 33, cy - 12, 3, 24, accent);
+        for (int i = 0; i <= 14; i += 2) {
+            n3_osd_px_rect(l, cx - 36 + i, cy - 12 - i, 3, 3, accent);
+            n3_osd_px_rect(l, cx + 33 - i, cy - 12 - i, 3, 3, accent);
+            n3_osd_px_rect(l, cx - 36 + i, cy + 12 + i, 3, 3, accent);
+            n3_osd_px_rect(l, cx + 33 - i, cy + 12 + i, 3, 3, accent);
+        }
+        n3_osd_px_rect(l, cx - 8, cy - 28, 16, 2, fg);
+        n3_osd_px_rect(l, cx - 8, cy + 27, 16, 2, fg);
+        n3_osd_px_rect(l, cx - 2, cy - 2, 4, 4, fg);
+        break;
+    case OSD_RETICLE_CHEVRON:
+        /* 11. Sniper Chevron: crisp apex ^ + vertical range-drop dots */
+        for (int i = 0; i <= 18; i += 2) {
+            n3_osd_px_rect(l, cx - i - 1, cy + i, 3, 3, accent);
+            n3_osd_px_rect(l, cx + i - 1, cy + i, 3, 3, accent);
+        }
+        n3_osd_px_rect(l, cx - 2, cy + 18, 4, 4, fg);
+        n3_osd_px_rect(l, cx - 2, cy + 32, 4, 4, fg);
+        n3_osd_px_rect(l, cx - 10, cy + 33, 6, 2, accent);
+        n3_osd_px_rect(l, cx + 4, cy + 33, 6, 2, accent);
+        break;
+    case OSD_RETICLE_CYBERGL:
+        /* 12. Orbital Glitch Cross: asymmetric fractured cyber crosshair */
+        n3_osd_px_rect(l, cx - 34, cy - 3, 20, 3, accent);
+        n3_osd_px_rect(l, cx + 14, cy + 1, 20, 3, accent);
+        n3_osd_px_rect(l, cx - 2, cy - 28, 3, 14, fg);
+        n3_osd_px_rect(l, cx + 2, cy + 14, 3, 14, fg);
+        n3_osd_px_rect(l, cx - 18, cy + 6, 8, 2, fg);
+        n3_osd_px_rect(l, cx + 12, cy - 8, 8, 2, fg);
+        n3_osd_px_rect(l, cx - 2, cy - 2, 4, 4, accent);
+        break;
+    case OSD_RETICLE_DELTA:
+        /* 13. NERV Delta: inverted Neon-Genesis triangle lock + floating core */
+        n3_osd_px_rect(l, cx - 26, cy - 18, 52, 3, accent);
+        for (int i = 0; i <= 24; i += 3) {
+            n3_osd_px_rect(l, cx - 26 + i, cy - 16 + (i * 3) / 2, 3, 4, accent);
+            n3_osd_px_rect(l, cx + 23 - i, cy - 16 + (i * 3) / 2, 3, 4, accent);
+        }
+        n3_osd_px_rect(l, cx - 3, cy - 4, 6, 4, fg);
+        break;
+    case OSD_RETICLE_STEALTHW:
+        /* 14. Stealth Wing W: angular F-117 gull-wing reticle */
+        n3_osd_px_rect(l, cx - 54, cy - 1, 20, 3, accent);
+        n3_osd_px_rect(l, cx + 34, cy - 1, 20, 3, accent);
+        for (int i = 0; i <= 14; i += 2) {
+            n3_osd_px_rect(l, cx - 34 + i, cy + i, 3, 3, accent);
+            n3_osd_px_rect(l, cx + 32 - i, cy + i, 3, 3, accent);
+            n3_osd_px_rect(l, cx - 20 + i, cy + 14 - i, 3, 3, fg);
+            n3_osd_px_rect(l, cx + 18 - i, cy + 14 - i, 3, 3, fg);
+        }
+        n3_osd_px_rect(l, cx - 3, cy - 3, 6, 6, accent);
+        break;
+    case OSD_RETICLE_DUALARC:
+        /* 15. Double Concentric Arcs: broken orbital compass rings */
+        n3_osd_px_rect(l, cx - 14, cy - 28, 28, 3, accent);
+        n3_osd_px_rect(l, cx - 14, cy + 26, 28, 3, accent);
+        n3_osd_px_rect(l, cx - 28, cy - 14, 3, 28, accent);
+        n3_osd_px_rect(l, cx + 26, cy - 14, 3, 28, accent);
+        n3_osd_px_rect(l, cx - 10, cy - 16, 20, 2, fg);
+        n3_osd_px_rect(l, cx - 10, cy + 15, 20, 2, fg);
+        n3_osd_px_rect(l, cx - 16, cy - 8, 2, 16, fg);
+        n3_osd_px_rect(l, cx + 15, cy - 8, 2, 16, fg);
+        n3_osd_px_rect(l, cx - 2, cy - 2, 4, 4, accent);
+        break;
+    case OSD_RETICLE_SCOPE:
+        /* 16. Cyber Target Scope: precision rangefinder stadia ticks */
+        n3_osd_px_rect(l, cx - 44, cy - 1, 34, 2, fg);
+        n3_osd_px_rect(l, cx + 10, cy - 1, 34, 2, fg);
+        n3_osd_px_rect(l, cx - 1, cy - 34, 2, 24, fg);
+        n3_osd_px_rect(l, cx - 1, cy + 10, 2, 24, fg);
+        for (int t = 14; t <= 38; t += 12) {
+            n3_osd_px_rect(l, cx - t, cy - 5, 2, 10, accent);
+            n3_osd_px_rect(l, cx + t, cy - 5, 2, 10, accent);
+        }
+        for (int t = 14; t <= 26; t += 12) {
+            n3_osd_px_rect(l, cx - 5, cy - t, 10, 2, accent);
+            n3_osd_px_rect(l, cx - 5, cy + t, 10, 2, accent);
+        }
+        n3_osd_px_rect(l, cx - 2, cy - 2, 4, 4, accent);
+        break;
+    case OSD_RETICLE_ALIENEYE:
+        /* 17. Alien Eye: cyber almond aperture + vertical slit pupil */
+        for (int i = -24; i <= 24; i += 4) {
+            int dy = 16 - (i * i) / 38;
+            n3_osd_px_rect(l, cx + i - 1, cy - dy, 4, 3, accent);
+            n3_osd_px_rect(l, cx + i - 1, cy + dy - 2, 4, 3, accent);
+        }
+        n3_osd_px_rect(l, cx - 1, cy - 11, 3, 22, fg);
+        n3_osd_px_rect(l, cx - 36, cy - 1, 8, 2, fg);
+        n3_osd_px_rect(l, cx + 28, cy - 1, 8, 2, fg);
+        break;
+    case OSD_RETICLE_TWINBARS:
+        /* 18. Twin Vertical Bars: minimalist gate-framing columns */
+        n3_osd_px_rect(l, cx - 28, cy - 22, 4, 44, accent);
+        n3_osd_px_rect(l, cx + 24, cy - 22, 4, 44, accent);
+        n3_osd_px_rect(l, cx - 24, cy - 22, 8, 2, fg);
+        n3_osd_px_rect(l, cx - 24, cy + 20, 8, 2, fg);
+        n3_osd_px_rect(l, cx + 16, cy - 22, 8, 2, fg);
+        n3_osd_px_rect(l, cx + 16, cy + 20, 8, 2, fg);
+        n3_osd_px_rect(l, cx - 3, cy - 3, 6, 6, accent);
+        break;
+    case OSD_RETICLE_TRISTAR:
+        /* 19. Tri-Star Y: 3-way 120-deg converging cyber rays */
+        n3_osd_px_rect(l, cx - 1, cy - 30, 3, 20, accent);
+        for (int i = 8; i <= 24; i += 2) {
+            n3_osd_px_rect(l, cx - i, cy + (i * 2) / 3, 3, 3, accent);
+            n3_osd_px_rect(l, cx + i - 2, cy + (i * 2) / 3, 3, 3, accent);
+        }
+        n3_osd_px_rect(l, cx - 2, cy - 2, 4, 4, fg);
+        break;
+    case OSD_RETICLE_PREDATOR:
+        /* 20. Predator Tri-Laser: iconic 3-dot triangular laser lock */
+        n3_osd_px_rect(l, cx - 4, cy - 18, 8, 8, accent);
+        n3_osd_px_rect(l, cx - 20, cy + 10, 8, 8, accent);
+        n3_osd_px_rect(l, cx + 12, cy + 10, 8, 8, accent);
+        n3_osd_px_rect(l, cx - 2, cy - 2, 4, 4, fg);
+        n3_osd_px_rect(l, cx - 34, cy - 2, 6, 2, fg);
+        n3_osd_px_rect(l, cx + 28, cy - 2, 6, 2, fg);
+        break;
+    case OSD_RETICLE_QSHARDS:
+        /* 21. Quantum Corner Shards: inward-pointing diagonal arrowheads */
+        for (int i = 0; i < 12; i += 3) {
+            n3_osd_px_rect(l, cx - 24 - i, cy - 16 - i, 12 - i, 3, accent);
+            n3_osd_px_rect(l, cx + 12 + i * 2, cy - 16 - i, 12 - i, 3, accent);
+            n3_osd_px_rect(l, cx - 24 - i, cy + 14 + i, 12 - i, 3, accent);
+            n3_osd_px_rect(l, cx + 12 + i * 2, cy + 14 + i, 12 - i, 3, accent);
+        }
+        n3_osd_px_rect(l, cx - 6, cy - 1, 12, 2, fg);
+        break;
+    case OSD_RETICLE_HORIZON:
+        /* 22. Horizon Artificial Bar: wide FPV wing horizon + pitch ticks */
+        n3_osd_px_rect(l, cx - 76, cy - 1, 56, 3, accent);
+        n3_osd_px_rect(l, cx + 20, cy - 1, 56, 3, accent);
+        n3_osd_px_rect(l, cx - 76, cy - 1, 3, 12, accent);
+        n3_osd_px_rect(l, cx + 73, cy - 1, 3, 12, accent);
+        n3_osd_px_rect(l, cx - 44, cy - 16, 16, 2, fg);
+        n3_osd_px_rect(l, cx + 28, cy - 16, 16, 2, fg);
+        n3_osd_px_rect(l, cx - 44, cy + 15, 16, 2, fg);
+        n3_osd_px_rect(l, cx + 28, cy + 15, 16, 2, fg);
+        n3_osd_px_rect(l, cx - 3, cy - 3, 6, 6, fg);
+        break;
+    case OSD_RETICLE_OCTAGON:
+        /* 23. Cyber Octagon: heavy chamfered 8-sided tactical lock */
+        n3_osd_px_rect(l, cx - 14, cy - 28, 28, 4, accent);
+        n3_osd_px_rect(l, cx - 14, cy + 24, 28, 4, accent);
+        n3_osd_px_rect(l, cx - 28, cy - 14, 4, 28, accent);
+        n3_osd_px_rect(l, cx + 24, cy - 14, 4, 28, accent);
+        for (int i = 2; i <= 12; i += 3) {
+            n3_osd_px_rect(l, cx - 28 + i, cy - 14 - i, 4, 4, fg);
+            n3_osd_px_rect(l, cx + 24 - i, cy - 14 - i, 4, 4, fg);
+            n3_osd_px_rect(l, cx - 28 + i, cy + 12 + i, 4, 4, fg);
+            n3_osd_px_rect(l, cx + 24 - i, cy + 12 + i, 4, 4, fg);
+        }
+        n3_osd_px_rect(l, cx - 2, cy - 2, 4, 4, accent);
+        break;
+    case OSD_RETICLE_PULSEWAVE:
+        /* 24. Pulse Wave: minimalist ECG / oscilloscope heartbeat across center */
+        n3_osd_px_rect(l, cx - 54, cy - 1, 28, 2, fg);
+        n3_osd_px_rect(l, cx + 26, cy - 1, 28, 2, fg);
+        for (int i = 0; i <= 8; i += 2) {
+            n3_osd_px_rect(l, cx - 26 + i, cy - i, 3, 3, accent);
+            n3_osd_px_rect(l, cx - 18 + i, cy - 8 + i * 2, 3, 3, accent);
+            n3_osd_px_rect(l, cx - 10 + i, cy + 8 - i * 3, 3, 3, accent);
+            n3_osd_px_rect(l, cx - 2 + i, cy - 16 + i * 3, 3, 3, accent);
+            n3_osd_px_rect(l, cx + 6 + i, cy + 8 - i * 2, 3, 3, accent);
+            n3_osd_px_rect(l, cx + 14 + i, cy - 8 + i, 3, 3, accent);
+        }
+        break;
+    case OSD_RETICLE_STARBURST:
+        /* 25. Starburst Micro: 8-ray compass burst with open center */
+        n3_osd_px_rect(l, cx - 28, cy - 1, 14, 2, accent);
+        n3_osd_px_rect(l, cx + 14, cy - 1, 14, 2, accent);
+        n3_osd_px_rect(l, cx - 1, cy - 28, 2, 14, accent);
+        n3_osd_px_rect(l, cx - 1, cy + 14, 2, 14, accent);
+        for (int i = 10; i <= 20; i += 3) {
+            n3_osd_px_rect(l, cx - i, cy - i, 3, 3, fg);
+            n3_osd_px_rect(l, cx + i - 2, cy - i, 3, 3, fg);
+            n3_osd_px_rect(l, cx - i, cy + i - 2, 3, 3, fg);
+            n3_osd_px_rect(l, cx + i - 2, cy + i - 2, 3, 3, fg);
+        }
+        break;
+    case OSD_RETICLE_GLITCHMTX:
+        /* 26. Glitch Matrix: staggered cyberpunk pixel-cluster brackets */
+        n3_osd_px_rect(l, cx - 42, cy - 18, 12, 4, accent);
+        n3_osd_px_rect(l, cx - 36, cy - 10, 8, 3, fg);
+        n3_osd_px_rect(l, cx - 46, cy + 8, 14, 3, fg);
+        n3_osd_px_rect(l, cx - 38, cy + 15, 10, 4, accent);
+        n3_osd_px_rect(l, cx + 30, cy - 18, 14, 4, accent);
+        n3_osd_px_rect(l, cx + 34, cy - 10, 8, 3, fg);
+        n3_osd_px_rect(l, cx + 28, cy + 8, 12, 3, fg);
+        n3_osd_px_rect(l, cx + 32, cy + 15, 12, 4, accent);
+        n3_osd_px_rect(l, cx - 5, cy - 1, 4, 2, accent);
+        n3_osd_px_rect(l, cx + 2, cy + 1, 4, 2, fg);
+        break;
+    case OSD_RETICLE_ZERORING:
+        /* 27. Zero-Void Ring: ultra-minimal hollow micro-ring (100% clear center) */
+        n3_osd_px_rect(l, cx - 6, cy - 10, 12, 2, accent);
+        n3_osd_px_rect(l, cx - 6, cy + 8, 12, 2, accent);
+        n3_osd_px_rect(l, cx - 10, cy - 6, 2, 12, accent);
+        n3_osd_px_rect(l, cx + 8, cy - 6, 2, 12, accent);
+        n3_osd_px_rect(l, cx - 8, cy - 8, 3, 3, accent);
+        n3_osd_px_rect(l, cx + 5, cy - 8, 3, 3, accent);
+        n3_osd_px_rect(l, cx - 8, cy + 5, 3, 3, accent);
+        n3_osd_px_rect(l, cx + 5, cy + 5, 3, 3, accent);
+        break;
+    case OSD_RETICLE_NEEDLE:
+        /* 28. Needle Cross Pro: crisp diamond focus dot + 4 smooth 3-step tapered optical needles */
+        /* Dark contrast halo */
+        n3_osd_px_rect(l, cx - 3, cy - 3, 7, 7, 0xFF090C10u);
+        n3_osd_px_rect(l, cx - 50, cy - 2, 36, 5, 0xFF090C10u);
+        n3_osd_px_rect(l, cx + 15, cy - 2, 36, 5, 0xFF090C10u);
+        n3_osd_px_rect(l, cx - 2, cy - 40, 5, 26, 0xFF090C10u);
+        n3_osd_px_rect(l, cx - 2, cy + 15, 5, 26, 0xFF090C10u);
+        /* 3-step tapered horizontal needles (3px outer -> 2px mid -> 1px needle tip) */
+        n3_osd_px_rect(l, cx - 49, cy - 1, 10, 3, accent);
+        n3_osd_px_rect(l, cx + 40, cy - 1, 10, 3, accent);
+        n3_osd_px_rect(l, cx - 39, cy - 1, 14, 2, fg);
+        n3_osd_px_rect(l, cx + 26, cy - 1, 14, 2, fg);
+        n3_osd_px_rect(l, cx - 25, cy, 13, 1, fg);
+        n3_osd_px_rect(l, cx + 13, cy, 13, 1, fg);
+        /* 3-step tapered vertical needles */
+        n3_osd_px_rect(l, cx - 1, cy - 39, 3, 8, accent);
+        n3_osd_px_rect(l, cx - 1, cy + 32, 3, 8, accent);
+        n3_osd_px_rect(l, cx - 1, cy - 31, 2, 10, fg);
+        n3_osd_px_rect(l, cx - 1, cy + 22, 2, 10, fg);
+        n3_osd_px_rect(l, cx, cy - 21, 1, 9, fg);
+        n3_osd_px_rect(l, cx, cy + 13, 1, 9, fg);
+        /* Glowing rounded/diamond orange focus pinpoint */
+        n3_osd_px_rect(l, cx - 2, cy - 1, 5, 3, accent);
+        n3_osd_px_rect(l, cx - 1, cy - 2, 3, 5, accent);
+        n3_osd_px_rect(l, cx, cy, 1, 1, fg);
+        break;
+    case OSD_RETICLE_DASH:
+        /* 29. Horizon Dash Pro: sleek tapered flight wings + micro-ticks + glowing focus pinpoint */
+        n3_osd_px_rect(l, cx - 4, cy - 4, 9, 9, 0xFF090C10u);
+        n3_osd_px_rect(l, cx - 64, cy - 2, 48, 5, 0xFF090C10u);
+        n3_osd_px_rect(l, cx + 17, cy - 2, 48, 5, 0xFF090C10u);
+        /* Tapered horizon wings: orange outer tip -> crisp white bar -> razor 1px inner needle */
+        n3_osd_px_rect(l, cx - 63, cy - 1, 8, 3, accent);
+        n3_osd_px_rect(l, cx + 56, cy - 1, 8, 3, accent);
+        n3_osd_px_rect(l, cx - 55, cy - 1, 24, 2, fg);
+        n3_osd_px_rect(l, cx + 32, cy - 1, 24, 2, fg);
+        n3_osd_px_rect(l, cx - 31, cy, 16, 1, fg);
+        n3_osd_px_rect(l, cx + 16, cy, 16, 1, fg);
+        /* Subtle upward micro-ticks for instant level-roll cues */
+        n3_osd_px_rect(l, cx - 42, cy - 4, 1, 3, fg);
+        n3_osd_px_rect(l, cx + 42, cy - 4, 1, 3, fg);
+        /* Glowing diamond focus dot with crisp white hot-core */
+        n3_osd_px_rect(l, cx - 2, cy - 1, 5, 3, accent);
+        n3_osd_px_rect(l, cx - 1, cy - 2, 3, 5, accent);
+        n3_osd_px_rect(l, cx, cy, 1, 1, fg);
+        break;
+    case OSD_RETICLE_ZACKEN:
+        /* 30. Lightning Zacken: focus dot + sharp horizontal jagged spikes left & right */
+        n3_osd_px_rect(l, cx - 4, cy - 4, 8, 8, 0xFF0A0D12u);
+        n3_osd_px_rect(l, cx - 3, cy - 3, 6, 6, accent);
+        /* Left & right sleek sawtooth spikes (1px precision steps) */
+        for (int i = 0; i < 8; i++) {
+            n3_osd_px_rect(l, cx - 12 - i, cy - i, 2, 2, fg);
+            n3_osd_px_rect(l, cx - 20 - i, cy - 7 + i * 2, 2, 2, accent);
+            n3_osd_px_rect(l, cx - 28 - i, cy + 7 - i, 2, 2, fg);
+            n3_osd_px_rect(l, cx + 11 + i, cy - i, 2, 2, fg);
+            n3_osd_px_rect(l, cx + 19 + i, cy - 7 + i * 2, 2, 2, accent);
+            n3_osd_px_rect(l, cx + 27 + i, cy + 7 - i, 2, 2, fg);
+        }
+        n3_osd_px_rect(l, cx - 52, cy - 1, 16, 2, fg);
+        n3_osd_px_rect(l, cx + 36, cy - 1, 16, 2, fg);
+        break;
+    case OSD_RETICLE_SPIKECROSS:
+        /* 31. Spike Cross: focus dot + sharp thin cross with barbed outer Zacken */
+        n3_osd_px_rect(l, cx - 4, cy - 4, 8, 8, 0xFF0A0D12u);
+        n3_osd_px_rect(l, cx - 3, cy - 3, 6, 6, accent);
+        n3_osd_px_rect(l, cx - 42, cy - 1, 30, 2, fg);
+        n3_osd_px_rect(l, cx + 12, cy - 1, 30, 2, fg);
+        n3_osd_px_rect(l, cx - 1, cy - 28, 2, 17, fg);
+        n3_osd_px_rect(l, cx - 1, cy + 11, 2, 17, fg);
+        for (int i = 0; i < 8; i++) {
+            n3_osd_px_rect(l, cx - 34 - i, cy - i - 1, 2, 2, accent);
+            n3_osd_px_rect(l, cx - 34 - i, cy + i, 2, 2, accent);
+            n3_osd_px_rect(l, cx + 33 + i, cy - i - 1, 2, 2, accent);
+            n3_osd_px_rect(l, cx + 33 + i, cy + i, 2, 2, accent);
+        }
+        break;
+    case OSD_RETICLE_TBLADE:
+        /* 32. T-Blade Horizon Pro + 2 upper-outer vertical HUD bars */
+        /* Dark contrast halo */
+        n3_osd_px_rect(l, cx - 4, cy - 4, 9, 9, 0xFF090C10u);
+        n3_osd_px_rect(l, cx - 58, cy - 2, 44, 5, 0xFF090C10u);
+        n3_osd_px_rect(l, cx + 15, cy - 2, 44, 5, 0xFF090C10u);
+        n3_osd_px_rect(l, cx - 2, cy + 12, 5, 24, 0xFF090C10u);
+        /* 2 vertical side bars above & further outside the crosshair */
+        n3_osd_px_rect(l, cx - 146, cy - 102, 5, 86, 0xFF090C10u);
+        n3_osd_px_rect(l, cx + 142, cy - 102, 5, 86, 0xFF090C10u);
+        n3_osd_px_rect(l, cx - 145, cy - 100, 2, 82, fg);
+        n3_osd_px_rect(l, cx + 144, cy - 100, 2, 82, fg);
+        /* Crisp orange top/bottom accents on the 2 vertical side bars */
+        n3_osd_px_rect(l, cx - 145, cy - 101, 3, 12, accent);
+        n3_osd_px_rect(l, cx + 143, cy - 101, 3, 12, accent);
+        n3_osd_px_rect(l, cx - 145, cy - 26, 3, 8, accent);
+        n3_osd_px_rect(l, cx + 143, cy - 26, 3, 8, accent);
+        /* Crisp tapered horizon wings */
+        n3_osd_px_rect(l, cx - 57, cy - 1, 28, 2, fg);
+        n3_osd_px_rect(l, cx + 30, cy - 1, 28, 2, fg);
+        n3_osd_px_rect(l, cx - 29, cy, 15, 1, fg);
+        n3_osd_px_rect(l, cx + 15, cy, 15, 1, fg);
+        /* Sharp orange outer wingtip hooks + inner range notches */
+        n3_osd_px_rect(l, cx - 57, cy - 1, 3, 12, accent);
+        n3_osd_px_rect(l, cx + 55, cy - 1, 3, 12, accent);
+        n3_osd_px_rect(l, cx - 57, cy + 9, 8, 2, accent);
+        n3_osd_px_rect(l, cx + 50, cy + 9, 8, 2, accent);
+        n3_osd_px_rect(l, cx - 35, cy + 1, 2, 5, accent);
+        n3_osd_px_rect(l, cx + 34, cy + 1, 2, 5, accent);
+        /* Tapered vertical drop-needle + pitch tick */
+        n3_osd_px_rect(l, cx - 1, cy + 13, 2, 11, fg);
+        n3_osd_px_rect(l, cx, cy + 24, 1, 11, accent);
+        n3_osd_px_rect(l, cx - 5, cy + 22, 11, 1, accent);
+        /* Glowing diamond focus dot with crisp white hot-core */
+        n3_osd_px_rect(l, cx - 2, cy - 1, 5, 3, accent);
+        n3_osd_px_rect(l, cx - 1, cy - 2, 3, 5, accent);
+        n3_osd_px_rect(l, cx, cy, 1, 1, fg);
+        break;
+    case OSD_RETICLE_RAZORFANG:
+        /* 33. Razor Fang: focus dot + sharp horizontal arrow-fangs (<-- * -->) */
+        n3_osd_px_rect(l, cx - 4, cy - 4, 8, 8, 0xFF0A0D12u);
+        n3_osd_px_rect(l, cx - 3, cy - 3, 6, 6, accent);
+        for (int i = 0; i < 10; i++) {
+            n3_osd_px_rect(l, cx - 12 - i * 2, cy - i, 3, 2, fg);
+            n3_osd_px_rect(l, cx - 12 - i * 2, cy + i - 1, 3, 2, fg);
+            n3_osd_px_rect(l, cx + 10 + i * 2, cy - i, 3, 2, fg);
+            n3_osd_px_rect(l, cx + 10 + i * 2, cy + i - 1, 3, 2, fg);
+        }
+        n3_osd_px_rect(l, cx - 48, cy - 1, 22, 2, accent);
+        n3_osd_px_rect(l, cx + 26, cy - 1, 22, 2, accent);
         break;
     default:
         break;
@@ -812,6 +1225,15 @@ static int n3_osd_batt_pct(int mv)
     return (mv - 6400) * 100 / 1900;
 }
 
+/* Auto-detect Li-Ion/LiPo cell count (DJI Goggles N3 internal battery = 2S). */
+static int n3_osd_batt_cells(int mv)
+{
+    int cells = (mv + 4349) / 4350;
+    if (cells < 2) cells = 2;
+    if (cells > 6) cells = 6;
+    return cells;
+}
+
 static void n3_custom_osd_draw(ui_list *l, const ui_view *v, const void *cfg_ptr)
 {
     n3_osd_config local_cfg;
@@ -875,11 +1297,24 @@ static void n3_custom_osd_draw(ui_list *l, const ui_view *v, const void *cfg_ptr
         n3_osd_draw_badge(l, cfg, cfg->el[OSD_EL_DBM].x, cfg->el[OSD_EL_DBM].y,
                           cfg->el[OSD_EL_DBM].size, NULL, buf, dc, font_flag);
     }
-    /* 6. Goggles Battery Voltage + % */
+    /* 6. Goggles Battery Voltage (total, per-cell, and/or %) */
     if (cfg->el[OSD_EL_BATT].on && v->goggles_mv > 0) {
         int pct = n3_osd_batt_pct(v->goggles_mv);
-        snprintf(buf, sizeof buf, "%d.%dV %d%%", v->goggles_mv / 1000, (v->goggles_mv / 100) % 10, pct);
-        uint32_t vc = v->goggles_mv <= cfg->low_batt_mv ? cfg->warn_color : cfg->fg_color;
+        int cells = n3_osd_batt_cells(v->goggles_mv);
+        int cell_cv = (v->goggles_mv / cells + 5) / 10; /* centivolts per cell, e.g. 395 -> 3.95V */
+        if (cfg->batt_view == 1) {
+            snprintf(buf, sizeof buf, "%d.%dV %d.%02dV/C",
+                     v->goggles_mv / 1000, (v->goggles_mv / 100) % 10, cell_cv / 100, cell_cv % 100);
+        } else if (cfg->batt_view == 2) {
+            snprintf(buf, sizeof buf, "%d.%02dV/C %d%%", cell_cv / 100, cell_cv % 100, pct);
+        } else if (cfg->batt_view == 3) {
+            snprintf(buf, sizeof buf, "%d.%dV %d.%02d/C %d%%",
+                     v->goggles_mv / 1000, (v->goggles_mv / 100) % 10, cell_cv / 100, cell_cv % 100, pct);
+        } else {
+            snprintf(buf, sizeof buf, "%d.%dV %d%%", v->goggles_mv / 1000, (v->goggles_mv / 100) % 10, pct);
+        }
+        uint32_t ok_col = cfg->batt_color ? cfg->batt_color : cfg->fg_color;
+        uint32_t vc = v->goggles_mv <= cfg->low_batt_mv ? cfg->warn_color : ok_col;
         n3_osd_draw_badge(l, cfg, cfg->el[OSD_EL_BATT].x, cfg->el[OSD_EL_BATT].y,
                           cfg->el[OSD_EL_BATT].size, "BAT", buf, vc, font_flag);
     }
