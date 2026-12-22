@@ -2781,11 +2781,11 @@ static void quad_path_mode_check(int fd)
     out_str(lb);
 }
 /* 10 MHz QUAD4R refused at a cold start for its ring rate (stream site 5, 0xe0000006): the hook probes the rate and
- * found something other than 15.36 MSPS at 16 B a slot. On the bench about 1 cold start in 4 armed at 7.68 MSPS
- * (488 samples a line, hsync 0 %, start tune 260-305 ms). A retune in place re-arms the DMA cold and should clear it
- * (not yet bench-verified), so retune up to QUAD_RATE_RETRIES times in a row (a good epoch resets the count), then
- * fall back to one antenna (g_dual_fallback). 0 = not this case, 1 = retune now, 2 = fall back. bw=5 has its own
- * branch. */
+ * found something other than 15.36 MSPS at 8 B a sample (meas ~206,489). ~412,978 is the 16 B ring of chains in mixed
+ * path modes, 0 a ring that does not flow. A retune in place aligns the path modes again (quad_path_align) and re-arms
+ * the DMA cold, so retune up to QUAD_RATE_RETRIES times in a row (a good epoch resets the count), then fall back to
+ * one antenna (g_dual_fallback). 0 = not this case, 1 = retune now, 2 = fall back. bw=5 has its own branch.
+ * The "7.68 MSPS" starts of older hooks (meas ~206k, 488 samples a line, hsync 0 %) were this 8 B ring, read at 16 B. */
 #define QUAD_RATE_RETRIES 2u
 static int quad_rate_action(u32 site, s64 rc, u32 sel_ant, u32 rf_bw, u32 tries)
 {
@@ -6435,9 +6435,9 @@ int c_main(int argc, char **argv)
                         sleep_ms(15);
                         pipe_pending_reset = 1;
                     } else if (quad_rate == 2) {
-                        /* Bench-verified: once a cold start arms at 7.68 MSPS (meas ~206k), in-place retunes do not
-                         * clear it. Before the first picture (start_wait, bounded by START_TRIES_MAX), do one orderly
-                         * Sparrow2 reset so QUAD4R comes up at 15.36 MSPS; mid-flight, never reset — fall back instead. */
+                        /* Two retunes did not bring the ring to 15.36 MSPS at 8 B a sample (mixed path modes that
+                         * could not be aligned, or no flow). Before the first picture (start_wait, bounded by
+                         * START_TRIES_MAX), do one orderly Sparrow2 reset; mid-flight, never reset — fall back instead. */
                         quad_rate_tries = 0u;
                         bb_pause_worker();
                         bb_signal_epoch(0);

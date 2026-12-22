@@ -108,10 +108,11 @@ typedef int      (*dev_write_fn)(void *dev, uint32_t off, const void *buf, uint3
 #define IQ_BW5_MAX         0x0008a000u
 #endif
 #define IQ_DUMP_FALLBACK   0x50020000u
-/* RXDFE dump format of the QUAD stream (mask 0x0f): 4 x int8 (I, Q) in bytes 0..7 of a 16 B slot per
- * 15.36 MSPS sample (bytes 8..15 unused; bench, AR 37). 0x00103100 is the post-filter RXDFE tap used by
- * streamraw and all other modes. Reading those bytes as int16 inflated QUAD's DC/level probe
- * ~256x and drove the RFIC gain to idx 0. */
+/* RXDFE dump format of the QUAD stream (mask 0x0f): 4 x int8 (I, Q) = 8 B per 15.36 MSPS sample while all 4
+ * chains share one path mode (2,2,2,2 or 3,3,3,3; live: ring rate 206,489). Mixed modes repeat every beat, 16 B a
+ * sample (~412,978): refused by the cold-start rate check, the daemon aligns the modes first (quad_path_align).
+ * 0x00103100 is the post-filter RXDFE tap used by streamraw and all other modes. Reading those bytes as int16
+ * inflated QUAD's DC/level probe ~256x and drove the RFIC gain to idx 0. */
 #define RXDFE_CFG_I8X4     0x00103100u
 
 /* Binary USB 3.0 protocol */
@@ -2147,8 +2148,8 @@ static struct {
     uint32_t idle[4];
 } g_qdc;
 
-/* QUAD i8x4 ring (dma_cfg RXDFE_CFG_I8X4): 16 B per sample, int8 each; bytes 8..15 (words 2..3) are the
- * lag-0 aligned 4-chain slot: word 2 = [I0 Q0 I1 Q1] (RX0, RX1), word 3 = [I2 Q2 I3 Q3] (ANT2, ANT3).
+/* QUAD i8x4 ring (dma_cfg RXDFE_CFG_I8X4): 8 B per sample, int8 each, with all 4 chains in the same path mode:
+ * word 0 = [I0 Q0 I1 Q1] (RX0, RX1), word 1 = [I2 Q2 I3 Q3] (ANT2, ANT3).
  * Runs the same chord/circle DC fit (dcf_fit) as DUAL across all 4 chains using one 64-bit ldrd per probe
  * (DCF_LEAN stride, <= 40 probes per 512-sample chunk = ~16 us, hidden under the CP's ~24 us Mode 7 job).
  * Each int8 is scaled << 4 into int16 so dcf_fit() and the AGC (*out_ma = max_c mean_abs) run on the exact
@@ -2163,8 +2164,8 @@ static __attribute__((noinline)) void quad_dc_probe(const uint32_t *src, uint32_
         uint32_t *zp = (uint32_t *)&g_qdc;
         for (uint32_t i = 0u; i < sizeof(g_qdc) / 4u; i++) zp[i] = 0u;
     }
-    const uint32_t *p = src + 2u;   /* bytes 8..15 */
-    uint32_t step = DCF_SHORT * 4u;
+    const uint32_t *p = src;
+    uint32_t step = DCF_SHORT * 2u;
     for (uint32_t k = 0u; k < n; k++) {
         uint32_t ww[2];
 #if defined(__ARM_FEATURE_DSP)
@@ -2177,7 +2178,7 @@ static __attribute__((noinline)) void quad_dc_probe(const uint32_t *src, uint32_
             z[c][k] = ((uint32_t)(uint16_t)(b[2u * c] << 4)) | ((uint32_t)(uint16_t)(b[2u * c + 1u] << 4) << 16);
         }
         p += step;
-        step = (80u * 4u) - step;
+        step = (80u * 2u) - step;
     }
     int32_t dc[8];
     uint32_t max_ma = 0u;
@@ -2195,13 +2196,13 @@ static __attribute__((noinline)) void quad_dc_probe(const uint32_t *src, uint32_
     *out_ma = max_ma;
 }
 
-/* FM flag FM_FLG_IQ_OUT: coherent 4-antenna MRC weights (sdr/n3_mrc4_iq.h) on the same 16 B slots and the negated
+/* FM flag FM_FLG_IQ_OUT: coherent 4-antenna MRC weights (sdr/n3_mrc4_iq.h) on the same 8 B slots and the negated
  * DC of quad_dc_probe(). Smoothed across chunks and epochs; cold_seed (g_cp_need_reseed: cold arm, gain change)
  * restarts power, reference chain and correlation from this chunk alone. Updated on a cold seed, before the first
  * seed and on every 4th chunk otherwise (~1.9 kHz at 7.5 k chunks/s, far faster than antenna or head motion):
  * the 24 uncached SHARERAM probe reads are the cost, and mrc4_iq_load() reloads the held weights every chunk. */
 static n3_mrc4_state_t g_mrc4;
-static uint32_t g_mrc4_tick;   /* 32-bit: saves the byte zero-extend; HOOK_ITCM has 3 B left */
+static uint32_t g_mrc4_tick;   /* 32-bit: saves the byte zero-extend; HOOK_ITCM is nearly full */
 static __attribute__((noinline)) void mrc4_iq_weights(const uint32_t *src, uint32_t n_slots, const uint32_t dc[4],
                                                       int cold_seed)
 {
@@ -2246,7 +2247,8 @@ static __attribute__((noinline)) void run_iq_field_fm(void *dev, uint32_t total_
     total_out_bytes &= ~31u;
     if (total_out_bytes < 1024u) total_out_bytes = 1024u;
 
-    /* s2_bw5_v2.h (FM flag 0x10000): active whenever the 2.3 ms short ring is in use (bw=5 or QUAD 16 B/sample) */
+    /* s2_bw5_v2.h (FM flag 0x10000): its loop rules run only on the 2.3 ms short ring (short_ring below). QUAD is
+     * 8 B/sample, 4.6 ms on the same ring, and takes the normal loop although the daemon sends the flag for it. */
     const int      v2_req     = (flags & BW5V2_FM_FLAG) != 0u;
     uint32_t       sweep_left = 0u;                  /* v2: template words still to sweep in this request */
 #ifdef TARGET_G3_1400
@@ -2342,8 +2344,8 @@ static __attribute__((noinline)) void run_iq_field_fm(void *dev, uint32_t total_
             start_lag_b = lag;
             rd_off    = g_warm_rd_off;
             dma_total = lag;
-            /* The 20 MHz ring (2.3 ms) and the 10 MHz QUAD4R high ring (2.3 ms at 16 B/sample) are shorter than
-             * the +2-tick coarse bound above, so time the gap with the cycle counter for both. */
+            /* The high ring is short for the +2-tick coarse bound above (2.3 ms at 20 MHz, 4.6 ms for 10 MHz
+             * QUAD4R at 8 B/sample), so time the gap with the cycle counter for both. */
             const int lapped = (el > 31u) || ((bw5 || quad_mrc)
                 ? rate_ring_lapped(end_lag, rate_bytes(DWT_CYCCNT_REG - g_warm_gf[4], g_warm_gf[6]), ring_len)
                 : (end_lag + el * (122880u << dup2) >= ring_len));
@@ -2402,19 +2404,19 @@ static __attribute__((noinline)) void run_iq_field_fm(void *dev, uint32_t total_
         int rate_bad = 0;   /* one refusal path below for the rate and the request checks: 20 B less ITCM */
         if (bw5 || quad_mrc) {
             /* Only a rate this code can decode may start: 15.36 MSPS as at 10 MHz, or 30.72 MSPS on
-             * one antenna (or QUAD i8x4) through a CP hook that has the 2:1 kernel. Otherwise say so (0xe0000006)
+             * one antenna through a CP hook that has the 2:1 kernel. Otherwise say so (0xe0000006)
              * and stream nothing; the daemon goes back to 10 MHz (bw=5) or retunes (10 MHz QUAD).
-             * 10 MHz QUAD is probed too: about 1 cold start in 4 armed the ring at 7.68 MSPS (488 samples a
-             * line, no H-sync), which only the rate shows. */
+             * 10 MHz QUAD is probed too: chains in mixed path modes give a 16 B/sample ring, which only the
+             * rate shows. */
             uint32_t meas, cls, done = 0u;
             /* Re-probe a class-0 reading (v2 and QUAD): after an antenna change the first 3 ms gave no rate
              * in 6 of 12 tries (section 34.7), and a cold QUAD ring can still be ramping. g_bw5v2_diag counts
              * the extra probes of both. */
             do {
                 meas = iq_probe_rate(base, ring_base, ring_len, &prev_wr);
-                /* QUAD i8x4 is 16 B a slot, twice the 8 B of one chain: halved, class 1 = 15.36 MSPS and
-                 * class 2 = 30.72 MSPS (refused below: QUAD runs at 10 MHz only), the same +-25 % bands */
-                cls  = rate_class(meas >> quad_mrc);
+                /* QUAD i8x4 is 8 B a sample like one chain: class 1 = 15.36 MSPS (~206,489). Class 2 (~412,978)
+                 * is the 16 B ring of mixed path modes at 10 MHz, refused below */
+                cls  = rate_class(meas);
                 if (done) {
                     g_bw5v2_diag[0]++;
                     if (cls != 0u) g_bw5v2_diag[1]++;
@@ -2426,7 +2428,7 @@ static __attribute__((noinline)) void run_iq_field_fm(void *dev, uint32_t total_
             if (cls == 2u && dual_mrc && prev_wr >= 4096u &&
                 detect_dual_dup2((const uint32_t *)(uintptr_t)(ring_base + ((prev_wr - 4096u) & ~31u))))
                 cls = 1u;   /* 15.36 MSPS with duplicated beats, handled below as dup2 */
-            /* 30.72 MSPS (class 2) only at bw=5: 10 MHz QUAD needs class 1, 15.36 MSPS at 16 B a slot.
+            /* 30.72 MSPS (class 2) only at bw=5: 10 MHz QUAD needs class 1, 15.36 MSPS at 8 B a sample.
              * (x2 && !bw5) below is that rule, refused before x2 is used; it builds 64 B smaller than
              * x2 = (bw5 && cls == 2u) with its own class-1 test (arm-none-eabi-gcc 14.2 -Os). */
             x2 = (cls == 2u) ? 1 : 0;
@@ -2485,7 +2487,7 @@ static __attribute__((noinline)) void run_iq_field_fm(void *dev, uint32_t total_
 
     {
         uint32_t init_mean_abs = live_mean_abs;
-        const uint32_t seed_bytes = dual_mrc ? 4096u : 2048u; /* 256 samples (up to 16 B/s if dup2=1!) */
+        const uint32_t seed_bytes = dual_mrc ? 4096u : 2048u; /* 256 samples (DUAL: up to 16 B/s if dup2=1!) */
         if (!warm_ok || !dc_seeded || init_mean_abs == 0u) {
             uint32_t init_avail = max_avail;
             for (uint32_t w = 0u; w < 200u && init_avail < seed_bytes; w++) {
@@ -2504,8 +2506,7 @@ static __attribute__((noinline)) void run_iq_field_fm(void *dev, uint32_t total_
                 const uint32_t *psrc = (const uint32_t *)(uintptr_t)(ring_base + probe_off);
                 if (quad_mrc) {
 #if defined(ENABLE_CP_OFFLOAD) && !defined(TARGET_G3_1400)
-                    /* 0x00103100 + 0x0f packs 4 x int8 I/Q in bytes 0..7 of each 16 B/sample slot (245.76 MB/s) */
-                    dup2 = 1;
+                    /* 0x00103100 + 0x0f packs 4 x int8 I/Q into 8 B/sample (122.88 MB/s), the stride of AUTO */
                     uint32_t qdc[4], qma;
                     quad_dc_probe(psrc, 256u, 1, qdc, &qma);
                     init_mean_abs = qma;
@@ -2594,8 +2595,9 @@ static __attribute__((noinline)) void run_iq_field_fm(void *dev, uint32_t total_
     uint32_t last_adv_c = cyc0, flow_bytes = 0u, flow_cyc = 0u;
     uint32_t fill_pending = 0u, fill_at_total = 0u;
     /* snap above 6 ms + 4096 samples (latency cap), never past the 2.1 ms lap margin */
-    /* 2.3 ms deep: smaller chunks, tighter margin. The high ring at 16 B/sample: 20 MHz, or a 10 MHz DUAL
-     * start while L1C may still run 4 chains (a 4R tune that did not switch keeps the ring up). */
+    /* 2.3 ms deep: smaller chunks, tighter margin. The high ring at 16 B/sample: 20 MHz, or a 10 MHz dup2 DUAL
+     * start while L1C may still run 4 chains (a 4R tune that did not switch keeps the ring up). QUAD is 8 B/sample
+     * there, 4.6 ms deep: the normal threshold, 2.5 ms of backlog and 2.1 ms left to a lap. */
     const int      short_ring = wide && ring_len == IQ_BW5_MAX;
     const int      bw5v2      = v2_req && short_ring;   /* s2_bw5_v2.h rules 1, 2 and 4 */
     const uint32_t snap_at = short_ring ? (bw5v2 ? ring_snap_short_v2(ring_len) : ring_snap_short(ring_len))
@@ -2845,7 +2847,7 @@ static __attribute__((noinline)) void run_iq_field_fm(void *dev, uint32_t total_
 #if defined(ENABLE_CP_OFFLOAD) && !defined(TARGET_G3_1400)
                 if (quad_mrc) {
                     uint32_t qdc[4], qma;
-                    /* 15.36 MSPS only: one 16 B slot per output sample */
+                    /* 15.36 MSPS only: one 8 B slot per output sample */
                     quad_dc_probe(chunk_src, take, (int)g_cp_need_reseed, qdc, &qma);
                     /* AGC gain steps move CH0 and CH1 together: keep smoothed MRC weights across gain steps. */
                     if (iq_out) mrc4_iq_weights(chunk_src, take, qdc, 0);

@@ -293,7 +293,7 @@ def test_mrc4_weights_read_each_probe_once() -> None:
     assert "#define N3_MRC4_PROBES 24u" in hdr
     fn = _between(hdr, "static inline void n3_mrc4_update_weights(", "\n}\n")
     # the only access to the (uncached SHARERAM) slots: one copy loop into the stack, both passes read the copy
-    assert len(re.findall(r"\bsrc\s*[+\[]", fn)) == 1 and "const uint32_t *s = src + (k * step) * 4u + 2u;" in fn
+    assert len(re.findall(r"\bsrc\s*[+\[]", fn)) == 1 and "const uint32_t *s = src + (k * step) * 2u;" in fn
     assert fn.count("n3_mrc4_probe(pw + 2u * k, nd, v);") == 2
 
 
@@ -308,8 +308,8 @@ static void counting_update(n3_mrc4_state_t *st, const uint32_t *src, uint32_t n
 @FN@
 int main(void)
 {
-    static uint32_t w[2048 * 4];
-    for (unsigned k = 0; k < 2048u * 4u; k++) w[k] = 0x10203040u * (k + 1u);
+    static uint32_t w[2048 * 2];   /* 8 B a slot */
+    for (unsigned k = 0; k < 2048u * 2u; k++) w[k] = 0x10203040u * (k + 1u);
     const uint32_t dc[4] = { 0, 0, 0, 0 };
     unsigned seq[12];
     for (int i = 0; i < 12; i++) {   /* chunk 0 unseeded, chunk 6 a cold seed */
@@ -332,7 +332,51 @@ def test_hook_updates_mrc4_weights_on_seed_and_every_4th_chunk(tmp_path: Path) -
     assert seq == [1, 1, 1, 1, 2, 2, 3, 3, 3, 4, 4, 4]
 
 
-# --- 10 MHz QUAD4R cold-start rate check (about 1 cold start in 4 armed at 7.68 MSPS on the bench) ---------------
+MRC4_STRIDE_MAIN = r"""
+int main(void)
+{
+    /* 48 slots of 8 B, no padding: chain c of slot k = (k + 10 c, -(k + 10 c)). */
+    static uint32_t w[48 * 2];
+    int8_t *b = (int8_t *)w;
+    for (int k = 0; k < 48; k++)
+        for (int c = 0; c < 4; c++) {
+            b[8 * k + 2 * c]     = (int8_t)(k + 10 * c);
+            b[8 * k + 2 * c + 1] = (int8_t)-(k + 10 * c);
+        }
+    const uint32_t dc[4] = { 0, 0, 0, 0 };
+    n3_mrc4_state_t st;
+    int8_t iq[2 * 48];
+    for (int c = 0; c < 4; c++) {   /* weight 1.0 on one chain: that chain, sample by sample */
+        n3_mrc4_reset(&st);
+        st.wr[0] = 0u;
+        st.wr[c >> 1] = 256u << (16 * (c & 1));
+        n3_mrc4_combine_15m_ref(&st, w, iq, 48u, dc);
+        int bad = 0;
+        for (int k = 0; k < 48; k++) bad += iq[2 * k] != k + 10 * c || iq[2 * k + 1] != -(k + 10 * c);
+        printf("%d ", bad);
+    }
+    /* the weight probes: slots 0, 2, .. 46 of 48, each 8 B apart */
+    n3_mrc4_reset(&st);
+    n3_mrc4_update_weights(&st, w, 48u, dc, 1);
+    int bad = 0;
+    for (int c = 0; c < 4; c++) {
+        int32_t p = 0;
+        for (int k = 0; k < 48; k += 2) p += 2 * (k + 10 * c) * (k + 10 * c);
+        bad += st.pwr[c] != p;
+    }
+    printf("%d\n", bad);
+    return 0;
+}
+"""
+
+
+def test_mrc4_reference_steps_8_bytes_a_sample(tmp_path: Path) -> None:
+    """n3_mrc4_iq.h on a packed 4-chain ring: combiner and weight probes take every chain of every 8 B slot."""
+    code = '#include <stdint.h>\n#include <stdio.h>\n#include "n3_mrc4_iq.h"\n' + MRC4_STRIDE_MAIN
+    assert _run(tmp_path, code).split() == ["0"] * 5
+
+
+# --- 10 MHz QUAD4R cold-start rate check: 15.36 MSPS at 8 B a sample, or the start is refused --------------------
 
 def _cold_rate_gate() -> str:
     fn = HOOK[HOOK.rindex("void run_iq_field_fm("):]
@@ -347,8 +391,8 @@ def test_ap_hook_probes_the_ring_rate_for_10_mhz_quad_too() -> None:
     cold = fn[fn.index("    if (!warm_ok) {"):]
     assert cold.index("rxdfe_arm_dma_wait(") < cold.index("if (bw5 || quad_mrc) {") < cold.index("iq_probe_rate(")
     assert "if (bw5) {\n            /* Only a rate" not in HOOK
-    # QUAD's 16 B slot is classified on the 8 B scale; QUAD re-probes a class-0 reading like v2
-    assert "cls  = rate_class(meas >> quad_mrc);" in gate
+    # QUAD is 8 B a sample, classified as measured like one chain; it re-probes a class-0 reading like v2
+    assert "cls  = rate_class(meas);" in gate and ">> quad_mrc" not in HOOK
     assert "} while ((v2_req || quad_mrc) && bw5v2_probe_again(cls, ++done));" in gate
     # 30.72 MSPS only at bw=5, and one refusal path that stops the DMA and the seize suppress first
     assert "x2 = (cls == 2u) ? 1 : 0;" in gate
@@ -390,12 +434,14 @@ static void run(const char *name, int bw5, int quad_mrc, int v2_req, int iq_out,
 int main(void)
 {
     const uint32_t N = RATE_NOM_Q20;
-    run("q10_ok",       0, 1, 0, 0, 2u * N, 0u, 0u);        /* 15.36 MSPS x 16 B: starts at once */
-    run("q10_half",     0, 1, 0, 0, N, N, N);               /* 7.68 MSPS x 16 B: the bench failure, refused */
-    run("q10_ramp",     0, 1, 0, 0, 0u, N, 2u * N);         /* still ramping: the third probe finds the rate */
-    run("q10_x2",       0, 1, 0, 0, 4u * N, 0u, 0u);        /* 30.72 MSPS at 10 MHz cannot be decoded */
-    run("q10_iq",       0, 1, 0, 1, 2u * N, 0u, 0u);        /* 10 MHz QUAD I/Q: 15.36 MSPS starts */
-    run("q20_x2",       1, 1, 0, 0, 4u * N, 0u, 0u);        /* QUAD at 20 MHz: x2 (refused by the QUAD rule) */
+    run("q10_ok",       0, 1, 0, 0, 206489u, 0u, 0u);       /* 15.36 MSPS x 8 B, as measured live: starts at once */
+    run("q10_iq",       0, 1, 0, 1, 206489u, 0u, 0u);       /* the same as I/Q (the shipped QUAD4R request) */
+    run("q10_mixed",    0, 1, 0, 0, 412978u, 0u, 0u);       /* chains in mixed path modes, 16 B a sample: refused */
+    run("q10_mixed_iq", 0, 1, 0, 1, 412978u, 0u, 0u);
+    run("q10_half",     0, 1, 0, 0, 103244u, 103244u, 103244u);   /* 7.68 MSPS x 8 B: refused */
+    run("q10_dead",     0, 1, 0, 1, 0u, 0u, 0u);            /* no flow: refused after three probes */
+    run("q10_ramp",     0, 1, 0, 0, 0u, 103244u, 206489u);  /* still ramping: the third probe finds the rate */
+    run("q20_x2",       1, 1, 0, 0, 2u * N, 0u, 0u);        /* QUAD at 20 MHz: x2 (refused by the QUAD rule) */
     run("one20_nov2",   1, 0, 0, 0, 0u, N, N);              /* single chain, no v2: one probe as before */
     run("one20_v2",     1, 0, 1, 0, 0u, 0u, 2u * N);        /* single chain, v2: re-probes as before */
     run("one20_15",     1, 0, 0, 0, N, 0u, 0u);             /* single chain FM, 20 MHz request at 15.36 MSPS */
@@ -407,14 +453,14 @@ int main(void)
     rows = {r[0]: list(map(int, r[1:])) for r in (ln.split() for ln in out.splitlines())}
     #                      cls probes x2 bad diag0 diag1
     assert rows["q10_ok"]     == [1, 1, 0, 0, 0, 0]
-    assert rows["q10_half"]   == [0, 3, 0, 1, 2, 0]
+    assert rows["q10_iq"]     == [1, 1, 0, 0, 0, 0]
+    assert rows["q10_mixed"]  == rows["q10_mixed_iq"] == [2, 1, 1, 1, 0, 0]
+    assert rows["q10_half"]   == rows["q10_dead"] == [0, 3, 0, 1, 2, 0]
     assert rows["q10_ramp"]   == [1, 3, 0, 0, 2, 1]
-    assert rows["q10_x2"][3] == 1 and rows["q10_x2"][1] == 1
     assert rows["q20_x2"]     == [2, 1, 1, 0, 0, 0]
     assert rows["one20_nov2"] == [0, 1, 0, 1, 0, 0]
     assert rows["one20_v2"]   == [2, 3, 1, 0, 2, 1]
     assert rows["one20_15"]   == [1, 1, 0, 0, 0, 0]
-    assert rows["q10_iq"]     == [1, 1, 0, 0, 0, 0]
     assert rows["one20_iq"]   == [2, 1, 1, 0, 0, 0]
     assert rows["one20_iq15"] == [1, 1, 0, 1, 0, 0]
     assert rows["one20_iq_v2"] == [2, 3, 1, 0, 2, 1]
