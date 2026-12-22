@@ -1,242 +1,320 @@
 <div align="center">
 
-<img src="docs/images/banner.svg" alt="OpenN3Display: your PC screen and 5.8 GHz analog video on DJI Goggles N3" width="100%">
+<img src="docs/images/banner.svg" alt="Better Open N3 — Enhanced OpenN3Display fork for DJI Goggles N3" width="100%">
 
 <br><br>
 
-[![CI](https://github.com/nitinbngowda/OpenN3Display/actions/workflows/ci.yml/badge.svg)](https://github.com/nitinbngowda/OpenN3Display/actions/workflows/ci.yml)
+![Base](https://img.shields.io/badge/upstream%20base-OpenN3Display%20v0.6.3-4cc38a)
 ![Goggles](https://img.shields.io/badge/goggles-DJI%20N3-2a2d32)
 ![Firmware](https://img.shields.io/badge/firmware-01.00.0900-f0b64a)
-![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-6aa9ff)
-![PC streaming latency](https://img.shields.io/badge/PC%20streaming-25--30%20ms-4cc38a)
-![Analog](https://img.shields.io/badge/analog-60%20fps-4cc38a)
+![Live Stream](https://img.shields.io/badge/live%20stream-iPhone%20%7C%20Android%20%7C%20PC-6aa9ff)
+![Custom OSD](https://img.shields.io/badge/custom%20OSD-30%20Fonts%20%7C%2033%20Reticles-ff802a)
+![Analog](https://img.shields.io/badge/analog-40--50%20ms%20%7C%2060%20fps-4cc38a)
 [![License](https://img.shields.io/badge/license-GPL--3.0--or--later-8b909a)](#license)
 
-[![Buy me a coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/nitinbn)
-
-**[Quick start](#quick-start)** · **[Features](#features)** · **[How it works](#how-it-works)** · **[Documentation](#documentation)** · **[Uninstall](#uninstall)** · **[Support](#support-the-project)**
+**[What's New](#whats-new-in-better-open-n3)** · **[Screenshots](#screenshots)** · **[Phone & Wi-Fi Live Stream](#goggles--phone--wi-fi-live-stream)** · **[Custom OSD, Fonts & Reticles](#custom-osd-30-fonts--33-reticles)** · **[Stay Up to Date with Upstream](#keeping-up-to-date-with-upstream-openn3display-updates)** · **[Quick Start](#quick-start)** · **[Safety & Uninstall](#uninstall)**
 
 </div>
 
 ---
 
-OpenN3Display (**Better Open N3** edition — fork of [nitinbngowda/OpenN3Display](https://github.com/nitinbngowda/OpenN3Display)) does **four** things with your DJI Goggles N3:
+**Better Open N3** is an open-source, upstream-compatible enhancement fork of **[nitinbngowda/OpenN3Display](https://github.com/nitinbngowda/OpenN3Display)** (currently synced with **`v0.6.3`**) for **DJI Goggles N3**.
 
-| Mode | What you get |
-|---|---|
-| 📱 **Goggles → Phone & PC Live Stream** | Stream what your goggles see live in **both DJI O4 Digital (Air Unit + DJI OSD/Menu) AND 5.8 GHz Analog**! Direct **Zero-Tap USB-AOA Plug & Play** to Android (`OpenN3Field-Android.apk`, no USB tethering needed) + built-in **iPhone Safari Wi-Fi Relay (`:8080`)** + PC browser (`http://192.168.60.2:8080`). Toggleable right in **Settings > Analog > Stream screen**, **0 % idle CPU** when no viewer is connected. |
-| 🎨 **Custom OSD + 10 Presets + Font Editor** | 10 built-in FPV & aviation OSD layouts (Betaflight Classic, HDZero Race, DJI O4 Modern, INAV Long-Range, Cyber Neon, F-16 HUD, Cinema 2.35:1, TinyWhoop, Crossfire Purist, OpenN3 Pro+), custom callsign/craft/reticles, and `.n3font` / Betaflight `.mcm` custom font import. |
-| 📡 **Analog FPV without a module (+ Boost)** | The goggles' own radio receives 5.8 GHz analog video at **59.9–60.0 fps** in color, plus 4 selectable latency/picture boost profiles (*Balanced*, *Race Low-Latency*, *Crisp HQ*, *Weak-Signal DX*). Receive-only; transmitting is blocked in software. |
-| 🖥️ **PC screen on the goggles** | Plug in USB-C, click **Start streaming** and fly your simulator in the goggles. 1080p at 60 fps, **25–30 ms** from screen to goggles. |
-
-Neither PC streaming nor basic Analog requires `/system` writes. To use Analog and Phone Live-Stream without a PC, the app safely adds a native **Settings > Analog** menu to `/vendor` (with automatic partition backup and one-click uninstall).
+It keeps **100 % of upstream OpenN3Display** (including the `v0.6.3` 40–50 ms Analog FPV pipeline, MRC4/DC noise fixes, sync holdover, 1080p60 MP4 replay, tile menu, and 25–30 ms PC simulator streaming) and adds **Goggles-to-Phone / Wi-Fi Live Streaming (for BOTH DJI O4 Digital & 5.8 GHz Analog)**, a **full Custom OSD Studio** with **30 compiled FPV fonts**, **33 custom reticles**, **per-cell battery readout**, and **4 Analog Boost profiles**.
 
 > [!IMPORTANT]
-> This works on **firmware `01.00.0900` only**. Don't update the goggles to `01.00.1000` or later: that closes the access the app needs.
-> The project is unofficial and not connected to DJI. Use it at your own risk and read [Safety & Recovery](docs/SAFETY.md) first.
+> Works on **DJI Goggles N3 firmware `01.00.0900` only**. Do **not** update your goggles to `01.00.1000` or newer.
+> Zero `/system`, `/boot`, or `/recovery` writes. Automatic `/vendor` partition backups and one-click uninstall are built in — read [Safety & Recovery](docs/SAFETY.md) first.
+
+---
+
+## What's New in Better Open N3
+
+Everything added on top of upstream **`OpenN3Display v0.6.3`**:
+
+| Feature | Upstream `OpenN3Display v0.6.3` | **Better Open N3** |
+| :--- | :--- | :--- |
+| **Goggles → Phone / Spectator Live Stream** | Not included | **Live in BOTH DJI O4 Digital (Air Unit + DJI OSD/Menu) AND 5.8 GHz Analog!** Zero-stall NEON line-buffered Dual-SHM tap, `0.00 %` idle CPU (`poll()` deep sleep) when no viewer is connected. |
+| **Pocket Wi-Fi Hotspot (`http://view.local`)** | Not included | Plug a **D-Link DWR-932** (or compatible USB RNDIS hotspot) directly into the goggles: automatic SCSI CD-ROM modeswitch (`2001:ac03` → `2001:7e41`), SELinux-clean built-in C `udhcpc` client, hot-plug mDNS **`http://view.local`** (Port `80` + `8080`), **zero app & zero router login** — up to 4 spectators on iPhone Safari / Android! |
+| **Universal Android USB-AOA App + iPhone Relay** | Not included | **`OpenN3Field-Android.apk`** (Android 8–15, `targetSdkVersion=34`): plug goggles into any Android phone over USB-C → instant **480 Mbps USB-AOA** live view (no USB tethering needed!) + built-in Wi-Fi Hotspot relay for **iPhone Safari** (`:8080`). |
+| **Mobile Fullscreen & 90° Rotate HUD** | Not included | Built into both the WebPlayer (`http://view.local`) and Android APK: **Fullscreen** (iOS Safari `100dvh` + notch safe-area) & **`Drehen 90°`** landscape rotation even with iPhone Rotation Lock ON! |
+| **Custom OSD Designer + 10 Presets** | Stock corner status only | Visual Drag & Drop **OSD & Stream** editor in `OpenN3Display.exe` + 10 FPV/Aviation HUD presets (*Betaflight*, *HDZero Race*, *DJI O4 Modern*, *INAV Wing*, *Cyber Neon*, *F-16 HUD*, *Cinema 2.35*, *TinyWhoop*, *Crossfire Purist*, *OpenN3 Pro+*). |
+| **30 Built-in Custom FPV Fonts + `.ttf`/`.otf`/`.mcm`** | Stock font only | **30 compiled `.n3font` packs** (`custom-fonts/01..30`, including 10 abstract/cyberpunk/PCB/Monolith designs) + compile your own `.ttf`, `.otf`, or Betaflight `.mcm` fonts directly in the app. |
+| **33 Custom Reticles / Crosshairs** | None | **33 crisp 1:1 native 1920×1080 reticles** (`0 = Off`, `1–33`), including tapered optical needles, horizon bars, lightning spikes, and `T-Blade Horizon PRO` with upper-outer HUD bars. |
+| **Per-Cell Battery Voltage & Dedicated Battery Color** | Pack % / total V | Shows **total + per-cell voltage** (e.g. `BAT 7.9V 3.95V/C`, auto `2S–6S` cell count) in a custom highlight color (e.g. orange `#FF802A`, auto-switching to red on low battery). |
+| **Analog Boost Profiles & In-Goggles Controls** | Standard profile | 4 selectable profiles (*Balanced*, *Race Ultra-Low-Latency*, *Crisp HQ*, *Long-Range DX*) + live `Stream screen` & `Boost profile` tiles right inside **Settings › More** on the goggles. |
+| **Upstream Update Compatibility** | — | Modular header architecture + **`tools/sync_upstream.ps1`** + **`patches/better-open-n3-mini.patch`** so you keep receiving every future `OpenN3Display` release! |
+
+---
 
 ## Screenshots
+
+### Full 1920×1080 Custom OSD on DJI Goggles N3 (16:9 & 4:3 — 1:1 Native Render)
+
+<sub>Example configuration: Callsign <b>BRIGHT</b> · Font <b>#29 Monolith Alien Rune</b> · Orange per-cell battery (<code>BAT 7.9V 3.95V/C</code>) · Reticle <b>#32 T-Blade Horizon PRO</b> + upper-outer vertical HUD bars. 4:3 & 16:9 picture shapes remain 100 % stock and unstretched.</sub>
 
 <div align="center">
 <table>
 <tr>
-<td width="50%"><img src="docs/images/app-stream.png" alt="The Stream page with connection, bitrate and encoder"></td>
-<td width="50%"><img src="docs/images/app-analog.png" alt="The Analog page while receiving on channel R5"></td>
+<td width="50%"><img src="docs/better-open-n3/osd-full-16x9.png" alt="Full 1920x1080 Custom OSD in 16:9 on DJI Goggles N3"></td>
+<td width="50%"><img src="docs/better-open-n3/osd-full-4x3.png" alt="Full 1920x1080 Custom OSD in 4:3 pillarboxed mode on DJI Goggles N3"></td>
 </tr>
 <tr>
-<td align="center"><b>Stream</b> your PC screen</td>
-<td align="center"><b>Analog</b> with one click per channel</td>
-</tr>
-<tr>
-<td colspan="2"><img src="docs/images/goggles-analog.png" alt="Analog on the goggles: weak signal warning, menu, channel grid and picture settings"></td>
-</tr>
-<tr>
-<td colspan="2" align="center"><b>On the goggles:</b> signal warning, in-flight menu, channel grid and picture settings</td>
+<td align="center"><b>16:9 Fullscreen</b> (1920×1080 native OSD)</td>
+<td align="center"><b>4:3 Centered</b> (zero stretching, identical aspect toggle)</td>
 </tr>
 </table>
-<sub>The app is shown with sample values. The goggles screens come from the real drawing code, over a painted background.</sub>
 </div>
 
-## Features
+### 30 Built-in Custom FPV OSD Fonts (1:1 Goggles N3 Pixel Renders)
 
-### 📱 Goggles → Android / iPhone / PC Live Stream
+All 30 fonts are precompiled in [`custom-fonts/`](custom-fonts/) (`< 205 KB` each) and built straight into the **OSD** tab of `OpenN3Display.exe`.
 
-- **Works in BOTH flight modes:** Native **DJI O4 Digital** (Air Unit video + DJI OSD/Menu via zero-stall Dual-SHM tap) **and** **5.8 GHz Analog FPV**.
-- **Zero-Tap Android Plug & Play ([mobile-motorola/](mobile-motorola/README.md)):** Install `OpenN3Field-Android.apk` from Releases and plug your Goggles N3 into any Android 8.0+ phone over USB-C. The app auto-launches over **480 Mbps USB-AOA** (no USB-Tethering required!) and displays the goggles feed fullscreen (< 15 ms).
-- **Watch on iPhone Safari simultaneously:** Enable the Wi-Fi Hotspot on the Android phone and open `http://192.168.43.1:8080` (shown in the app's blue bar) in **iPhone Safari** — zero iOS app install required.
-- **Direct Mobile Wi-Fi Hotspot (e.g. D-Link DWR-932, up to 4 phones at once):** Plug a supported USB RNDIS mobile Wi-Fi hotspot directly into the Goggles N3 (built-in auto-modeswitch for D-Link `2001:ac03` → `2001:7e41` + automatic DHCP + hot-plug mDNS) and open **`http://view.local`** (or `http://view.local:8080` / `http://n3.local:8080`) on any iPhone, Android, or tablet connected to the hotspot Wi-Fi!
-- **Watch on Windows PC:** Plug Goggles N3 into your PC and open `http://192.168.60.2:8080` in any browser.
-- **Battery friendly:** `0.00%` idle CPU (`poll()` deep sleep) whenever no viewer is connected; toggleable anytime in **Settings > Analog > Stream screen** on the goggles.
-
-### 🎨 Custom OSD, Custom Fonts & Analog Boost
-
-- **10 built-in OSD presets** + custom layout mode, callsign, craft name, and 6 selectable reticles configurable from the **OSD & Stream** tab in `OpenN3Display.exe` or via `openn3display osd-sync`.
-- **Custom pixel fonts:** Import Betaflight `.mcm` files or `.n3font` packs directly from the app or mobile WebPlayer.
-- **4 Analog Boost profiles:** *Balanced*, *Race Low-Latency*, *Crisp HQ*, and *Weak-Signal DX*.
-
-### 🖥️ PC streaming
-
-- **One click, or `Ctrl+Alt+S`** from inside a fullscreen simulator.
-- **Two connections.** *Fast* takes 25–30 ms and needs a one-time network setup that the app does for you. *Plug and play* needs no setup and is about 10 ms slower.
-- **NVIDIA, Intel and AMD.** The app finds the hardware encoder by itself. NVIDIA is the fastest; the 25–30 ms were measured with it.
-- **Checks before it starts.** USB, ADB, firmware, Analog, encoder and network are checked while the DJI screen is still on. The first problem is shown with a button that fixes it.
-- **Battery and temperature on the goggles**, not on your PC monitor.
-- **The DJI screen comes back by itself** when you stop, close the app or lose the connection.
-
-### 📡 Analog FPV
-
-- **All 40 channels** (bands A, B, E, F and R), from the app or with the joystick in flight.
-- **Find my channel** searches for your drone and switches to it. With one transmitter on A1, 10 of 10 searches ended on the right channel ([test](docs/ANALOG_RESEARCH.md#324-the-new-version-on-the-goggles)).
-- **Two antennas.** The goggles combine both, and go back to the better one if that doesn't work. Under **Advanced > Antenna** you can choose AUTO, ANT2 or ANT3 instead.
-- **Recording to the SD card** as 1080p MP4 at about 60 fps, with AVI as a fallback. Clips can be replayed on the goggles (slow motion) or copied to the PC.
-- **A clear HUD:** signal bars, channel, recording time and goggles battery, plus a warning when the signal gets weak.
-- **Works without a PC** once installed: open **Settings > Analog** on the goggles.
-
-### 🛟 Install and recovery
-
-- **Install, Update or Repair.** The app compares the goggles with its own files and offers only what is needed. Updates keep your channel, settings and recordings.
-- **Undo built in.** The vendor partitions are backed up before they are changed, every file is verified, and a failed switch puts the old version back.
-- **One click to remove everything** and return to stock.
-- **Support report** as a ZIP from the **Logs** page, without your Windows user name.
+<div align="center">
+<table>
+<tr>
+<td width="50%"><img src="docs/better-open-n3/osd-fonts-1-10.png" alt="Custom FPV OSD Fonts #01 to #10"></td>
+<td width="50%"><img src="docs/better-open-n3/osd-fonts-ultra-26-30.png" alt="5 Ultra-Abstract Experimental FPV OSD Fonts #26 to #30"></td>
+</tr>
+<tr>
+<td align="center"><b>#01 – #10:</b> Racing, Avionics &amp; Digital Cockpit LCD</td>
+<td align="center"><b>#26 – #30:</b> Ultra-Abstract (Barcode, Origami, Star-Map, Monolith, Sonar)</td>
+</tr>
+</table>
+</div>
 
 <details>
-<summary><b>Technical details of Analog</b></summary>
+<summary><b>Show all remaining fonts (#11 – #25: Military, Static-Buster, Retro Pixel, PCB Trace, Wireframe, Glitch)</b></summary>
 
 <br>
 
-- **Radio:** the Sparrow2 changes are in RAM only and disappear at power-off. 10 MHz bandwidth at 15.36 MSPS; demodulation runs on the radio's own CP core at 624 MHz. 20 MHz is an experimental bench option, off by default: it still loses a few blocks per second ([§34.9](docs/ANALOG_RESEARCH.md#349-20-mhz-3072-msps-all-findings-in-one-place)).
-- **Dashed lines:** a DC tracker in the radio hook removes most of them. It is on by default since 16 December 2026. To turn it off, create `/data/local/tmp/odji/no_dcfit` on the goggles. Not tested yet: PAL, a start after a power-on, and an O4 link afterwards ([§33.7](docs/ANALOG_RESEARCH.md#337-the-tracker-ships-and-is-on-by-default-2026-12-16)).
-- **Decoder:** 3-line adaptive comb filter for color, NEON, 640×480 motion-adaptive deinterlacing (`ADAPTIVE`) by default: no 16.7 ms stale field on motion as with the old `WEAVE` default. The streak filter and the black-and-white line comb are on by default, and the receiver queues its next radio request early (L2), which halves the radio-to-host lag. To turn L2 off, create `/data/local/tmp/odji/no_pipe_epoch`. Measured on the goggles at 60 FPS on a strong signal; not tested yet at flight range, with PAL, or glass-to-glass ([§36](docs/ANALOG_RESEARCH.md#36-phase-1--phase-2-latency-reduction-and-picture-quality--live-goggles-ab-bench-2026-12-18)).
-- **Renderer:** `n3_analog_disp` draws straight to `/dev/dji_display`. The default `HYBRID` mode needs 7.4–7.5 ms per frame in 16:9 and 9.2 ms in 4:3, of 16.7 ms available.
-- **Recording:** hardware H.264 at 12 Mbit/s. It needs an SD card, keeps 256 MiB free, and a clip survives a crash with at most about 3 s lost.
-- **Controls:** OK opens the menu, Back goes back, and holding Back for 1.2 s leaves Analog. The menu shows `Loading menu` until DJI's joystick is ready, about 24 s after the start.
-- **While Analog runs**, `dji_gfsk_agent` and `dji.media_server` are paused and started again afterwards.
-
-Measurements, dead ends and memory maps are in [ANALOG_RESEARCH.md](docs/ANALOG_RESEARCH.md).
+<div align="center">
+<table>
+<tr>
+<td width="50%"><img src="docs/better-open-n3/osd-fonts-11-20.png" alt="Custom FPV OSD Fonts #11 to #20"></td>
+<td width="50%"><img src="docs/better-open-n3/osd-fonts-abstract-21-25.png" alt="5 Abstract FPV OSD Fonts #21 to #25"></td>
+</tr>
+<tr>
+<td align="center"><b>#11 – #20:</b> Tactical, Cinema, Arcade Pixel, LED Dot-Matrix &amp; Scanline</td>
+<td align="center"><b>#21 – #25:</b> PCB Circuit Trace, Hologram Wireframe, Glitch Shatter, Wipeout &amp; Diamond Shard</td>
+</tr>
+</table>
+</div>
 
 </details>
 
-## Quick start
+### 33 Custom Reticles / Fadenkreuze (1:1 + 3× Detail Loupe)
+
+<div align="center">
+<img src="docs/better-open-n3/osd-reticles-pro.png" alt="PRO Focus-Dot Reticles #28, #29, #32 with 1:1 and 3x Detail Loupe" width="92%">
+<br>
+<sub><b>PRO Focus-Dot Reticles (#28 Needle Cross, #29 Horizon Dash, #32 T-Blade Horizon)</b> — 1:1 native Goggles N3 view on the left, 3× pixel detail loupe on the right.</sub>
+</div>
+
+<details>
+<summary><b>Show all 33 Reticles (#01 – #33)</b></summary>
+
+<br>
+
+<div align="center">
+<table>
+<tr>
+<td width="50%"><img src="docs/better-open-n3/osd-reticles-1-12.png" alt="Reticles #01 to #12"></td>
+<td width="50%"><img src="docs/better-open-n3/osd-reticles-13-27.png" alt="Reticles #13 to #27"></td>
+</tr>
+<tr>
+<td align="center"><b>#01 – #12:</b> Classic &amp; Abstract Lock Reticles</td>
+<td align="center"><b>#13 – #27:</b> Aviation, Cyber &amp; Minimalist Reticles</td>
+</tr>
+<tr>
+<td colspan="2"><img src="docs/better-open-n3/osd-reticles-28-33.png" alt="Focus-Dot Reticles #28 to #33" width="85%"></td>
+</tr>
+<tr>
+<td colspan="2" align="center"><b>#28 – #33:</b> Razor-Sharp Focus-Dot + Cross / Dash / Zacken Reticles</td>
+</tr>
+</table>
+</div>
+
+</details>
+
+### Desktop App & On-Goggles In-Flight Menu (Upstream `v0.6.3` Tile UI)
+
+<div align="center">
+<table>
+<tr>
+<td width="50%"><img src="docs/images/app-stream.png" alt="OpenN3Display Stream page"></td>
+<td width="50%"><img src="docs/images/app-analog.png" alt="OpenN3Display Analog page"></td>
+</tr>
+<tr>
+<td align="center"><b>Stream</b> your PC screen (25–30 ms)</td>
+<td align="center"><b>Analog</b> 5.8 GHz control &amp; channel scan</td>
+</tr>
+<tr>
+<td colspan="2"><img src="docs/images/goggles-analog.png" alt="On-goggles Analog menu, channel grid and picture settings"></td>
+</tr>
+<tr>
+<td colspan="2" align="center"><b>On the goggles:</b> `v0.6.3` in-flight menu, 40-channel grid, picture settings &amp; Settings › More › Stream screen / Boost profile</td>
+</tr>
+</table>
+</div>
+
+---
+
+## Goggles → Phone & Wi-Fi Live Stream
+
+Stream everything your DJI Goggles N3 see — **both DJI O4 Digital (Air Unit + DJI OSD/Menu) AND 5.8 GHz Analog FPV** — to spectators or your field phone with **zero PC required**:
+
+```mermaid
+flowchart LR
+    G["DJI Goggles N3<br/>(DJI O4 Digital &amp; 5.8 GHz Analog)<br/>Zero-Stall Dual-SHM Tap + Port 80/8080"]
+    G -->|"USB-C (Auto SCSI Modeswitch + DHCP + mDNS)"| R["D-Link DWR-932<br/>Mobile Wi-Fi Hotspot"]
+    R -->|"Wi-Fi: http://view.local<br/>(Zero App, Fullscreen + 90° Rotate)"| I1["iPhone / Android<br/>Safari &amp; Chrome (up to 4 viewers)"]
+    G -->|"USB-C Direct (480 Mbps USB-AOA)"| A["Any Android 8–15 Phone<br/>OpenN3Field-Android.apk"]
+    A -->|"Optional Phone Wi-Fi Hotspot<br/>http://192.168.43.1:8080"| I2["iPhone Safari Relay"]
+    G -->|"USB-C to PC"| P["Windows / Mac / Linux Browser<br/>http://192.168.60.2:8080"]
+```
+
+### Option 1: Pocket Wi-Fi Hotspot (`http://view.local`) — Best for iPhone & Multi-Spectator
+
+Tested live on **D-Link DWR-932 (150 Mbps Mobile Wi-Fi Hotspot)** + **iPhone 16 Safari**:
+1. Power on your **D-Link DWR-932** and connect your iPhone / Android phone to its Wi-Fi network.
+2. Plug the D-Link directly into your **DJI Goggles N3** via USB-C (no SIM card or router admin login needed!).
+3. The goggles automatically send the SCSI eject modeswitch (`2001:ac03` → `2001:7e41`), pull a DHCP IP via the built-in SELinux-clean C `udhcpc` hook, and announce **`view.local`** over mDNS.
+4. Open **`http://view.local`** in **Safari** or **Chrome** — tap **Vollbild** or **Drehen 90°** to rotate fullscreen even when iPhone Rotation Lock is ON!
+
+### Option 2: Direct USB-C to Any Android 8–15 Phone (Zero-Tap Plug & Play)
+
+1. Install **`OpenN3Field-Android.apk`** (from [Releases](https://github.com/Arycious/better-open-n3/releases) or build via [`mobile-motorola/build_apk.ps1`](mobile-motorola/build_apk.ps1)).
+2. Plug your Goggles N3 straight into your Android phone via USB-C and approve the one-time USB prompt — **no USB Tethering needed!**
+3. The app streams live over **480 Mbps USB-AOA** with `< 15 ms` latency and **Fullscreen / 90° Rotate** controls.
+4. **Bonus iPhone Relay:** Turn on your Android phone's Wi-Fi Hotspot and open the address shown in the blue bar (`http://192.168.43.1:8080`) on any iPhone in Safari.
+
+### Option 3: Windows / Mac / Linux Browser
+
+Plug your Goggles N3 into your computer and open **`http://192.168.60.2:8080`** in any browser.
+
+---
+
+## Custom OSD, 30 Fonts & 33 Reticles
+
+- **Visual Drag & Drop Editor:** Open the **OSD** tab in `OpenN3Display.exe` to drag elements freely, choose from **10 presets**, **30 built-in fonts** (or load any `.ttf`, `.otf`, Betaflight `.mcm`, or `.n3font` file), **33 reticles**, custom **Callsign / Craft**, custom **Text / Accent / Battery colors**, and **Per-Cell Battery Format** (`7.9V 3.95V/C`, `3.95V/C 82%`, `7.9V 3.95/C 82%`, or `7.9V 82%`).
+- **One-Click Sync:** Click **Auf Goggles speichern** (or run `openn3display osd-sync`) to push `/data/dji/analog/osd.conf` + `/data/dji/analog/osd_custom.n3font` safely to the goggles.
+- **Upload Fonts Over Wi-Fi Too:** You can also upload any `.n3font` pack from [`custom-fonts/`](custom-fonts/) directly inside the mobile WebPlayer (`http://view.local`).
+
+---
+
+## Keeping Up to Date with Upstream OpenN3Display Updates
+
+**Better Open N3** is intentionally engineered so you **never lose access to upstream developer updates** from [`nitinbngowda/OpenN3Display`](https://github.com/nitinbngowda/OpenN3Display):
+
+- All new features live in **self-contained modular files** (`device/analog-sdr/n3_custom_osd.h`, `n3_field_stream.h`, `n3_aoa_stream.h`, `n3_dji_tap.h`, `n3_dhcp_plugplay.h`, `n3_jpeg_enc.h`, `n3_analog_boost.h`, `n3_ext_bridge.h`, `src/openn3display/custom_osd.py`, `src/openn3display/ui/osd_page.py`, `mobile-motorola/`).
+- Only a **minimal surgical glue patch** (`patches/better-open-n3-mini.patch`) hooks into upstream files.
+- `/data/dji/analog/analog.conf` remains **100 % upstream-clean**, so you can switch back and forth with the official `OpenN3Display.exe` anytime!
+
+### Method 1: One-Command Upstream Sync (Recommended)
+
+When `nitinbngowda/OpenN3Display` releases a new version (e.g. `v0.6.4`, `v0.7.0`, ...):
+
+```powershell
+# Fetches upstream/main, merges the latest OpenN3Display changes into Better Open N3,
+# refreshes patches/better-open-n3-mini.patch, rebuilds ARM64 binaries + EXE, and runs tests:
+.\tools\sync_upstream.ps1
+```
+
+### Method 2: Apply the Mini-Patch onto a Fresh Upstream `OpenN3Display` Clone
+
+If you start from a brand-new clone of `nitinbngowda/OpenN3Display` and want to layer Better Open N3 on top:
+
+```powershell
+# 1. Clone official upstream OpenN3Display
+git clone https://github.com/nitinbngowda/OpenN3Display.git
+cd OpenN3Display
+
+# 2. Add Better Open N3 as a second remote and pull in the modular files + mini-patch
+git remote add better https://github.com/Arycious/better-open-n3.git
+git fetch better
+
+# Option A (cleanest): merge better/main directly
+git merge better/main
+
+# Option B (patch-only): apply the exported mini-patch
+git apply --3way patches/better-open-n3-mini.patch
+```
+
+### Method 3: Rebuild Everything After an Upstream Update
+
+```powershell
+# 1. ARM64 Goggles binaries (requires Android NDK 26+)
+$env:ANDROID_NDK_HOME = "$env:LOCALAPPDATA\Android\Sdk\ndk\26.1.10909125"
+.\device\analog-sdr\build_userspace.ps1 -Package
+
+# 2. Run the full C + Python + license + persist test suite
+python -m pytest -q tests/test_custom_osd_and_field_stream.py tests/test_goggles_ui.py tests/test_licenses.py tests/test_manifest_integrity.py tests/test_issue26_persist.py
+
+# 3. Rebuild the Windows desktop app (outputs to dist\OpenN3Display.exe)
+.\build_exe.ps1
+
+# 4. (Optional) Rebuild the universal Android 8–15 APK
+.\mobile-motorola\build_apk.ps1
+```
+
+> [!TIP]
+> **Für Nutzer der fertigen `.exe`:** Du musst gar nichts selbst kompilieren! Lade einfach die neueste `OpenN3Display.exe` (und optional `OpenN3Field-Android.apk`) aus den **[Releases](https://github.com/Arycious/better-open-n3/releases)** herunter, verbinde deine Goggles N3 und klicke im **Analog**-Tab auf **Update now** — deine Kanäle, Aufnahmen, dein Custom-OSD und dein Font bleiben komplett erhalten.
+
+---
+
+## Quick Start
 
 ### What you need
 
-- DJI Goggles N3 on firmware `01.00.0900`, with **Settings > About > OTG Wired Connection** set to **OFF**
-- A Windows 10 or 11 PC (x64) and a USB-C cable
-- For recording: an SD card in the goggles
+- **DJI Goggles N3** on firmware **`01.00.0900`**, with **Settings › About › OTG Wired Connection** set to **OFF**
+- A **Windows 10 / 11 (x64)** PC and a USB-C cable
+- Optional: SD card in the goggles (for 1080p60 DVR recording), **D-Link DWR-932** pocket Wi-Fi hotspot (for `http://view.local`), or any **Android 8–15** phone (for USB-AOA live stream)
 
 ### Prebuilt release (recommended)
 
-1. Download from **Releases**:
-   - `OpenN3Display.exe` (or `OpenN3Display-SingleExe-Windows-x64.zip`) for Windows 10/11 x64
-   - `OpenN3Field-Android.apk` for your Android phone (optional — for field live streaming to Android + iPhone Safari relay)
-2. Switch on the goggles, plug in the USB-C cable and open `OpenN3Display.exe`.
-3. Click **Install driver** if the app asks for it, then **Connect**.
-4. **PC screen:** open **Stream** and click **Start streaming**.<br>
-   **Analog & Phone Live-Stream:** open **Analog**, click **Install** (or **Update**) and restart the goggles when asked. The battery must be at 40 % or more.<br>
-   **Custom OSD:** open **OSD & Stream**, pick a preset/font/callsign and click **Save & Sync to Goggles**.
-5. **Field Live-Stream without PC:** install `OpenN3Field-Android.apk` on your Android phone, plug the Goggles N3 directly into the phone via USB-C (confirm the one-time USB prompt), and optionally turn on the phone's Wi-Fi Hotspot to view `http://192.168.43.1:8080` on an iPhone in Safari.
+1. Download from **[Releases](https://github.com/Arycious/better-open-n3/releases)**:
+   - `OpenN3Display.exe` (Windows 10/11 x64 — includes all 30 fonts, 33 reticles & ARM64 goggles binaries)
+   - `OpenN3Field-Android.apk` (optional — universal Android 8–15 USB-AOA viewer + iPhone Safari relay)
+2. Power on your Goggles N3, plug in USB-C, and open `OpenN3Display.exe`.
+3. Click **Install driver** if prompted, then **Connect**.
+4. **Analog & Live Stream:** open **Analog**, click **Install** (or **Update**) and reboot the goggles when prompted (battery ≥ 40 %).
+5. **Custom OSD:** open **OSD**, pick your preset / font / reticle / callsign / battery format and click **Auf Goggles speichern**.
+6. **PC Simulator Streaming:** open **Stream** and click **Start streaming** (or press `Ctrl+Alt+S`, 25–30 ms latency).
 
 > [!NOTE]
-> On a cold boot of the goggles, DJI's stock menu appears first for ~15 seconds, followed by one brief 2–3 second black screen while `OpenN3Display` safely attaches the **Settings > Analog** menu (by design, so `/system` stays 100 % stock). After that, the stream and goggles display stay rock-solid.
-
-The [setup guide](docs/SETUP.md) explains every step.
-
-### Keeping up to date with upstream OpenN3Display
-
-This fork keeps all extensions isolated into modular headers plus a small surgical patch (`patches/better-open-n3-mini.patch`). To merge upstream updates from `nitinbngowda/OpenN3Display` and rebuild everything automatically:
-
-```powershell
-.\tools\sync_upstream.ps1
-```
+> On a cold boot of the goggles, DJI's stock menu appears first for ~15 seconds, followed by one brief 2–3 second black screen while `OpenN3Display` safely attaches the **Settings › Analog** menu (keeping `/system` 100 % stock). After that, both the goggles display and live phone stream stay rock-solid.
 
 ### From source
 
 ```powershell
-git clone <your-repo-url>
+git clone https://github.com/Arycious/better-open-n3.git
 cd better-open-n3
 python -m pip install -r requirements.txt
 python -m pip install -e .
 python -m openn3display
 ```
 
-### Build everything from source
+---
 
-```powershell
-# 1. ARM64 Goggles binaries (requires Android NDK 26+)
-.\device\analog-sdr\build_userspace.ps1
+## Command Line
 
-# 2. Android USB-AOA Companion + iPhone Relay APK (requires JDK 17+ & Android SDK build-tools)
-.\mobile-motorola\build_apk.ps1
-
-# 3. Windows desktop app (outputs to dist\)
-.\build_exe.ps1
-```
-
-### Update
-
-1. Unzip the new version and open it. Your settings are kept in `%USERPROFILE%\.openn3display`.
-2. Connect the goggles. If their version is older, the **Analog** page shows **Update now**. Don't uninstall first.
-3. Restart the goggles when asked. The app checks that Analog came back.
-
-PC streaming needs no update step: its receiver is copied again at each start.
-
-## Command line
-
-The same functions are available as `openn3display <command>`:
+All features are also available via `openn3display <command>`:
 
 | Task | Commands |
 |---|---|
-| Stream | `stream`, `probe-gpu`, `restore` |
-| Goggles | `status`, `enable-adb`, `install-persist`, `uninstall-persist`, `persist-status` |
-| Backups | `backup-vendor`, `verify-backups` |
-| Install Analog | `analog-status`, `analog-update`, `analog-install`, `analog-install-menu`, `analog-remove-menu`, `analog-uninstall`, `analog-uninstall-all` |
-| Use Analog | `analog-start`, `analog-stop`, `analog-tune`, `analog-scan`, `analog-dvr`, `analog-synth` |
+| Custom OSD & Fonts | `osd-presets`, `osd-sync` |
+| PC Stream | `stream`, `probe-gpu`, `restore` |
+| Goggles & Backups | `status`, `enable-adb`, `backup-vendor`, `verify-backups`, `install-persist`, `uninstall-persist` |
+| Analog FPV | `analog-status`, `analog-install`, `analog-update`, `analog-start`, `analog-stop`, `analog-tune`, `analog-scan`, `analog-dvr`, `analog-uninstall-all` |
 
-Examples are in the [setup guide](docs/SETUP.md#4-headless-cli-usage).
-
-## How it works
-
-```mermaid
-flowchart LR
-    subgraph PC["Windows PC"]
-        A["Desktop<br/>(DXGI capture)"] --> B["Color conversion<br/>(D3D11, on the GPU)"] --> C["H.264 encoder<br/>(NVENC, 1.5-2.1 ms)"]
-    end
-    subgraph G["DJI Goggles N3"]
-        D["n3_video0_rx"] --> E["Hardware decoder<br/>(2-5 ms)"] --> F["Display plane VIDEO0<br/>+ battery overlay"]
-        R["5.8 GHz radio<br/>(Sparrow2, receive only)"] --> S["s2_sdr_daemon<br/>(video decoder)"] --> T["n3_analog_disp<br/>(scaling, menu, HUD)"] --> U["Display<br/>+ MP4 recording"]
-    end
-    C -->|"USB, TCP port 5572"| D
-```
-
-The upper path is PC streaming, the lower one is Analog. Only one of them runs at a time.
-
-<details>
-<summary><b>How the latency went from 95 ms to 25 ms</b></summary>
-
-<br>
-
-Measured by filming a millisecond clock on the PC next to the goggles.
-
-| Step | What changed | Latency |
-|---|---|---|
-| Start | FFmpeg with CPU scaling, stock `/vendor` receiver | 95–100 ms |
-| Receiver settings only | Reordering off, smaller input buffers | 95–100 ms |
-| GPU encoding | `d3d11-nvenc` without CPU scaling | 50–60 ms |
-| Fewer receiver buffers | 4 instead of 7, real timestamps | 38–52 ms |
-| `n3_video0_rx` | Own receiver, nothing written to `/vendor` | 40–55 ms |
-| **`n3_dxgi_nvenc.exe` (default)** | **Own sender instead of FFmpeg** | **25–30 ms** |
-
-*Plug and play* (`usb-adb`) adds about 10 ms. Intel Quick Sync through FFmpeg measured 120 ms or more, because it buffers frames internally.
-
-The result varies by a few milliseconds because the PC monitor and the goggles refresh independently. DJI's own O4 link takes about 24–32 ms. All variants are in [RESEARCH.md](docs/RESEARCH.md).
-
-</details>
+---
 
 ## Uninstall
 
-Click **Uninstall** on the **Device** page, or run `openn3display analog-uninstall-all`. Then restart the goggles. That removes the Analog menu, its files and Persistent Root. Recordings stay on the goggles.
+Click **Uninstall** on the **Device** page in `OpenN3Display.exe`, or run `openn3display analog-uninstall-all`, then restart the goggles. This restores your original `/vendor` backup and removes the Analog menu, field stream service, and Persistent Root cleanly. SD card recordings stay untouched.
 
-If you only streamed your PC screen, nothing starts with the goggles. A small receiver and its log stay in `/data/local/tmp/odji` until you uninstall.
+---
 
 ## Documentation
 
@@ -244,7 +322,8 @@ If you only streamed your PC screen, nothing starts with the goggles. A small re
 |---|---|
 | [Setup guide](docs/SETUP.md) | Installing, connecting, command line, building |
 | [Safety & Recovery](docs/SAFETY.md) | What is written where, backups, getting back to stock |
-| [Changelog](CHANGELOG.md) | What is new and what was tested |
+| [Android Companion App](mobile-motorola/README.md) | Universal Android 8–15 USB-AOA & iPhone Safari relay |
+| [Changelog](CHANGELOG.md) | Upstream `OpenN3Display` release history |
 
 | For developers | |
 |---|---|
@@ -255,41 +334,19 @@ If you only streamed your PC screen, nothing starts with the goggles. A small re
 | [References](docs/REFERENCES.md) | Every project and tool this builds on |
 | [Contributing](CONTRIBUTING.md) | Safety, licensing and tests |
 
-## Support the project
+## Credits & Upstream Support
 
-If OpenN3Display is useful to you, you can buy me a coffee. Thank you!
+Better Open N3 is built directly on top of **[OpenN3Display](https://github.com/nitinbngowda/OpenN3Display)** by **nitinbngowda** and the DJI goggles research community:
 
-<div align="center">
-
-[![Buy me a coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-buymeacoffee.com%2Fnitinbn-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/nitinbn)
-
-</div>
-
-Bug reports help too. Please attach the report from the **Logs** page.
-
-## Credits
-
-OpenN3Display builds on the work of the DJI goggles research community:
-
-- **[OpenDJI](https://github.com/open-dji/OpenDJI)** (MIT): N3 root and ADB research, the safe `/vendor` update method, the file validator and the first PC receiver.
-- **AnalG3N** (GPL-3.0-or-later): the Sparrow2 receiver and the analog video decoder that ours descends from.
-- **djAI** (MIT): the AVI picture decoder and the basis of the DC tracker.
-- **OpenGoggles** (MIT): antenna and gain safeguards, and the NTSC color calibration.
-- **analog-n3** (GPL-3.0-or-later): weak-signal lock and N3 calibration findings.
-- **E420Z**: public documentation of the stream format.
-- **free-visor, tinkerglass, OpenG3 and toolya**: published research. No code was copied from them.
-- **[ArmasF31](https://github.com/ArmasF31/dji-goggles-n3-pc-stream)**: the idea of showing battery and temperature while streaming.
-
-Tools: [NVIDIA Video Codec SDK](https://developer.nvidia.com/nvidia-video-codec-sdk), [Khronos OpenMAX IL](https://www.khronos.org/openmax/), [FFmpeg](https://ffmpeg.org/), [Android Platform-Tools](https://developer.android.com/tools/releases/platform-tools), [Zadig](https://github.com/pbatard/libwdi), [PyUSB](https://github.com/pyusb/pyusb), [libusb](https://libusb.info/), [PyInstaller](https://pyinstaller.org/) and the Roboto font. The full list with licenses is in [REFERENCES.md](docs/REFERENCES.md).
+- **[OpenN3Display](https://github.com/nitinbngowda/OpenN3Display)** (GPL-3.0-or-later): the entire PC streaming engine, Sparrow2 5.8 GHz analog receiver, 60 fps display pipeline, DVR, tile menu, and safe `/vendor` installer. Support the upstream author: [![Buy me a coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-nitinbn-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/nitinbn)
+- **[OpenDJI](https://github.com/open-dji/OpenDJI)** (MIT): N3 root and ADB research, safe `/vendor` update method, file validator and first PC receiver.
+- **AnalG3N** (GPL-3.0-or-later): Sparrow2 receiver and analog video decoder heritage.
+- **djAI** (MIT), **OpenGoggles** (MIT), **analog-n3** (GPL-3.0-or-later), **E420Z**, **[ArmasF31](https://github.com/ArmasF31/dji-goggles-n3-pc-stream)**: community research and foundations.
 
 ## License
 
-Copyright (c) 2026 nitinbngowda. **OpenN3Display is free software under the GNU General Public License, version 3 or later** ([LICENSE](LICENSE)).
+**Better Open N3** / **OpenN3Display** is free software under the **GNU General Public License, version 3 or later** ([LICENSE](LICENSE)).
 
-- You may use, share, change and sell it. If you pass it on, changed or not, you have to pass on the source code and these same rights too.
-- Our own programs that use DJI's or NVIDIA's closed libraries come with a [linking permission](THIRD_PARTY_NOTICES.md#11-linking-permission-gpl-30-section-7) for that.
-- The analog radio and decoder code descends from AnalG3N and is under the same license.
-- Files from OpenDJI and djAI stay under **MIT** ([LICENSE-MIT](LICENSE-MIT)).
-- It comes without any warranty.
-- Earlier versions stay under the license they came with: MIT up to v0.3.4, PolyForm Strict for our own code in v0.4.0 and v0.4.1.
-- Bundled tools keep their own licenses. [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) lists every file.
+- You may use, share, modify, and redistribute it under the same GPL-3.0-or-later terms.
+- Programs linking DJI's or NVIDIA's closed libraries include the [GPL-3.0 Section 7 linking permission](THIRD_PARTY_NOTICES.md#11-linking-permission-gpl-30-section-7).
+- Files from OpenDJI and djAI remain under **MIT** ([LICENSE-MIT](LICENSE-MIT)); see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the complete file-by-file manifest.
