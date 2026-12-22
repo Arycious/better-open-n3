@@ -396,6 +396,22 @@ static void helper_cores_read(void)
     fprintf(stderr, "n3_analog_disp: exp_helper_cores %d %d\n", g_helper_core[0], g_helper_core[1]);
 }
 
+/* exp_prestage_par: pre-staging (try_prestage_yuv) uses the 3-core split of render_yuv_finish for chunks of
+ * PRESTAGE_PAR_CHUNK rows instead of scaling every row on the display thread. Opt-in until benched: pre-staging runs
+ * while the daemon decodes, and the helpers (SCHED_OTHER) can only take the rows its FIFO 30 threads leave on
+ * Cores 1-2, so the display thread may wait at the barrier (ANALOG_RESEARCH §40.3). Read once, at start. */
+#define N3_PRESTAGE_PAR_FLAG "/data/local/tmp/odji/exp_prestage_par"
+static int g_prestage_par;
+
+static void prestage_par_read(void)
+{
+    const int fd = open(N3_PRESTAGE_PAR_FLAG, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0) return;
+    close(fd);
+    g_prestage_par = 1;
+    fprintf(stderr, "n3_analog_disp: exp_prestage_par: pre-staging on all three cores\n");
+}
+
 static void *render_lower(void *arg)
 {
     int idx = (int)(intptr_t)arg;
@@ -490,6 +506,12 @@ static void render_nv12(const uint32_t *src, unsigned height, unsigned stride,
  * (render_yuv_finish) instead of waiting for the rest of a band here on one. Every row is scaled on its own
  * (cubic_render_rows), so the chunks change no pixel. */
 #define PRESTAGE_CHUNK 64
+/* exp_prestage_par: rows a pre-stage chunk may take when they are ready, split over three cores like the finish
+ * (render_yuv_split: three threads from 180 rows, two from 120). */
+#define PRESTAGE_PAR_CHUNK (3 * PRESTAGE_CHUNK)
+
+static void render_yuv_split(const cubic_geometry *g, int par, const uint32_t *src, int pitch, uint8_t *dst,
+                             int y0, int y1, cubic_overlay ov_fn, const live_overlay *overlay);
 
 /* Pre-stage ready YUV rows of shm->build_slot onto pending ION buffer while s2_sdr_daemon decodes.
  * only_gen != 0 (exp_race, the surface is already on VIDEO0): rows of that field only (gen, slot). */
@@ -527,10 +549,14 @@ static uint64_t try_prestage_yuv(const sdr_shm3_t *shm, int aspect_16_9, int max
     uint64_t t0 = now_us();
     const uint32_t commit0 = __atomic_load_n(&shm->commit_seq, __ATOMIC_ACQUIRE);
     int y = st->done_y;
+    const int chunk = g_prestage_par && parallel_count == 2 ? PRESTAGE_PAR_CHUNK : PRESTAGE_CHUNK;
     while (y < upto) {
-        const int y1 = upto - y > PRESTAGE_CHUNK ? y + PRESTAGE_CHUNK : upto;
-        cubic_render_rows(g, &yuv_cache, (const uint8_t *)shm->pixels[b], (int)(2u * sl->stride),
-                          dst, DISP_STRIDE, y, y1, NULL, NULL);
+        const int y1 = upto - y > chunk ? y + chunk : upto;
+        if (chunk > PRESTAGE_CHUNK)
+            render_yuv_split(g, par, shm->pixels[b], (int)(2u * sl->stride), dst, y, y1, NULL, NULL);
+        else
+            cubic_render_rows(g, &yuv_cache, (const uint8_t *)shm->pixels[b], (int)(2u * sl->stride),
+                              dst, DISP_STRIDE, y, y1, NULL, NULL);
         y = y1;
         if (__atomic_load_n(&shm->commit_seq, __ATOMIC_ACQUIRE) != commit0) break;   /* finish it on all cores */
     }
@@ -542,6 +568,61 @@ static uint64_t try_prestage_yuv(const sdr_shm3_t *shm, int aspect_16_9, int max
     }
     st->done_y = y;
     return dt;
+}
+
+/* Output rows [y0, y1) of the YUV picture on the display thread and the NV12 helpers: three threads from 180
+ * rows (Core 3 ~42 %, hot cache; Cores 2 and 1 ~29 % each), two from 120 (Core 3 ~62 %), else Core 3 alone.
+ * Returns once every row is written. Every row is scaled on its own (cubic_render_rows), so the split changes
+ * no pixel. Display thread only: render_yuv_finish and try_prestage_yuv (exp_prestage_par), never both at once. */
+static void render_yuv_split(const cubic_geometry *g, int par, const uint32_t *src, int pitch, uint8_t *dst,
+                             int y0, int y1, cubic_overlay ov_fn, const live_overlay *overlay)
+{
+    const int rem = y1 - y0;
+    if (rem <= 0) return;
+    if (parallel_count == 2 && rem >= 180) {
+        int mid1 = (y0 + (rem * 42) / 100) & ~1;
+        int mid2 = (y0 + (rem * 71) / 100) & ~1;
+        if (mid1 <= y0) mid1 = (y0 + 2) & ~1;
+        if (mid2 <= mid1) mid2 = (mid1 + 2) & ~1;
+        if (mid2 >= y1) mid2 = y1 - 2;
+        const live_overlay *ovp = ov_fn ? overlay : NULL;
+        pthread_mutex_lock(&jobs[0].lock);
+        jobs[0].src = src; jobs[0].stride = (unsigned)pitch; jobs[0].dst = dst;
+        jobs[0].par = par; jobs[0].y0 = mid1; jobs[0].y1 = mid2;
+        jobs[0].overlay = ovp; jobs[0].yuv = 1; jobs[0].busy = 1;
+        pthread_cond_signal(&jobs[0].changed);
+        pthread_mutex_unlock(&jobs[0].lock);
+        pthread_mutex_lock(&jobs[1].lock);
+        jobs[1].src = src; jobs[1].stride = (unsigned)pitch; jobs[1].dst = dst;
+        jobs[1].par = par; jobs[1].y0 = mid2; jobs[1].y1 = y1;
+        jobs[1].overlay = ovp; jobs[1].yuv = 1; jobs[1].busy = 1;
+        pthread_cond_signal(&jobs[1].changed);
+        pthread_mutex_unlock(&jobs[1].lock);
+        cubic_render_rows(g, &yuv_cache, (const uint8_t *)src, pitch, dst, DISP_STRIDE, y0, mid1, ov_fn, overlay);
+        for (int i = 0; i < 2; ++i) {
+            pthread_mutex_lock(&jobs[i].lock);
+            while (jobs[i].busy) pthread_cond_wait(&jobs[i].changed, &jobs[i].lock);
+            pthread_mutex_unlock(&jobs[i].lock);
+        }
+    } else if (parallel_count >= 1 && rem >= 120) {
+        /* Core 3 keeps a hot L1 cache and skips bottom OSD composition; give it ~62% of the rows. */
+        int mid = (y0 + (rem * 62) / 100) & ~1;
+        if (mid <= y0) mid = (y0 + 2) & ~1;
+        if (mid >= y1) mid = y1 - 2;
+        render_job_t *j = &jobs[0];
+        pthread_mutex_lock(&j->lock);
+        j->src = src; j->stride = (unsigned)pitch; j->dst = dst;
+        j->par = par; j->y0 = mid; j->y1 = y1;
+        j->overlay = ov_fn ? overlay : NULL; j->yuv = 1; j->busy = 1;
+        pthread_cond_signal(&j->changed);
+        pthread_mutex_unlock(&j->lock);
+        cubic_render_rows(g, &yuv_cache, (const uint8_t *)src, pitch, dst, DISP_STRIDE, y0, mid, ov_fn, overlay);
+        pthread_mutex_lock(&j->lock);
+        while (j->busy) pthread_cond_wait(&j->changed, &j->lock);
+        pthread_mutex_unlock(&j->lock);
+    } else {
+        cubic_render_rows(g, &yuv_cache, (const uint8_t *)src, pitch, dst, DISP_STRIDE, y0, y1, ov_fn, overlay);
+    }
 }
 
 static void render_yuv_finish(const uint32_t *src, unsigned height, unsigned stride, unsigned fmt,
@@ -557,57 +638,7 @@ static void render_yuv_finish(const uint32_t *src, unsigned height, unsigned str
     /* Convert the changed canvas pixels once, here, before any helper reads them. */
     if (overlay->strip.count) overlay_yuv_prepare(&overlay->strip);
 
-    if (y_from < DISP_H) {
-        int rem = DISP_H - y_from;
-        if (parallel_count == 2 && rem >= 180) {
-            /* Split tail across Core 3 (~42% hot cache) + Core 2 (~29%) + Core 1 (~29%). */
-            int mid1 = (y_from + (rem * 42) / 100) & ~1;
-            int mid2 = (y_from + (rem * 71) / 100) & ~1;
-            if (mid1 <= y_from) mid1 = (y_from + 2) & ~1;
-            if (mid2 <= mid1) mid2 = (mid1 + 2) & ~1;
-            if (mid2 >= DISP_H) mid2 = DISP_H - 2;
-            const live_overlay *ovp = ov_fn ? overlay : NULL;
-            pthread_mutex_lock(&jobs[0].lock);
-            jobs[0].src = src; jobs[0].stride = (unsigned)pitch; jobs[0].dst = dst;
-            jobs[0].par = par; jobs[0].y0 = mid1; jobs[0].y1 = mid2;
-            jobs[0].overlay = ovp; jobs[0].yuv = 1; jobs[0].busy = 1;
-            pthread_cond_signal(&jobs[0].changed);
-            pthread_mutex_unlock(&jobs[0].lock);
-            pthread_mutex_lock(&jobs[1].lock);
-            jobs[1].src = src; jobs[1].stride = (unsigned)pitch; jobs[1].dst = dst;
-            jobs[1].par = par; jobs[1].y0 = mid2; jobs[1].y1 = DISP_H;
-            jobs[1].overlay = ovp; jobs[1].yuv = 1; jobs[1].busy = 1;
-            pthread_cond_signal(&jobs[1].changed);
-            pthread_mutex_unlock(&jobs[1].lock);
-            cubic_render_rows(g, &yuv_cache, (const uint8_t *)src, pitch, dst, DISP_STRIDE,
-                              y_from, mid1, ov_fn, overlay);
-            for (int i = 0; i < 2; ++i) {
-                pthread_mutex_lock(&jobs[i].lock);
-                while (jobs[i].busy) pthread_cond_wait(&jobs[i].changed, &jobs[i].lock);
-                pthread_mutex_unlock(&jobs[i].lock);
-            }
-        } else if (parallel_count >= 1 && rem >= 120) {
-            /* Core 3 keeps a hot L1 cache and skips bottom OSD composition; give it ~62% of tail rows. */
-            int mid = (y_from + (rem * 62) / 100) & ~1;
-            if (mid <= y_from) mid = (y_from + 2) & ~1;
-            if (mid >= DISP_H) mid = DISP_H - 2;
-            render_job_t *j = &jobs[0];
-            pthread_mutex_lock(&j->lock);
-            j->src = src; j->stride = (unsigned)pitch; j->dst = dst;
-            j->par = par; j->y0 = mid; j->y1 = DISP_H;
-            j->overlay = ov_fn ? overlay : NULL; j->yuv = 1; j->busy = 1;
-            pthread_cond_signal(&j->changed);
-            pthread_mutex_unlock(&j->lock);
-            cubic_render_rows(g, &yuv_cache, (const uint8_t *)src, pitch, dst, DISP_STRIDE,
-                              y_from, mid, ov_fn, overlay);
-            pthread_mutex_lock(&j->lock);
-            while (j->busy) pthread_cond_wait(&j->changed, &j->lock);
-            pthread_mutex_unlock(&j->lock);
-        } else {
-            cubic_render_rows(g, &yuv_cache, (const uint8_t *)src, pitch, dst, DISP_STRIDE,
-                              y_from, DISP_H, ov_fn, overlay);
-        }
-    }
+    if (y_from < DISP_H) render_yuv_split(g, par, src, pitch, dst, y_from, DISP_H, ov_fn, overlay);
 
     if (ov_fn && y_from > 0) {
         for (unsigned ri = 0; ri < overlay->strip.count + overlay->ui->areas; ++ri) {
@@ -1900,6 +1931,7 @@ int main(int argc, char **argv)
         _exit(1);
     }
     helper_cores_read();
+    prestage_par_read();
     if (!render_helpers_start()) fprintf(stderr, "NV12 using single-thread fallback\n");
     uint64_t t_start = now_us();
     uint64_t t_report = t_start;

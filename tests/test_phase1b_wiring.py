@@ -40,8 +40,9 @@ def test_decoder_config_carries_the_tuning_fields_with_the_magic() -> None:
     for field, source in (("despike", "g_despike"), ("mono_comb", "g_mono_comb"), ("contrast", "g_contrast"),
                           ("brightness", "g_brightness"), ("gamma", "g_gamma"), ("sharpness", "g_sharpness")):
         assert re.search(rf"c\.{field}\s*= .*{source}", cfg), field
-    # L4 was rejected: always the decoder's default 4-strip grid
-    assert re.search(r"c\.n_strips\s*= CVBS_STRIPS;", cfg)
+    # L4 was rejected on the bench (W3/W4): the decoder's default 4-strip grid, 8 strips only with the
+    # exp_strips8 bench file since the parfor row-threshold fix (ANALOG_RESEARCH §40.2, tests/test_parfor_plan.py)
+    assert re.search(r"c\.n_strips\s*= g_strips8 \? CVBS_STRIPS_MAX : CVBS_STRIPS;", cfg)
     # The magic and the fields are set before either decoder call reads c.
     assert cfg.index("c.ext_magic") < cfg.index("cvbs_init(g_cv, &c)") < cfg.index("cvbs_config(g_cv, &c)")
 
@@ -137,7 +138,8 @@ def test_l2_pipelines_the_sync_path_and_falls_back() -> None:
     assert read.count("spec_submit(fd, next)") == 3
 
 
-PERF_FIELDS = ["mode", "fp16", "std", "il", "clr", "di", "ant", "fps", "dec_us", "steps", "par", "ren_us", "di_us",
+PERF_FIELDS = ["mode", "fp16", "std", "il", "clr", "di", "ant", "fps", "dec_us", "steps", "par", "par3", "ren_us",
+               "di_us",
                "arr2buf_us", "q_us", "late", "conc%", "err", "clk", "burst%", "L", "reacq", "slips", "holes", "ovr",
                "dup", "txw", "m7lag_us", "pf", "cp", "dcfit", "bw5v2", "usb_ms", "rtdrop", "freezes", "freeze_max_ms",
                "restarts", "poll_ms", "majflt", "l2", "iqdrop", "iqpk_kb"]   # bw5v2 only while the opt-in 20 MHz rules are sent

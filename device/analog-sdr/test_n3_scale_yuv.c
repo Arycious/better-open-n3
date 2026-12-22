@@ -246,6 +246,37 @@ static double now_us(void)
     return ts.tv_sec * 1e6 + ts.tv_nsec / 1e3;
 }
 
+/* n3_analog_disp.c render_yuv_split: rows [y0, y1) on three threads from 180 rows (42 % / 71 %), two from 120
+ * (62 %), else one. The display thread's part uses the shared cache c; each helper part a freshly reset cache. */
+static void render_split_like_disp(cubic_geometry *g, cubic_rows *c, const uint8_t *src, int pitch, uint8_t *dst,
+                                   int y0, int y1)
+{
+    static cubic_rows hc;
+    const int rem = y1 - y0;
+    if (rem <= 0) return;
+    if (rem >= 180) {
+        int mid1 = (y0 + (rem * 42) / 100) & ~1;
+        int mid2 = (y0 + (rem * 71) / 100) & ~1;
+        if (mid1 <= y0) mid1 = (y0 + 2) & ~1;
+        if (mid2 <= mid1) mid2 = (mid1 + 2) & ~1;
+        if (mid2 >= y1) mid2 = y1 - 2;
+        cubic_cache_reset(&hc);
+        cubic_render_rows(g, &hc, src, pitch, dst, 1920, mid2, y1, NULL, NULL);    /* helper 1 first */
+        cubic_cache_reset(&hc);
+        cubic_render_rows(g, &hc, src, pitch, dst, 1920, mid1, mid2, NULL, NULL);  /* helper 0 */
+        cubic_render_rows(g, c, src, pitch, dst, 1920, y0, mid1, NULL, NULL);
+    } else if (rem >= 120) {
+        int mid = (y0 + (rem * 62) / 100) & ~1;
+        if (mid <= y0) mid = (y0 + 2) & ~1;
+        if (mid >= y1) mid = y1 - 2;
+        cubic_cache_reset(&hc);
+        cubic_render_rows(g, &hc, src, pitch, dst, 1920, mid, y1, NULL, NULL);
+        cubic_render_rows(g, c, src, pitch, dst, 1920, y0, mid, NULL, NULL);
+    } else {
+        cubic_render_rows(g, c, src, pitch, dst, 1920, y0, y1, NULL, NULL);
+    }
+}
+
 /* ---------------------------------------------------------------- tests */
 
 static void test_reference_parity(void)
@@ -322,12 +353,33 @@ static void test_reference_parity(void)
                 cubic_render_rows(&g, &c, src, pitch, got, 1920, done, 1080, NULL, NULL);
                 if (done > 40) cubic_render_rows(&g, &c, src, pitch, got, 1920, 10, 40, NULL, NULL);
                 check_frame(got, want, "prestage", h, aspect, field, parity);
+
+                /* e) exp_prestage_par: the same incremental pre-staging in chunks of up to 192 rows
+                 *    (PRESTAGE_PAR_CHUNK), each split over three / two threads like render_yuv_split, then the
+                 *    finish of the remaining rows split the same way. */
+                memset(poison, 0x5A, (size_t)h * pitch);
+                memset(got, 0xA5, OUT_BYTES);
+                cubic_cache_reset(&c);
+                done = 0;
+                for (int rr = 0; rr < h; rr += steps[rnd() % 3] * (1 + (int)(rnd() % 4))) {
+                    memcpy(poison, src, (size_t)rr * pitch);
+                    int upto = cubic_out_rows_ready(&g, rr);
+                    if (upto > 1010) upto = 1010;
+                    while (done < upto) {
+                        const int y1 = upto - done > 192 ? done + 192 : upto;
+                        render_split_like_disp(&g, &c, poison, pitch, got, done, y1);
+                        done = y1;
+                    }
+                    memset(poison + (size_t)rr * pitch, 0x5A, (size_t)(h - rr) * pitch);
+                }
+                render_split_like_disp(&g, &c, src, pitch, got, done, 1080);
+                check_frame(got, want, "prestage-par", h, aspect, field, parity);
                 ++cases;
             }
         }
     }
     ref_vlinear = 0;
-    printf("reference parity: %d geometries x (full, 2 renderer splits, 3 random splits, prestage) exact\n",
+    printf("reference parity: %d geometries x (full, 2 renderer splits, 3 random splits, prestage, prestage-par) exact\n",
            cases);
     free(src); free(poison); free(want); free(got);
 }
