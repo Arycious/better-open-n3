@@ -110,5 +110,12 @@ static inline int32x4_t vshlq_s32(int32x4_t a, int32x4_t b)
 }
 static inline uint16x4_t vmovn_u32(uint32x4_t a)
 { uint16x4_t r; for (int i = 0; i < 4; i++) r.v[i] = (uint16_t)a.v[i]; return r; }
+static inline uint16x8_t vdupq_n_u16(uint16_t s) { uint16x8_t r; for (int i = 0; i < 8; i++) r.v[i] = s; return r; }
+static inline uint16x8_t vorrq_u16(uint16x8_t a, uint16x8_t b)
+{ uint16x8_t r; for (int i = 0; i < 8; i++) r.v[i] = (uint16_t)(a.v[i] | b.v[i]); return r; }
+static inline uint16x8_t vandq_u16(uint16x8_t a, uint16x8_t b)
+{ uint16x8_t r; for (int i = 0; i < 8; i++) r.v[i] = (uint16_t)(a.v[i] & b.v[i]); return r; }
+static inline uint16_t vmaxvq_u16(uint16x8_t a)
+{ uint16_t m = a.v[0]; for (int i = 1; i < 8; i++) if (a.v[i] > m) m = a.v[i]; return m; }
 
 #endif /* TEST_NEON_EMUL_H */

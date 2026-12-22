@@ -263,6 +263,19 @@ def test_neon_demodulator_computes_the_scalar_bytes(tmp_path: Path) -> None:
     scalar = _pipeline_digest(tmp_path, "scalar", [])
     neon = _pipeline_digest(tmp_path, "neon", ["-DN3_IQ_NEON", "-include", str(ROOT / "sdr" / "test_neon_emul.h")])
     assert scalar == neon
+    # ...and the bytes of v0.6.3's demodulator (before the n3_iq_lut_hold fast path, ANALOG_RESEARCH §40.1)
+    assert scalar == "bf25f7a9"
+
+
+def test_lut_hold_fast_path_wiring() -> None:
+    hdr = _read("sdr/n3_iq_demod.h")
+    blk = _between(hdr, "static inline void n3_iq_demod_block(", "\n}\n")
+    # step 4 ORs the blank bits on both paths; step 5 is the kernel that test_n3_iq_pipeline.c checks (case 5b)
+    assert "vblank = vorrq_u16(vblank, v);" in blk and "any_blank |= x;" in blk
+    assert "pang = n3_iq_lut_hold(st->lut64, ix, len, any_blank, pang, dst_fm + off);" in blk
+    hold = _between(hdr, "static inline int8_t n3_iq_lut_hold(", "\n}\n")
+    assert "if (!(any_blank & N3_IQ_BLANK)) {" in hold and "return out[len - 1u];" in hold
+    assert "LUT hold kernel" in _read("sdr/test_n3_iq_pipeline.c")
 
 
 def test_demodulator_has_no_whole_block_envelope_pass() -> None:

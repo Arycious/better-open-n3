@@ -47,6 +47,7 @@ static int fast_fault, fast_active;
 #include "sdr_shm3.h"
 #include "analg3n_version.h"
 #include "n3_iq_demod.h"    /* FM_FLG_IQ_OUT: A55 6 MHz complex IF LPF + FM discriminator (daemon only) */
+#include "n3_parfor_plan.h"  /* parfor helper count / slices / decode CPU mask (host-tested) */
 #include "n3_path_align.h"  /* PA_TABLE/PA_RESULT/PA_WORDS: daemon aligns 4-ant QUAD path modes via CMD_R32/W32 (0 hook bytes) */
 
 /* ---- Linux aarch64 syscall numbers ---- */
@@ -1304,6 +1305,15 @@ static int g_sharpness  = 0;          /* analog.cmd set-sharpness 0..3: 0 = [1 4
 #define PATH_EXP_CHROMA_SMOOTH ODJI_DIR "/exp_chroma_smooth"
 static int g_weak_adapt    = 1;       /* analog.cmd set-weak-adapt 0|1 */
 static int g_chroma_smooth = 0;       /* analog.cmd set-chroma-smooth 0|1 */
+/* Bench opt-ins, read once at start (no analog.cmd command: they change thread placement or the strip grid).
+ * exp_strips8: 8 decoder strips per field instead of 4 (CVBS_STRIPS). Not byte-identical to 4 strips (the H grid is
+ * refitted per strip, sdr/cvbs/test_cvbs.c test_strips) and not live-benched since the parfor fix (§40.2).
+ * exp_dec_cores12: decode thread + parfor helpers on Cores 1-2 (N3_DEC_CPUS_CORES12) instead of 0-2; parfor then
+ * splits in two, never three (§11.5, §40.1). */
+#define PATH_EXP_STRIPS8       ODJI_DIR "/exp_strips8"
+#define PATH_EXP_DEC_CORES12   ODJI_DIR "/exp_dec_cores12"
+static int g_strips8       = 0;
+static u32 g_dec_cpus      = N3_DEC_CPUS_DEFAULT;   /* CPU mask of the decode thread and the parfor helpers */
 /* L2 epoch pipelining on the sync N3 path: on by default (section 36, m7lag_us 1250-2000 -> 250-1000). Off for
  * this session: set-pipe-epoch 0; off for good: the file no_pipe_epoch. A failed read turns it off until the
  * link reopens (pipe_epoch_fallback). */
@@ -3500,10 +3510,9 @@ static __attribute__((naked, noinline)) s64 spawn_worker_thread(void (*fn)(void)
     );
 }
 
-/* ---- Adaptive 2/3-Core Zero-Livelock Futex Slice Pool for E3T Quad Cortex-A55 ----
- * Uses 2 threads (demod + 1 helper) on quarter-strips (<100 rows) so demod(2) + sdr-view(2)
- * fit cleanly in 4 Cortex-A55 cores with ZERO oversubscription, and 3 threads on full fields!
- * Futex completion barrier eliminates spin-wait livelock completely if a helper is preempted. */
+/* ---- 2/3-thread futex slice pool for the CVBS decoder (cvbs_cfg_t.parfor) ----
+ * The decode thread plus up to two helpers, one slice each; how many and which rows: n3_parfor_plan.h.
+ * The futex completion barrier never spins for long if a helper is preempted. */
 static u8                       g_par_stack[2][65536u] __attribute__((aligned(16)));
 static volatile u32             g_par_kick[2] = { 0u, 0u };
 static volatile u32             g_par_done[2] = { 0u, 0u };
@@ -3873,7 +3882,9 @@ static int bulk_read_stream_to_ring(int fd, u32 total, u32 timeout_ms, const str
  * everything the stage wrote. Waiting is futex only, on both sides: no FIFO thread spins. */
 #define IQ_SPSC_SZ     1048576u                    /* 34 ms of 30.72 MB/s I/Q (QUAD 10 MHz) */
 #define IQ_SPSC_MASK   (IQ_SPSC_SZ - 1u)
-#define IQ_SPSC_CHUNK  32768u                      /* bytes per stage call on the I/Q thread */
+#define IQ_SPSC_CHUNK  8192u                       /* bytes per stage call on the I/Q thread: 0.27 ms of QUAD I/Q
+                                                    * (32 KiB was 1.07 ms), so FM bytes reach g_bb_ring and the
+                                                    * decoder in smaller steps (ANALOG_RESEARCH §40.1) */
 #define IQ_GAP_N       16u                         /* overflow records (power of 2) */
 static u8           g_iq_ring[IQ_SPSC_SZ] __attribute__((aligned(64)));
 static volatile u64 g_iq_wr __attribute__((aligned(64)));  /* USB thread only */
@@ -4384,7 +4395,7 @@ static void spec_discard(int fd)
 static void par_helper_loop(int id)
 {
     sc6(SYS_setpriority, 0, 0, (u64)(s64)-10, 0, 0, 0);
-    set_cpu_affinity(7u); /* Cores 0-2: 3 cores for 3 CVBS threads; Core 3 reserved for n3_analog_disp */
+    set_cpu_affinity(g_dec_cpus); /* Cores 0-2 (exp_dec_cores12: 1-2); Core 3 reserved for n3_analog_disp */
     set_rt_fifo(30);
     n3_rt_budget rb;
     n3_rt_budget_start(&rb, now_us(), thread_cpu_us());
@@ -4404,13 +4415,7 @@ static void par_helper_loop(int id)
         cvbs_slice_fn fn = g_par_fn;
         void *ctx = g_par_ctx;
         int y0, y1;
-        if (nhelp <= 1u) {
-            y0 = total / 2;
-            y1 = total;
-        } else {
-            y0 = (id == 0) ? (total / 3) : ((total * 2) / 3);
-            y1 = (id == 0) ? ((total * 2) / 3) : total;
-        }
+        n3_parfor_slice(total, nhelp, (u32)id + 1u, &y0, &y1);
         if (fn && y1 > y0) fn(y0, y1, id + 1, ctx);
         __atomic_store_n(&g_par_done[id], seen, __ATOMIC_RELEASE);
         __asm__ volatile("dmb ish" ::: "memory");
@@ -4423,17 +4428,20 @@ static void par_helper_loop(int id)
 static void par_helper_0(void) { par_helper_loop(0); }
 static void par_helper_1(void) { par_helper_loop(1); }
 
-static u32 g_par_calls, g_par_disp;                 /* telemetry: parfor calls, of them run on helpers */
+static u32 g_par_calls, g_par_disp, g_par_disp3;   /* telemetry: parfor calls, of them on helpers, on two helpers */
 
+/* Slices and helper count: n3_parfor_plan.h. Three threads from 24 rows on (8 rows a slice) when the decode mask
+ * has three cores; two on a two-core mask (exp_dec_cores12). Before §40.2 two helpers needed >= 45 rows. */
 static void parfor_dispatch(int total_rows, cvbs_slice_fn fn, void *ctx)
 {
     g_par_calls++;
-    if (!g_par_ok || total_rows < 24) {
+    const u32 nhelp = g_par_ok ? n3_parfor_helpers(total_rows, g_dec_cpus) : 0u;
+    if (nhelp == 0u) {
         fn(0, total_rows, 0, ctx);
         return;
     }
-    u32 nhelp = (total_rows >= 45) ? 2u : 1u;
     g_par_disp++;
+    if (nhelp == 2u) g_par_disp3++;
     g_par_rows   = total_rows;
     g_par_active = nhelp;
     g_par_fn     = fn;
@@ -4445,7 +4453,9 @@ static void parfor_dispatch(int total_rows, cvbs_slice_fn fn, void *ctx)
         __atomic_store_n(&g_par_kick[i], want[i], __ATOMIC_RELEASE);
         futex_wake(&g_par_kick[i], 1u);
     }
-    fn(0, (nhelp <= 1u) ? (total_rows / 2) : (total_rows / 3), 0, ctx);
+    int c0, c1;
+    n3_parfor_slice(total_rows, nhelp, 0u, &c0, &c1);
+    fn(c0, c1, 0, ctx);
     for (u32 i = 0u; i < nhelp; i++) {
         u32 spin = 0u;
         while (__atomic_load_n(&g_par_done[i], __ATOMIC_ACQUIRE) != want[i]) {
@@ -4549,7 +4559,9 @@ static void demod_ensure_config(u32 vmode, int reset_demod, u32 ant_sel)
     c.brightness = (s8)clamp_int(g_brightness, -CVBS_ADJ_MAX, CVBS_ADJ_MAX);
     c.gamma      = (s8)clamp_int(g_gamma, -CVBS_ADJ_MAX, CVBS_ADJ_MAX);
     c.sharpness  = (u8)clamp_int(g_sharpness, 0, CVBS_SHARP_MAX);
-    c.n_strips   = CVBS_STRIPS;   /* 6 and 8 strips were measured and rejected (section 36: RT throttle) */
+    /* 4 strips; 8 only with the exp_strips8 bench file (§36 W3/W4 rejected 6 / 8 strips on dec_us ~13 ms, measured
+     * while 30- and 40-row strips still ran parfor on two threads: §40.2) */
+    c.n_strips   = g_strips8 ? CVBS_STRIPS_MAX : CVBS_STRIPS;
     c.weak_adapt    = (u8)(g_weak_adapt ? 1 : 0);
     c.chroma_smooth = (u8)(g_chroma_smooth ? 1 : 0);
     if (reset_demod || !g_cv_inited || g_cv_fs != want_fs) {
@@ -4669,7 +4681,7 @@ static void demod_worker_main(void)
 
     log_use_ring(&g_log_video);
     sc6(SYS_setpriority, 0, 0, (u64)(s64)-10, 0, 0, 0); /* high demod priority below USB3 reaper (-16) */
-    set_cpu_affinity(7u); /* Cores 0-2: 3 cores for 3 CVBS threads; Core 3 reserved for n3_analog_disp */
+    set_cpu_affinity(g_dec_cpus); /* Cores 0-2 (exp_dec_cores12: 1-2); Core 3 reserved for n3_analog_disp */
     set_rt_fifo(30);
     n3_rt_budget rb;
     n3_rt_budget_start(&rb, now_us(), thread_cpu_us());
@@ -4862,6 +4874,7 @@ static void demod_worker_main(void)
                 pp = buf_str(pp, " steps="); pp = buf_u64(pp, (u64)p_steps);
                 pp = buf_str(pp, " par="); pp = buf_u64(pp, (u64)g_par_calls); pp = buf_str(pp, "/"); pp = buf_u64(pp, (u64)g_par_disp);
                 pp = buf_str(pp, "/"); pp = buf_u64(pp, (u64)g_par_ok);
+                pp = buf_str(pp, " par3="); pp = buf_u64(pp, (u64)g_par_disp3);   /* of them on three threads */
                 pp = buf_str(pp, " ren_us="); pp = buf_u64(pp, p_ren_us / p_fields);
                 pp = buf_str(pp, " di_us="); pp = buf_u64(pp, g_di_us_acc / p_fields);   /* native rows, per field */
                 pp = buf_str(pp, " arr2buf_us="); pp = buf_u64(pp, p_arr_n ? p_arr_us / p_arr_n : 0ULL);
@@ -5309,6 +5322,11 @@ int c_main(int argc, char **argv)
     g_chroma_smooth = path_exists(PATH_EXP_CHROMA_SMOOTH) ? 1 : 0;
     if (!g_weak_adapt) out_str("[sdr] " PATH_NO_WEAK_ADAPT ": noise-adaptive deinterlace / grain / comb thresholds off\n");
     if (g_chroma_smooth) out_str("[sdr] " PATH_EXP_CHROMA_SMOOTH ": vertical chroma smoothing and coring on\n");
+    /* Bench opt-ins (before the decode threads start: they read g_dec_cpus once). */
+    g_strips8 = path_exists(PATH_EXP_STRIPS8) ? 1 : 0;
+    g_dec_cpus = path_exists(PATH_EXP_DEC_CORES12) ? N3_DEC_CPUS_CORES12 : N3_DEC_CPUS_DEFAULT;
+    if (g_strips8) out_str("[sdr] " PATH_EXP_STRIPS8 ": 8 decoder strips per field\n");
+    if (g_dec_cpus != N3_DEC_CPUS_DEFAULT) out_str("[sdr] " PATH_EXP_DEC_CORES12 ": decode threads on Cores 1-2, parfor in two\n");
 
     /* Snapshot current analog.cmd EOF BEFORE any USB probe so commands arriving during startup are never lost */
     sdr_cmd_cursor cmd_cur = { 0, 0 };
