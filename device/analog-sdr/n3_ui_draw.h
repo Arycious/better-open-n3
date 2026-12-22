@@ -385,14 +385,37 @@ static void ui_glyph_row(uint8_t *out, const ui_glyph *g, const uint32_t *bits, 
     }
 }
 
-static inline int ui_wicon_ink(const uint8_t *buf, int gx, int gy)
+static inline int ui_nibble_ink(const uint8_t *buf, int iw, int ih, int gx, int gy)
 {
-    if (gx < 0 || gy < 0 || gx >= N3_WARN_ICON_W || gy >= N3_WARN_ICON_H) return 0;
-    const unsigned idx = (unsigned)(gy * N3_WARN_ICON_W + gx);
+    if (gx < 0 || gy < 0 || gx >= iw || gy >= ih) return 0;
+    const unsigned idx = (unsigned)(gy * iw + gx);
     return (int)((buf[idx >> 1] >> ((idx & 1u) ? 4u : 0u)) & 15u);
 }
 
-/* A text item (text 1), a UI icon (text 2), or a 54x54 Nano Banana warning icon (text 3). */
+static void ui_nibble_icon_row(uint8_t *out, const ui_item *it, const uint8_t *buf, int iw, int ih, int dy, int chroma)
+{
+    if (dy + chroma < 0 || dy >= ih) return;
+    const int width = (int)CANVAS_W * UI_SCALE;
+    if (!chroma) {
+        for (int gx = 0; gx < iw; gx++) {
+            const int ink = ui_nibble_ink(buf, iw, ih, gx, dy);
+            const int x = it->x + gx;
+            if (!ink || x < 0 || x >= width) continue;
+            out[x] = ink == 15 ? it->color.y : ui_mix(out[x], it->color.y, 17 * ink);
+        }
+        return;
+    }
+    for (int x = it->x & ~1; x < it->x + iw; x += 2) {
+        const int gx = x - it->x;
+        const int ink = ui_nibble_ink(buf, iw, ih, gx, dy) + ui_nibble_ink(buf, iw, ih, gx + 1, dy) +
+                        ui_nibble_ink(buf, iw, ih, gx, dy + 1) + ui_nibble_ink(buf, iw, ih, gx + 1, dy + 1);
+        if (!ink || x < 0 || x >= width) continue;
+        out[x] = ui_mix(out[x], it->color.cb, ink * 256 / 60);
+        out[x + 1] = ui_mix(out[x + 1], it->color.cr, ink * 256 / 60);
+    }
+}
+
+/* A text item (text 1), UI icon (text 2), 80x80 warning icon (text 3), or 42x42 HUD badge icon (text 4). */
 static void ui_text_row(uint8_t *out, const ui_item *it, int dy, int chroma)
 {
     if (it->text == 2) {
@@ -402,26 +425,14 @@ static void ui_text_row(uint8_t *out, const ui_item *it, int dy, int chroma)
     }
     if (it->text == 3) {
         const uint8_t wid = (uint8_t)it->s[0];
-        if (wid >= N3_WICON_COUNT || dy + chroma < 0 || dy >= N3_WARN_ICON_H) return;
-        const uint8_t *buf = k_n3_wicons[wid];
-        const int width = (int)CANVAS_W * UI_SCALE;
-        if (!chroma) {
-            for (int gx = 0; gx < N3_WARN_ICON_W; gx++) {
-                const int ink = ui_wicon_ink(buf, gx, dy);
-                const int x = it->x + gx;
-                if (!ink || x < 0 || x >= width) continue;
-                out[x] = ink == 15 ? it->color.y : ui_mix(out[x], it->color.y, 17 * ink);
-            }
-            return;
-        }
-        for (int x = it->x & ~1; x < it->x + N3_WARN_ICON_W; x += 2) {
-            const int gx = x - it->x;
-            const int ink = ui_wicon_ink(buf, gx, dy) + ui_wicon_ink(buf, gx + 1, dy) +
-                            ui_wicon_ink(buf, gx, dy + 1) + ui_wicon_ink(buf, gx + 1, dy + 1);
-            if (!ink || x < 0 || x >= width) continue;
-            out[x] = ui_mix(out[x], it->color.cb, ink * 256 / 60);
-            out[x + 1] = ui_mix(out[x + 1], it->color.cr, ink * 256 / 60);
-        }
+        if (wid < N3_WICON_COUNT)
+            ui_nibble_icon_row(out, it, k_n3_wicons[wid], N3_WARN_ICON_W, N3_WARN_ICON_H, dy, chroma);
+        return;
+    }
+    if (it->text == 4) {
+        const uint8_t hid = (uint8_t)it->s[0];
+        if (hid < N3_HICON_COUNT)
+            ui_nibble_icon_row(out, it, k_n3_hicons[hid], N3_HUD_ICON_W, N3_HUD_ICON_H, dy, chroma);
         return;
     }
     const ui_font_pack *fp = (it->flags & UI_FLAG_CUSTOM_FONT) ? ui_active_custom_font : NULL;

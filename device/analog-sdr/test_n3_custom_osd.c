@@ -567,14 +567,15 @@ static void test_warn_icons_sd_and_mbps(void)
     ui_list list;
     ui_draw(&list, &v);
     verify_1080_bounds_and_pixels(&list);
-    int saw_bolt = 0, saw_sd = 0, saw_mbps = 0, saw_batt_pct = 0;
+    int saw_bolt = 0, saw_sd = 0, saw_mbps = 0, saw_batt_pct = 0, saw_hicon = 0;
     for (unsigned i = 0; i < list.count; i++) {
         if (list.item[i].text == 3 && (uint8_t)list.item[i].s[0] == N3_WICON_BOLT_PRI) saw_bolt = 1;
-        if (list.item[i].text == 1 && strstr(list.item[i].s, "SD 42 MIN")) saw_sd = 1;
+        if (list.item[i].text == 4 && (uint8_t)list.item[i].s[0] == N3_HICON_SD_PRI) saw_sd = 1;
+        if (list.item[i].text == 4 && (uint8_t)list.item[i].s[0] == N3_HICON_BATT_PRI) saw_hicon = 1;
         if (list.item[i].text == 1 && strstr(list.item[i].s, "14.2 MBPS")) saw_mbps = 1;
         if (list.item[i].text == 1 && strstr(list.item[i].s, "24%")) saw_batt_pct = 1;
     }
-    CHECK(saw_bolt && saw_sd && saw_mbps && saw_batt_pct);
+    CHECK(saw_bolt && saw_sd && saw_mbps && saw_batt_pct && saw_hicon);
 
     /* Verify blink-off phase hides icon cleanly */
     v.anim_ms = 600;
@@ -585,6 +586,34 @@ static void test_warn_icons_sd_and_mbps(void)
     }
     CHECK(!saw_bolt_off);
 
+    /* Verify progressive Mbps blink: >30 Mbps steady, 25 Mbps slow blink, 5 Mbps fast blink */
+    v.batt_mv = 7900;
+    v.stream_kbps = 35000;
+    v.anim_ms = 900;
+    ui_draw(&list, &v);
+    int saw_steady_35 = 0;
+    for (unsigned i = 0; i < list.count; i++)
+        if (list.item[i].text == 1 && strstr(list.item[i].s, "35.0 MBPS")) saw_steady_35 = 1;
+    CHECK(saw_steady_35);
+
+    /* At 5.0 Mbps (period ~346 ms, on_ms ~214 ms), anim_ms=260 must be in blink-OFF phase */
+    v.stream_kbps = 5000;
+    v.anim_ms = 260;
+    ui_draw(&list, &v);
+    int saw_5_off = 0;
+    for (unsigned i = 0; i < list.count; i++)
+        if (list.item[i].text == 1 && strstr(list.item[i].s, "5.0 MBPS")) saw_5_off = 1;
+    CHECK(!saw_5_off);
+
+    /* At 30.0 Mbps (period 1400 ms, on_ms 868 ms), anim_ms=260 must still be ON (slower blink) */
+    v.stream_kbps = 30000;
+    v.anim_ms = 260;
+    ui_draw(&list, &v);
+    int saw_30_on = 0;
+    for (unsigned i = 0; i < list.count; i++)
+        if (list.item[i].text == 1 && strstr(list.item[i].s, "30.0 MBPS")) saw_30_on = 1;
+    CHECK(saw_30_on);
+
     /* LAND NOW (6500 mV -> 96x96 Skull icon) + REC with SD remaining */
     v.anim_ms = 0;
     v.batt_mv = 6500;
@@ -594,7 +623,7 @@ static void test_warn_icons_sd_and_mbps(void)
     int saw_skull = 0, saw_rec_sd = 0;
     for (unsigned i = 0; i < list.count; i++) {
         if (list.item[i].text == 3 && (uint8_t)list.item[i].s[0] == N3_WICON_SKULL_PRI) saw_skull = 1;
-        if (list.item[i].text == 1 && strstr(list.item[i].s, "REC 01:24 42M")) saw_rec_sd = 1;
+        if (list.item[i].text == 1 && strstr(list.item[i].s, "01:24  42M")) saw_rec_sd = 1;
     }
     CHECK(saw_skull && saw_rec_sd);
 }

@@ -570,7 +570,7 @@ index ef8b70b..53bd09c 100644
      # su cannot signal a start_dji_system supervisor (hidepid=2).
      if [ "$(cat "$PIDFILE" 2>/dev/null)" != "$$" ]; then
 diff --git a/device/analog-sdr/n3_ui_draw.h b/device/analog-sdr/n3_ui_draw.h
-index 78b1c5a..f9663d0 100644
+index 78b1c5a..1af8335 100644
 --- a/device/analog-sdr/n3_ui_draw.h
 +++ b/device/analog-sdr/n3_ui_draw.h
 @@ -14,6 +14,7 @@
@@ -743,48 +743,59 @@ index 78b1c5a..f9663d0 100644
  }
  
  /* Row gy of one glyph, its left edge at display pixel x0. */
-@@ -319,7 +385,14 @@ static void ui_glyph_row(uint8_t *out, const ui_glyph *g, const uint32_t *bits,
+@@ -319,7 +385,37 @@ static void ui_glyph_row(uint8_t *out, const ui_glyph *g, const uint32_t *bits,
      }
  }
  
 -/* A text item (text 1) or an icon (text 2: its number in s[0], y the icon's top row). */
-+static inline int ui_wicon_ink(const uint8_t *buf, int gx, int gy)
++static inline int ui_nibble_ink(const uint8_t *buf, int iw, int ih, int gx, int gy)
 +{
-+    if (gx < 0 || gy < 0 || gx >= N3_WARN_ICON_W || gy >= N3_WARN_ICON_H) return 0;
-+    const unsigned idx = (unsigned)(gy * N3_WARN_ICON_W + gx);
++    if (gx < 0 || gy < 0 || gx >= iw || gy >= ih) return 0;
++    const unsigned idx = (unsigned)(gy * iw + gx);
 +    return (int)((buf[idx >> 1] >> ((idx & 1u) ? 4u : 0u)) & 15u);
 +}
 +
-+/* A text item (text 1), a UI icon (text 2), or a 54x54 Nano Banana warning icon (text 3). */
++static void ui_nibble_icon_row(uint8_t *out, const ui_item *it, const uint8_t *buf, int iw, int ih, int dy, int chroma)
++{
++    if (dy + chroma < 0 || dy >= ih) return;
++    const int width = (int)CANVAS_W * UI_SCALE;
++    if (!chroma) {
++        for (int gx = 0; gx < iw; gx++) {
++            const int ink = ui_nibble_ink(buf, iw, ih, gx, dy);
++            const int x = it->x + gx;
++            if (!ink || x < 0 || x >= width) continue;
++            out[x] = ink == 15 ? it->color.y : ui_mix(out[x], it->color.y, 17 * ink);
++        }
++        return;
++    }
++    for (int x = it->x & ~1; x < it->x + iw; x += 2) {
++        const int gx = x - it->x;
++        const int ink = ui_nibble_ink(buf, iw, ih, gx, dy) + ui_nibble_ink(buf, iw, ih, gx + 1, dy) +
++                        ui_nibble_ink(buf, iw, ih, gx, dy + 1) + ui_nibble_ink(buf, iw, ih, gx + 1, dy + 1);
++        if (!ink || x < 0 || x >= width) continue;
++        out[x] = ui_mix(out[x], it->color.cb, ink * 256 / 60);
++        out[x + 1] = ui_mix(out[x + 1], it->color.cr, ink * 256 / 60);
++    }
++}
++
++/* A text item (text 1), UI icon (text 2), 80x80 warning icon (text 3), or 42x42 HUD badge icon (text 4). */
  static void ui_text_row(uint8_t *out, const ui_item *it, int dy, int chroma)
  {
      if (it->text == 2) {
-@@ -327,10 +400,64 @@ static void ui_text_row(uint8_t *out, const ui_item *it, int dy, int chroma)
+@@ -327,10 +423,52 @@ static void ui_text_row(uint8_t *out, const ui_item *it, int dy, int chroma)
              ui_glyph_row(out, &ui_icon[(uint8_t)it->s[0]], ui_icon_bits, it->x, dy, chroma, it->color);
          return;
      }
 +    if (it->text == 3) {
 +        const uint8_t wid = (uint8_t)it->s[0];
-+        if (wid >= N3_WICON_COUNT || dy + chroma < 0 || dy >= N3_WARN_ICON_H) return;
-+        const uint8_t *buf = k_n3_wicons[wid];
-+        const int width = (int)CANVAS_W * UI_SCALE;
-+        if (!chroma) {
-+            for (int gx = 0; gx < N3_WARN_ICON_W; gx++) {
-+                const int ink = ui_wicon_ink(buf, gx, dy);
-+                const int x = it->x + gx;
-+                if (!ink || x < 0 || x >= width) continue;
-+                out[x] = ink == 15 ? it->color.y : ui_mix(out[x], it->color.y, 17 * ink);
-+            }
-+            return;
-+        }
-+        for (int x = it->x & ~1; x < it->x + N3_WARN_ICON_W; x += 2) {
-+            const int gx = x - it->x;
-+            const int ink = ui_wicon_ink(buf, gx, dy) + ui_wicon_ink(buf, gx + 1, dy) +
-+                            ui_wicon_ink(buf, gx, dy + 1) + ui_wicon_ink(buf, gx + 1, dy + 1);
-+            if (!ink || x < 0 || x >= width) continue;
-+            out[x] = ui_mix(out[x], it->color.cb, ink * 256 / 60);
-+            out[x + 1] = ui_mix(out[x + 1], it->color.cr, ink * 256 / 60);
-+        }
++        if (wid < N3_WICON_COUNT)
++            ui_nibble_icon_row(out, it, k_n3_wicons[wid], N3_WARN_ICON_W, N3_WARN_ICON_H, dy, chroma);
++        return;
++    }
++    if (it->text == 4) {
++        const uint8_t hid = (uint8_t)it->s[0];
++        if (hid < N3_HICON_COUNT)
++            ui_nibble_icon_row(out, it, k_n3_hicons[hid], N3_HUD_ICON_W, N3_HUD_ICON_H, dy, chroma);
 +        return;
 +    }
 +    const ui_font_pack *fp = (it->flags & UI_FLAG_CUSTOM_FONT) ? ui_active_custom_font : NULL;
@@ -826,7 +837,7 @@ index 78b1c5a..f9663d0 100644
  }
  
  /* Something is on display row y, or on the colour row of rows y and y + 1. */
-@@ -392,6 +519,8 @@ static const char *ui_help(int tile, const char *value, int recording)
+@@ -392,6 +530,8 @@ static const char *ui_help(int tile, const char *value, int recording)
      case SET_AUTOLEVEL: return UI_IS("On") ? "Evens out dark or bright scenes" : "The picture as the camera sends it";
      case SET_VSIGN: return "Try -1 if NTSC colours look wrong";
      case SET_RF_BW: return !strncmp(v, "20", 2) ? "Stronger colour, one antenna" : "Best on a weak signal";
@@ -835,7 +846,7 @@ index 78b1c5a..f9663d0 100644
      default: return NULL;
      }
  #undef UI_IS
-@@ -428,7 +557,8 @@ static const char *const ui_tile_labels[] = {
+@@ -428,7 +568,8 @@ static const char *const ui_tile_labels[] = {
      [SET_VSIGN] = "NTSC V-sign", [SET_RF_BW] = "Bandwidth", [SET_BRIGHTNESS] = "Brightness",
      [SET_CONTRAST] = "Contrast", [SET_SHARPNESS] = "Sharpness", [SET_GAMMA] = "Gamma",
      [SET_DESPIKE] = "Streak filter", [SET_MONO_COMB] = "Mono comb", [SET_CHROMA_SMOOTH] = "Chroma smooth",
@@ -845,7 +856,7 @@ index 78b1c5a..f9663d0 100644
      [TILE_FIND] = "Find channel", [TILE_CLIPS] = "Clips", [TILE_MORE] = "Settings", [TILE_LEAVE] = "Analog",
      [TILE_PICTURE] = "Picture", [TILE_FILTERS] = "Filters", [TILE_RECEIVER] = "Receiver",
  };
-@@ -790,6 +920,8 @@ static void ui_corners(ui_list *l, const ui_view *v)
+@@ -790,6 +931,8 @@ static void ui_corners(ui_list *l, const ui_view *v)
      for (int i = 0; i < ll; i++) lx = ui_line_at(l, left[i], ln[i], lx + (i ? 10 : 0), UI_BASE, v);
  }
  
@@ -854,7 +865,7 @@ index 78b1c5a..f9663d0 100644
  static void ui_draw(ui_list *l, const ui_view *v)
  {
      const menu_page_t page = v->menu->page;
-@@ -821,7 +953,10 @@ static void ui_draw(ui_list *l, const ui_view *v)
+@@ -821,7 +964,10 @@ static void ui_draw(ui_list *l, const ui_view *v)
      if (v->hud->warn == WARN_NOTICE && v->notice)
          ui_warning(l, v->notice, v->notice_bad ? UI_DARK : UI_FG, v->notice_bad ? UI_RED : UI_PANEL, panel_right,
                     stack ? UI_MSG_Y_TALL : UI_MSG_Y);
