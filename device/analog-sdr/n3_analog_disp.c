@@ -2054,6 +2054,7 @@ int main(int argc, char **argv)
     yuv_stage_t staged;
     memset(&staged, 0, sizeof staged);
     int ui_rows = PRESTAGE_ROWS; /* display rows above the menu and HUD of the last frame */
+    int live_low_latency = -1;
     channel_set_grid(&ic, ic.band_idx, ic.ch_idx, now_us());
     ic.live = 1;
     exp_disp_latest_update();
@@ -2066,6 +2067,14 @@ int main(int argc, char **argv)
         ic.scanning = shm->mode == 2u && now_us() - last_frame_us < SCAN_STEP_US;
         input_poll(&ic);
         if (g_stop) break;
+        if (live_low_latency != ic.menu.low_latency) {
+            live_low_latency = ic.menu.low_latency;
+            for (int par = 0; par < 2; ++par) {
+                yuv_geom[par].hlinear = yuv_geom[par].vlinear = live_low_latency;
+                yuv_geom[par].height = 0; /* regenerate the taps for the same input dimensions */
+            }
+            staged.gen = 0;
+        }
         if (was_playing && !playing) {
             t_report = now_us();
             last_report_frames = frames;

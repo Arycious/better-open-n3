@@ -54,8 +54,8 @@ typedef struct {
     int height, aspect, field, parity;
     /* 1 = bilinear rows instead of Catmull-Rom, for the MP4 worker: the vertical pass
      * is most of the cost, and recordings have to share the CPU with the live picture.
-     * Set before the first cubic_setup() and leave it. */
-    int vlinear;
+     * hlinear: bilinear columns too, for Low Latency. After a change, the next cubic_setup() must compute again. */
+    int vlinear, hlinear;
     int x, w;
     uint16_t y_near[N3_SCALE_DST_W];
     cubic_h4 hy[N3_SCALE_DST_W];
@@ -173,7 +173,18 @@ static inline void cubic_setup(cubic_geometry *g, int height, int aspect, int fi
 
     for (int x = 0; x < g->w; ++x) {
         double at = ((double)x + 0.5) * (double)N3_SCALE_SRC_W / (double)g->w - 0.5;
-        n3s_cr_taps(at, N3_SCALE_SRC_W, g->hy[x].idx, g->hy[x].w);
+        cubic_h4 *h = &g->hy[x];
+        if (g->hlinear) {
+            int b = n3s_floori(at);
+            int w1 = (int)((at - b) * 128.0 + 0.5);
+            h->idx[0] = h->idx[1] = n3s_clampi(b, 0, N3_SCALE_SRC_W - 1);
+            h->idx[2] = h->idx[3] = n3s_clampi(b + 1, 0, N3_SCALE_SRC_W - 1);
+            h->w[0] = h->w[3] = 0;
+            h->w[1] = 128 - w1;
+            h->w[2] = w1;
+        } else {
+            n3s_cr_taps(at, N3_SCALE_SRC_W, h->idx, h->w);
+        }
         double nr = at + 0.5;
         g->y_near[x] = (uint16_t)n3s_clampi(nr < 0.0 ? 0 : (int)nr, 0, N3_SCALE_SRC_W - 1);
     }
