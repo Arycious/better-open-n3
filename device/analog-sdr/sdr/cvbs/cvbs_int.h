@@ -35,6 +35,9 @@ static inline double prof_now(void) { struct timespec t; clock_gettime(CLOCK_THR
 
 typedef struct {
     float   px[PX_N];                /* composite on the line-locked pixel grid (same offset from the H edge on all lines) */
+#if defined(__aarch64__)
+    _Float16 half_px[PX_N];         /* px as interpolated: HYBRID comb inputs */
+#endif
     float   bre, bim;                /* burst phasor (absolute carrier phase) */
     float   porch_amp;               /* post-burst subcarrier amplitude */
     float   nre, nim;                /* post-burst phasor, like bre / bim */

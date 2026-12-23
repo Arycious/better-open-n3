@@ -159,6 +159,7 @@ void cvbs_init(cvbs_t *d, const cvbs_cfg_t *cfg)
 void cvbs_config(cvbs_t *d, const cvbs_cfg_t *cfg)
 {
     int restart = cfg->fs != d->cfg.fs || cfg->std != d->cfg.std || cfg->invert != d->cfg.invert;
+    int fresh = cfg->fp16 != d->cfg.fp16;                    /* the lines held have no half_px */
     int fmt = (cfg->preset == CVBS_PRESET_HYBRID) != d->yuv;
     if ((cfg->auto_level != 0) != (d->cfg.auto_level != 0)) ae_reset(d);
     apply_cfg(d, cfg);
@@ -166,7 +167,10 @@ void cvbs_config(cvbs_t *d, const cvbs_cfg_t *cfg)
         d->hist_n = 0;
         cvbs_reset(d);
     }
-    if (!restart) return;
+    if (!restart) {
+        if (fresh && !fmt) cvbs_reset(d);
+        return;
+    }
     if (cfg->std) cvbs_set_std(d, cfg->std == CVBS_PAL ? &CVBS_STD_PAL_BG : &CVBS_STD_NTSC_M);
     cvbs_line_init(d);
     cvbs_reset(d);
