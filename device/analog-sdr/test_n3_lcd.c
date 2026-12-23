@@ -93,6 +93,7 @@ static FILE *sim_fopen(const char *path, const char *mode)
 #define OWNER 77
 /* mode: 0 Off, 1 Standard, 2 Ultra. field: a stable NTSC field of the live picture. */
 typedef struct { int mode, field; double phase; int channel; } sim_input;
+static double standard_wait;     /* push to VSYNC in the last lock of Standard */
 static struct {
     n3_lcd_shared shm;
     uint32_t timing[13], driver[13]; /* what the LCD runs with, what the driver believes */
@@ -154,6 +155,7 @@ static void sim_run(uint64_t until)
                     if (sim.shm.owned && sim.timing[4] != 2200) {
                         double wait = fmod(sim.vsync - (double)push - (in.mode == 2 ? 0 : 3300) + 10 * sim_period(), sim_period());
                         if (in.mode == 2 && wait > 12000) wait -= sim_period();
+                        if (in.mode == 1) standard_wait = wait;
                         if (in.mode == 2 && sim.shm.beam_since && sim.shm.beam_since != sim.lock_seen && sim.locks < 8) {
                             sim.lock_seen = sim.shm.beam_since;
                             sim.locked_at[sim.locks++] = wait;
@@ -338,6 +340,28 @@ static sim_input in_trouble(uint64_t at)
     n3_lcd_trouble(t < 60 ? 0 : 3);
     return (sim_input){ 2, t != 100 && t != 260, t < 100 || t >= 260 ? 0 : 8000, t < 100 ? 0 : t < 260 ? 1 : 2 };
 }
+/* Ultra for 60 s, then Standard on a signal that is gone for 0.4 s of every 2: never 3 s to measure a phase in. */
+static int moved;                /* 1: the channel changes at the same time, to another camera */
+static uint64_t tuned_since;     /* the first field of the weak part with the LCD locked */
+static sim_input weak_after_ultra(uint64_t at)
+{
+    if (t_s(at) < 60) { tuned_since = 0; return (sim_input){ 2, 1, 0, 0 }; }
+    if (!tuned_since && t_s(at) > 61 && !sim_stock()) tuned_since = at;
+    return (sim_input){ 1, at % (2 * S) > 400000, moved ? 8000 : 0, moved };
+}
+/* The transmitter off for 5 s: Standard at once, and its camera is back at another phase, with the same short losses. */
+static sim_input restarted_camera(uint64_t at)
+{
+    const int back = t_s(at) >= 65;
+    if (t_s(at) < 60) return (sim_input){ 2, 1, 0, 0 };
+    return (sim_input){ 1, back && at % (2 * S) > 400000, back ? 8000 : 0, 0 };
+}
+/* A channel change whose camera fits the lock, and weak two minutes later. */
+static sim_input weak_after_fitting_channel(uint64_t at)
+{
+    if (t_s(at) < 160) return (sim_input){ 2, 1, 0, t_s(at) >= 40 };
+    return (sim_input){ 1, at % (2 * S) > 400000, 0, 1 };
+}
 static int near(double a, double b) { return a > b - 500 && a < b + 500; }
 
 /* The earlier phase: another target and range, no more timing changes, and the usual phase again after trouble. */
@@ -513,6 +537,35 @@ static void test_direct(void)
     fail_every = slip_every = 0;
 }
 
+/* On a weak signal the lock for Standard is counted from the phase Ultra had, and never with another camera. */
+static void test_counted(void)
+{
+    with_regs = 1;
+    moved = 0;
+    session(weak_after_ultra, 200, 0);
+    /* From 1.5 ms after the end of the field to 3.3 + 3.7 ms, the other way round and 1 ms a second: 11 s. */
+    CHECK(sim.changes == 4 && tuned_since > 170 * S && tuned_since < 173 * S && !sim.out_of_range);
+    CHECK(near(standard_wait, N3_LCD_TARGET));
+    moved = 1;
+    session(weak_after_ultra, 200, 0);
+    CHECK(sim.changes == 2 && !tuned_since);
+    session(restarted_camera, 200, 0);
+    CHECK(sim.changes == 2 && !sim.out_of_range);
+    session(weak_after_fitting_channel, 260, 0);
+    CHECK(sim.changes == 4 && !sim.out_of_range);
+    moved = 0;
+    stubborn = 1;                    /* the link fails in the count: the driver's restart moves the phase */
+    later.fails_at = 165 * S;
+    session(weak_after_ultra, 200, 0);
+    CHECK(sim.changes == 3 && !tuned_since);
+    stubborn = 0;
+    later.fails_at = 0;
+    with_regs = 0;                   /* the driver's pause moves the phase: not counted */
+    moved = 0;
+    session(weak_after_ultra, 200, 0);
+    CHECK(sim.changes == 2 && !tuned_since);
+}
+
 int main(int argc, char **argv)
 {
     const int only = argc > 1 ? atoi(argv[1]) : 0;   /* one part on its own */
@@ -551,6 +604,7 @@ int main(int argc, char **argv)
     }
     if (!only || only == 4) test_direct();
     if (!only || only == 5) test_early();
+    if (!only || only == 6) test_counted();
     puts("lcd: ok");
     return 0;
 }
