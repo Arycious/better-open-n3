@@ -74,11 +74,17 @@ class OsdPage(Page):
         osd_cfg: OsdConfig,
         on_sync_goggles: Callable[[OsdConfig, bytes | None], None],
         on_log: Callable[[str], None],
+        on_integra_scan: Callable[[], None] | None = None,
+        on_integra_sync_one: Callable[[OsdConfig, bytes | None], None] | None = None,
+        on_integra_sync_all: Callable[[OsdConfig], None] | None = None,
     ) -> None:
         super().__init__(parent, theme, act)
         self.osd = osd_cfg
         self._on_sync_goggles = on_sync_goggles
         self._on_log = on_log
+        self._on_integra_scan = on_integra_scan
+        self._on_integra_sync_one = on_integra_sync_one
+        self._on_integra_sync_all = on_integra_sync_all
         self._selected_el = "callsign"
         self._dragging_el: str | None = None
         self._drag_offset = (0, 0)
@@ -307,6 +313,48 @@ class OsdPage(Page):
             fg=SUB,
             wrap=True,
         ).pack(anchor="w", fill="x", pady=(px(4), 0))
+
+        # ---- Card 4: DJI Goggles Integra / Goggles 2 (HaloOS) Brick-Safe Support ----
+        self.integra_card, i_in = self._panel()
+        i_top = frame(i_in)
+        i_top.pack(fill="x")
+        i_words = frame(i_top)
+        i_words.pack(side="left", fill="x", expand=True)
+        Text(i_words, "DJI Goggles Integra / Goggles 2 (HaloOS)", theme.bold).pack(anchor="w")
+        Text(
+            i_words,
+            "100 % Brick-Safe: Exportiert unsere 30 Custom FPV-Fonts als native HaloOS PNG-Sheets (24×36 & 36×54) "
+            "ausschließlich nach /blackbox/halo/fonts/ — niemals /vendor, /system oder halo_boot.sh.",
+            theme.small,
+            fg=SUB,
+            wrap=True,
+        ).pack(anchor="w", fill="x", pady=(px(2), 0))
+        self.integra_scan_btn = small_button(i_top, theme, "Integra suchen", self._integra_scan_clicked)
+        self.integra_scan_btn.pack(side="right", padx=(px(10), 0))
+
+        self._integra_status_lbl = Text(
+            i_in,
+            "Bereit: Integra/G2 mit HaloOS per USB-C anschließen und 'Integra suchen' klicken (oder Fonts lokal für SD exportieren).",
+            theme.small,
+            fg=SUB,
+            wrap=True,
+        )
+        self._integra_status_lbl.pack(anchor="w", fill="x", pady=(px(10), px(8)))
+
+        i_btns = frame(i_in)
+        i_btns.pack(fill="x")
+        self.integra_sync_one_btn = small_button(
+            i_btns, theme, "Aktuellen Font → Integra", self._integra_sync_one_clicked
+        )
+        self.integra_sync_one_btn.pack(side="left", padx=(0, px(8)))
+        self.integra_sync_all_btn = small_button(
+            i_btns, theme, "Alle 30 Fonts → Integra", self._integra_sync_all_clicked
+        )
+        self.integra_sync_all_btn.pack(side="left", padx=(0, px(8)))
+        self.integra_export_btn = small_button(
+            i_btns, theme, "HaloOS PNGs lokal exportieren…", self._integra_export_local_clicked
+        )
+        self.integra_export_btn.pack(side="left")
 
         self._refresh_controls()
 
@@ -587,6 +635,53 @@ class OsdPage(Page):
 
     def set_sync_feedback(self, msg: str) -> None:
         self._status_lbl.configure(text=msg)
+
+    def set_integra_feedback(self, msg: str, *, ok: bool = True) -> None:
+        self._integra_status_lbl.configure(text=msg, fg=OK if ok else SUB)
+
+    def _integra_scan_clicked(self) -> None:
+        if self._on_integra_scan is not None:
+            self._integra_status_lbl.configure(text="Suche DJI Goggles Integra / Goggles 2 über ADB…", fg=SUB)
+            self._on_integra_scan()
+
+    def _integra_sync_one_clicked(self) -> None:
+        self._persist_local()
+        if self._on_integra_sync_one is not None:
+            font_bytes = self._compiled_font.data if (self._compiled_font and self.osd.use_custom_font) else None
+            self._integra_status_lbl.configure(text="Konvertiere Font zu HaloOS PNG (24×36 & 36×54) & übertrage…", fg=SUB)
+            self._on_integra_sync_one(self.osd.clone(), font_bytes)
+
+    def _integra_sync_all_clicked(self) -> None:
+        self._persist_local()
+        if self._on_integra_sync_all is not None:
+            self._integra_status_lbl.configure(text="Konvertiere & übertrage alle 30 Custom Fonts auf Integra (HaloOS)…", fg=SUB)
+            self._on_integra_sync_all(self.osd.clone())
+
+    def _integra_export_local_clicked(self) -> None:
+        from ..integra import export_halo_fonts_to_folder, export_n3font_to_halo_pngs, halo_font_folder_name
+
+        dest = filedialog.askdirectory(
+            parent=self,
+            title="Zielordner für HaloOS Fonts wählen (z. B. SD-Karte / halo/fonts/)",
+        )
+        if not dest:
+            return
+        try:
+            dest_p = Path(dest)
+            if self._compiled_font is not None and self.osd.font_source not in dict(BUILTIN_FONT_STYLES):
+                folder = dest_p / halo_font_folder_name(Path(self.osd.font_source).stem)
+                folder.mkdir(parents=True, exist_ok=True)
+                p24, p36 = export_n3font_to_halo_pngs(self._compiled_font.data, fg_color=self.osd.fg_color)
+                (folder / "font_24x36.png").write_bytes(p24)
+                (folder / "font_36x54.png").write_bytes(p36)
+                self.set_integra_feedback(f"Custom Font lokal exportiert nach: {folder}", ok=True)
+            else:
+                fid = self.osd.font_source if self.osd.font_source in dict(BUILTIN_FONT_STYLES) else "monolith_rune"
+                created = export_halo_fonts_to_folder(dest_p, [fid], fg_color=self.osd.fg_color)
+                self.set_integra_feedback(f"HaloOS PNG-Font exportiert nach: {created[0]}", ok=True)
+        except Exception as exc:
+            self.set_integra_feedback(f"HaloOS Export-Fehler: {exc}", ok=False)
+            self._on_log(f"HaloOS local export failed: {exc}")
 
     # ----------------------------------------------------------------- Drag & Drop Canvas
 
@@ -909,4 +1004,12 @@ class OsdPage(Page):
             enabled=can_sync,
             kind="main" if can_sync else "ghost",
         )
-        stack([(self.preview_card, True), (self.style_card, True), (self.field_card, True)], self.theme.px(GAP))
+        stack(
+            [
+                (self.preview_card, True),
+                (self.style_card, True),
+                (self.field_card, True),
+                (self.integra_card, True),
+            ],
+            self.theme.px(GAP),
+        )

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- DJI Goggles Integra / Goggles 2 in HaloOS mode (uvc,adb / Fast USB video: 0x2CA3:0x0021) -->
+    <usb-device vendor-id="11427" product-id="33" />
+    <!-- DJI Goggles Integra / Goggles 2 Stock USB + ADB / Fast USB video (0x2CA3:0x0020) -->
+    <usb-device vendor-id="11427" product-id="32" />
+</resources>

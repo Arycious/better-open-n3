@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.openn3display.field;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
@@ -8,10 +9,12 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.hardware.usb.UsbAccessory;
+import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbManager;
 import android.os.Build;
 import android.os.Bundle;
@@ -50,6 +53,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Enumeration;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -78,6 +82,8 @@ import java.util.zip.CRC32;
 public class MainActivity extends Activity {
 
     private static final String ACTION_USB_PERMISSION = "com.openn3display.field.USB_PERMISSION";
+    private static final String ACTION_USB_DEV_PERMISSION = "com.openn3display.field.USB_DEV_PERMISSION";
+    private static final int REQ_CAMERA_PERM = 1001;
     private static final byte[] PKT_MAGIC = "N3F1PKT!".getBytes(StandardCharsets.US_ASCII);
     private static final int PKT_HDR_LEN = 28;
     private static final int PKT_CHUNK_MAX = 8100;
@@ -98,15 +104,21 @@ public class MainActivity extends Activity {
     private TextView relayText;
     private TextView diagText;
 
-    // USB-AOA live state
+    // USB-AOA (Goggles N3) & USB-Host/UVC (Goggles Integra / Goggles 2 HaloOS) live state
     private final Object aoaOpenLock = new Object();
     private volatile ParcelFileDescriptor aoaPfd = null;
     private volatile boolean aoaConnected = false;
     private volatile boolean aoaPermissionAsked = false;
+    private volatile boolean usbDevPermissionAsked = false;
+    private volatile boolean cameraPermAsked = false;
+    private IntegraUsbStreamer integraStreamer;
     private final AtomicLong aoaBytesRx = new AtomicLong(0);
     private final AtomicLong aoaFramesRx = new AtomicLong(0);
     private volatile long lastAoaFrameMs = 0;
+    private volatile long integraFpsWindowStart = 0;
+    private volatile int integraFpsFrames = 0;
     private volatile int measuredFps = 0;
+    private volatile String activeTransportTag = "USB-AOA";
 
     // Shared latest JPEG + JSON status for Motorola UI and iPhone 16 HTTP/MJPEG clients
     private final Object frameLock = new Object();
@@ -139,12 +151,33 @@ public class MainActivity extends Activity {
                 } else {
                     updateStatusUi("USB-Zugriff abgelehnt - bitte 'Neu' tippen", "#FF5252");
                 }
+            } else if (ACTION_USB_DEV_PERMISSION.equals(action)) {
+                usbDevPermissionAsked = false;
+                boolean granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false);
+                UsbDevice dev = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
+                if (granted && dev != null && integraStreamer != null) {
+                    integraStreamer.startUsbDevice(dev);
+                } else {
+                    updateStatusUi("Integra USB-Zugriff abgelehnt - bitte 'Neu' tippen", "#FF5252");
+                }
             } else if (UsbManager.ACTION_USB_ACCESSORY_ATTACHED.equals(action)) {
                 UsbAccessory acc = intent.getParcelableExtra(UsbManager.EXTRA_ACCESSORY);
                 if (acc != null) tryConnectAccessory(acc);
                 else scanForUsbAccessory();
             } else if (UsbManager.ACTION_USB_ACCESSORY_DETACHED.equals(action)) {
                 closeAoaAccessory();
+            } else if (UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(action)) {
+                UsbDevice dev = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
+                if (dev != null && IntegraUsbStreamer.isDjiIntegraUsbDevice(dev)) {
+                    tryConnectIntegraDevice(dev);
+                } else {
+                    scanForIntegraGoggles();
+                }
+            } else if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(action)) {
+                UsbDevice dev = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
+                if (dev == null || IntegraUsbStreamer.isDjiIntegraUsbDevice(dev)) {
+                    if (integraStreamer != null) integraStreamer.stop();
+                }
             }
         }
     };
@@ -245,7 +278,7 @@ public class MainActivity extends Activity {
         topBar.addView(infoCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
         statusText = new TextView(this);
-        statusText.setText("Warte auf Goggles N3 über USB-C...");
+        statusText.setText("Warte auf Goggles N3 oder Integra (HaloOS) per USB-C...");
         statusText.setTextColor(Color.parseColor("#F2C94C"));
         statusText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         infoCol.addView(statusText);
@@ -263,9 +296,12 @@ public class MainActivity extends Activity {
         Button btnReload = makeBtn("Neu", "#F2C94C", "#11161C");
         btnReload.setOnClickListener(v -> {
             aoaPermissionAsked = false;
+            usbDevPermissionAsked = false;
+            cameraPermAsked = false;
             loadedUrl = null;
             scanForUsbAccessory();
-            if (!aoaConnected && gogglesHost != null) {
+            scanForIntegraGoggles();
+            if (!isDirectUsbActive() && gogglesHost != null) {
                 loadGogglesStream(gogglesHost, gogglesPort);
             }
         });
@@ -288,14 +324,14 @@ public class MainActivity extends Activity {
         guide.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         guide.setGravity(Gravity.CENTER);
         guide.setText(
-                "OpenN3 Field Live (USB-C Plug & Play)\n\n"
-                + "1. Goggles N3 einfach per USB-C Kabel anstecken\n"
-                + "   (Kein USB-Tethering nötig!)\n"
-                + "2. Beim ersten Mal USB-Abfrage mit OK bestätigen\n"
-                + "3. DJI O4 + Analog Bild startet sofort live!\n\n"
-                + "Für dein iPhone 16:\n"
-                + "WLAN-Hotspot einschalten, iPhone verbinden\n"
-                + "und die blaue URL oben in Safari öffnen."
+                "OpenN3 Field Live (Goggles N3 + Integra / G2 HaloOS)\n\n"
+                + "1. Goggles N3 ODER Goggles Integra (HaloOS) einfach per USB-C anstecken\n"
+                + "   (N3: USB-AOA • Integra: HaloOS UVC oder Fast-USB Video)\n"
+                + "2. Beim ersten Mal USB-/Kamera-Abfrage mit OK bestätigen\n"
+                + "3. Live-Bild startet sofort auf dem Handy!\n\n"
+                + "Für Zuschauer (iPhone / Android / Laptop):\n"
+                + "WLAN-Hotspot am Handy einschalten, Freunde verbinden\n"
+                + "und die blaue URL oben im Browser öffnen."
         );
         emptyPanel.addView(guide);
 
@@ -344,10 +380,38 @@ public class MainActivity extends Activity {
 
         setContentView(root);
 
+        integraStreamer = new IntegraUsbStreamer(this, usbManager, new IntegraUsbStreamer.Listener() {
+            @Override
+            public void onFrameJpeg(byte[] jpeg, String sourceLabel, String transportTag) {
+                publishExternalJpegFrame(jpeg, sourceLabel, transportTag);
+            }
+
+            @Override
+            public void onStatus(String message, String colorHex) {
+                updateStatusUi(message, colorHex);
+            }
+
+            @Override
+            public void onDisconnected() {
+                ui.post(() -> {
+                    if (!aoaConnected && gogglesHost == null) {
+                        statusText.setText("Goggles getrennt - N3 oder Integra per USB-C verbinden");
+                        statusText.setTextColor(Color.parseColor("#F2C94C"));
+                        liveImageView.setVisibility(View.GONE);
+                        emptyPanel.setVisibility(View.VISIBLE);
+                        topBar.setVisibility(View.VISIBLE);
+                    }
+                });
+            }
+        });
+
         IntentFilter filter = new IntentFilter();
         filter.addAction(ACTION_USB_PERMISSION);
+        filter.addAction(ACTION_USB_DEV_PERMISSION);
         filter.addAction(UsbManager.ACTION_USB_ACCESSORY_ATTACHED);
         filter.addAction(UsbManager.ACTION_USB_ACCESSORY_DETACHED);
+        filter.addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED);
+        filter.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(usbReceiver, filter, Context.RECEIVER_EXPORTED);
         } else {
@@ -370,7 +434,27 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (!aoaConnected) scanForUsbAccessory();
+        if (!isDirectUsbActive()) {
+            scanForUsbAccessory();
+            scanForIntegraGoggles();
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_CAMERA_PERM) {
+            cameraPermAsked = false;
+            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                scanForIntegraGoggles();
+            } else {
+                updateStatusUi("Kamera-Berechtigung für Integra UVC abgelehnt", "#FF5252");
+            }
+        }
+    }
+
+    private boolean isDirectUsbActive() {
+        return aoaConnected || (integraStreamer != null && integraStreamer.isActive());
     }
 
     private void handleUsbIntent(Intent intent) {
@@ -381,7 +465,109 @@ public class MainActivity extends Activity {
                 return;
             }
         }
+        if (intent != null && UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(intent.getAction())) {
+            UsbDevice dev = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
+            if (dev != null && IntegraUsbStreamer.isDjiIntegraUsbDevice(dev)) {
+                tryConnectIntegraDevice(dev);
+                return;
+            }
+        }
         scanForUsbAccessory();
+        scanForIntegraGoggles();
+    }
+
+    private void scanForIntegraGoggles() {
+        if (isDirectUsbActive() || integraStreamer == null) return;
+        // 1. Check if HaloOS Fast USB Video (0xFF/0x48/0x4F) is attached on USB Host
+        if (usbManager != null) {
+            HashMap<String, UsbDevice> devs = usbManager.getDeviceList();
+            if (devs != null) {
+                for (UsbDevice dev : devs.values()) {
+                    if (IntegraUsbStreamer.isDjiIntegraUsbDevice(dev)
+                            && IntegraUsbStreamer.hasHaloFastUsbInterface(dev)) {
+                        tryConnectIntegraDevice(dev);
+                        return;
+                    }
+                }
+            }
+        }
+        // 2. Check Android Camera2 External UVC Camera (HaloOS default uvc,adb -> works for Isochronous + Bulk!)
+        String extCamId = integraStreamer.findExternalUvcCameraId();
+        if (extCamId != null) {
+            if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                if (integraStreamer.startExternalUvcCamera(extCamId)) return;
+            } else if (!cameraPermAsked) {
+                cameraPermAsked = true;
+                updateStatusUi("Integra UVC erkannt - bitte Kamera-Zugriff erlauben...", "#F2C94C");
+                ui.post(() -> requestPermissions(new String[]{Manifest.permission.CAMERA}, REQ_CAMERA_PERM));
+                return;
+            }
+        }
+        // 3. Fallback: USB Host UVC Bulk MJPEG on any attached DJI Integra / G2 device
+        if (usbManager != null) {
+            HashMap<String, UsbDevice> devs = usbManager.getDeviceList();
+            if (devs != null) {
+                for (UsbDevice dev : devs.values()) {
+                    if (IntegraUsbStreamer.isDjiIntegraUsbDevice(dev)) {
+                        tryConnectIntegraDevice(dev);
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    private void tryConnectIntegraDevice(UsbDevice dev) {
+        if (usbManager == null || dev == null || isDirectUsbActive() || integraStreamer == null) return;
+        // If it's a UVC device and Android Camera2 already exposes it as external camera, prefer Camera2!
+        if (!IntegraUsbStreamer.hasHaloFastUsbInterface(dev)) {
+            String extCamId = integraStreamer.findExternalUvcCameraId();
+            if (extCamId != null) {
+                if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                    if (integraStreamer.startExternalUvcCamera(extCamId)) return;
+                } else if (!cameraPermAsked) {
+                    cameraPermAsked = true;
+                    updateStatusUi("Integra UVC erkannt - bitte Kamera-Zugriff erlauben...", "#F2C94C");
+                    ui.post(() -> requestPermissions(new String[]{Manifest.permission.CAMERA}, REQ_CAMERA_PERM));
+                    return;
+                }
+            }
+        }
+        if (usbManager.hasPermission(dev)) {
+            integraStreamer.startUsbDevice(dev);
+        } else if (!usbDevPermissionAsked) {
+            usbDevPermissionAsked = true;
+            updateStatusUi("Bitte USB-Zugriff für DJI Goggles Integra erlauben...", "#F2C94C");
+            Intent permIntent = new Intent(ACTION_USB_DEV_PERMISSION);
+            permIntent.setPackage(getPackageName());
+            int piFlags = Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0;
+            PendingIntent pi = PendingIntent.getBroadcast(this, 1, permIntent, piFlags);
+            usbManager.requestPermission(dev, pi);
+        }
+    }
+
+    private void publishExternalJpegFrame(byte[] jpeg, String sourceLabel, String transportTag) {
+        synchronized (frameLock) {
+            latestJpeg = jpeg;
+            latestJpegSeq++;
+            lastAoaFrameMs = System.currentTimeMillis();
+            frameLock.notifyAll();
+        }
+        aoaBytesRx.addAndGet(jpeg.length);
+        aoaFramesRx.incrementAndGet();
+        liveSourceLabel = sourceLabel;
+        activeTransportTag = transportTag;
+        latestStatusJson = "{\"video_source\":\"" + sourceLabel + "\",\"channel\":\"" + transportTag
+                + "\",\"goggles_mv\":0,\"batt_pct\":0,\"aoa\":true}";
+        integraFpsFrames++;
+        long nowMs = System.currentTimeMillis();
+        if (integraFpsWindowStart == 0) integraFpsWindowStart = nowMs;
+        if (nowMs - integraFpsWindowStart >= 1000) {
+            measuredFps = (int) ((integraFpsFrames * 1000L) / Math.max(1L, nowMs - integraFpsWindowStart));
+            integraFpsFrames = 0;
+            integraFpsWindowStart = nowMs;
+        }
+        dispatchFrameToUi(jpeg);
     }
 
     private void scanForUsbAccessory() {
@@ -448,7 +634,7 @@ public class MainActivity extends Activity {
     }
 
     private boolean isAoaLive() {
-        return aoaConnected || (latestJpeg != null && (System.currentTimeMillis() - lastAoaFrameMs) < 3500);
+        return isDirectUsbActive() || (latestJpeg != null && (System.currentTimeMillis() - lastAoaFrameMs) < 3500);
     }
 
     private void runAoaReader(ParcelFileDescriptor pfd) {
@@ -727,46 +913,49 @@ public class MainActivity extends Activity {
     private void startMonitorLoop() {
         Thread t = new Thread(() -> {
             while (running.get()) {
-                if (!aoaConnected) {
+                if (!isDirectUsbActive()) {
                     scanForUsbAccessory();
+                    scanForIntegraGoggles();
                 }
-                final boolean liveAoa = aoaConnected;
+                final boolean liveDirect = isDirectUsbActive();
+                final boolean liveIntegra = integraStreamer != null && integraStreamer.isActive();
                 final long rxB = aoaBytesRx.get();
                 final long rxF = aoaFramesRx.get();
                 final int fps = measuredFps;
                 final String src = liveSourceLabel;
+                final String trTag = liveIntegra ? activeTransportTag : "USB-AOA";
                 final int batt = liveBattPct;
 
                 ui.post(() -> {
                     updateRelayBanner();
-                    if (liveAoa) {
+                    if (liveDirect) {
                         if (rxF > 0) {
                             String bStr = batt > 0 ? (" • " + batt + "%") : "";
-                            statusText.setText("LIVE USB-AOA • " + fps + " FPS • " + src + bStr);
+                            statusText.setText("LIVE " + trTag + " • " + fps + " FPS • " + src + bStr);
                             statusText.setTextColor(Color.parseColor("#4CC38A"));
                         } else {
-                            statusText.setText("USB-AOA verbunden • warte auf Frames...");
+                            statusText.setText(trTag + " verbunden • warte auf Frames...");
                             statusText.setTextColor(Color.parseColor("#5AC8FA"));
-                            diagText.setText("USB-AOA aktiv | Empfangen: " + rxB + " B | Frames: " + rxF);
+                            diagText.setText(trTag + " aktiv | Empfangen: " + rxB + " B | Frames: " + rxF);
                         }
                     } else if (gogglesHost == null) {
-                        diagText.setText("Status: Warte auf Goggles N3 USB-C Verbindung");
+                        diagText.setText("Status: Warte auf Goggles N3 oder Integra (HaloOS) per USB-C");
                     }
                 });
 
-                // HTTP/Tethering fallback only when USB-AOA is not active
-                if (!liveAoa) {
+                // HTTP/Tethering fallback only when neither USB-AOA nor Integra USB is active
+                if (!liveDirect) {
                     if (gogglesHost == null || !checkGogglesApi(gogglesHost, gogglesPort)) {
                         if (gogglesHost != null) {
                             gogglesHost = null;
-                            updateStatusUi("Warte auf Goggles N3 über USB-C...", "#F2C94C");
+                            updateStatusUi("Warte auf Goggles N3 oder Integra (HaloOS) per USB-C...", "#F2C94C");
                         }
                         probeHttpFallback();
                     }
                 }
 
                 try {
-                    Thread.sleep(liveAoa ? 1000 : 1500);
+                    Thread.sleep(liveDirect ? 1000 : 1500);
                 } catch (InterruptedException ignored) {
                     break;
                 }
@@ -855,8 +1044,8 @@ public class MainActivity extends Activity {
                 String waitHtml = "<!DOCTYPE html><html><head><meta charset='utf-8'>"
                         + "<meta name='viewport' content='width=device-width,initial-scale=1'></head>"
                         + "<body style='background:#090c10;color:#e8edf2;font-family:-apple-system,sans-serif;text-align:center;padding:40px'>"
-                        + "<h2 style='color:#f2c94c'>OpenN3 Relay bereit</h2>"
-                        + "<p style='margin-top:12px'>Bitte Goggles N3 per USB-C am Android-Handy anschliessen.</p>"
+                        + "<h2 style='color:#f2c94c'>OpenN3 + Integra Relay bereit</h2>"
+                        + "<p style='margin-top:12px'>Bitte Goggles N3 oder Goggles Integra (HaloOS) per USB-C am Android-Handy anschliessen.</p>"
                         + "<p style='margin-top:8px;color:#9fb0bf;font-size:13px'>Sobald die Brille verbunden ist, startet der Live-Stream hier automatisch.</p>"
                         + "<script>setTimeout(()=>location.reload(),1500)</script></body></html>";
                 sendSimpleResponse(out, "200 OK", "text/html; charset=utf-8", waitHtml);
@@ -890,7 +1079,7 @@ public class MainActivity extends Activity {
                     seq = latestJpegSeq;
                 }
                 if (frame == null) {
-                    if (!aoaConnected) break;
+                    if (!isDirectUsbActive()) break;
                     continue;
                 }
                 if (seq == sentSeq) continue;
@@ -1051,6 +1240,7 @@ public class MainActivity extends Activity {
         running.set(false);
         try { unregisterReceiver(usbReceiver); } catch (Exception ignored) {}
         closeAoaAccessory();
+        if (integraStreamer != null) integraStreamer.stop();
         try { if (beaconSock != null) beaconSock.close(); } catch (Exception ignored) {}
         try { if (relayServer != null) relayServer.close(); } catch (Exception ignored) {}
         proxyPool.shutdownNow();

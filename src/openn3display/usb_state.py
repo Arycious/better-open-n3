@@ -15,6 +15,9 @@ UsbState = Literal["absent", "no_interface", "needs_driver", "ready", "unknown"]
 _ENUM = r"SYSTEM\CurrentControlSet\Enum\USB"
 _GOGGLES = "VID_2CA3&PID_0020"
 _CONTROL = f"{_GOGGLES}&MI_04"  # the interface that turns ADB on
+_INTEGRA_HALO = "VID_2CA3&PID_0021"  # DJI Goggles Integra / Goggles 2 in HaloOS UVC+ADB / FastUSB mode
+_INTEGRA_HALO_ADB = f"{_INTEGRA_HALO}&MI_02"
+GogglesUsbModel = Literal["n3", "integra_halo", ""]
 
 
 def _instances(hardware_id: str) -> Iterator[tuple[str, str]]:
@@ -62,3 +65,37 @@ def goggles_on_usb(
         return "no_interface" if any(present(ident) for ident, _ in instances(_GOGGLES)) else "absent"
     except OSError:
         return "unknown"
+
+
+def integra_halo_on_usb(
+    instances: Callable[[str], Iterator[tuple[str, str]]] = _instances,
+    present: Callable[[str], bool] = _present,
+) -> bool:
+    """True when DJI Goggles Integra / Goggles 2 in HaloOS mode (VID_2CA3&PID_0021) are plugged in."""
+    if sys.platform != "win32" and instances is _instances:
+        return False
+    try:
+        return any(present(ident) for ident, _ in instances(_INTEGRA_HALO)) or any(
+            present(ident) for ident, _ in instances(_INTEGRA_HALO_ADB)
+        )
+    except OSError:
+        return False
+
+
+def detect_goggles_usb_model(
+    instances: Callable[[str], Iterator[tuple[str, str]]] = _instances,
+    present: Callable[[str], bool] = _present,
+) -> GogglesUsbModel:
+    """Identify which DJI goggles USB product ID is currently attached (without touching ADB)."""
+    if sys.platform != "win32" and instances is _instances:
+        return ""
+    try:
+        has_n3 = any(present(ident) for ident, _ in instances(_GOGGLES))
+        has_integra = integra_halo_on_usb(instances=instances, present=present)
+        if has_integra and not has_n3:
+            return "integra_halo"
+        if has_n3:
+            return "n3"
+        return ""
+    except OSError:
+        return ""

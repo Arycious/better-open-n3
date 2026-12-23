@@ -31,6 +31,14 @@ from .flow import Live, Model, Strip, app_update_notice, device_rows, last_line,
 from .gpu_probe import detect_best_encoder
 from .hotkey import GlobalHotkey
 from .install import MIN_BATTERY, Goggles, Installer, Outcome, steps
+from .integra import (
+    detect_integra,
+    export_builtin_font_to_halo_pngs,
+    export_n3font_to_halo_pngs,
+    halo_font_folder_name,
+    sync_all_builtin_fonts_to_integra,
+    sync_halo_font_bytes_to_integra,
+)
 from .state import AppState, DeviceTaskRunner, StateMachine
 from .streamer import StreamStats, StreamWorker
 from .ui.osd_page import OsdPage
@@ -173,7 +181,17 @@ class OpenN3DisplayApp(tk.Tk):
         self._holder.pack(side="left", fill="both", expand=True, padx=(px(14), px(16)), pady=(0, px(16)))
         self._analog = AnalogPage(self._holder, t, self._act, self._on_pick_channel)
         self._analog.choose("R", 5)
-        self._osd = OsdPage(self._holder, t, self._act, load_local_osd_config(), self._on_sync_osd, self._log)
+        self._osd = OsdPage(
+            self._holder,
+            t,
+            self._act,
+            load_local_osd_config(),
+            self._on_sync_osd,
+            self._log,
+            on_integra_scan=self._on_integra_scan,
+            on_integra_sync_one=self._on_integra_sync_one,
+            on_integra_sync_all=self._on_integra_sync_all,
+        )
         self._stream = StreamPage(self._holder, t, self._act, self._change_settings, self.cfg, monitor_count())
         self._logs = LogsPage(self._holder, t, self._act, self._on_read_goggles_logs)
         self._pages: dict[str, Page] = {
@@ -1311,6 +1329,62 @@ class OpenN3DisplayApp(tk.Tk):
             self._safe_after(0, lambda: self._osd.set_sync_feedback(msg))
 
         self._run_serialized_device_op("OSD-SYNC", work, refresh_after=False)
+
+    def _on_integra_scan(self) -> None:
+        """Read-only ADB probe for a connected DJI Goggles Integra / Goggles 2 (HaloOS)."""
+        cfg = self.cfg
+
+        def work() -> None:
+            info = detect_integra(cfg)
+            self._log(f"Integra scan: {info.summary_line}")
+            self._safe_after(0, lambda: self._osd.set_integra_feedback(info.summary_line, ok=info.connected))
+
+        self._tasks.submit_background("integra-scan", work)
+
+    def _on_integra_sync_one(self, osd_cfg: OsdConfig, font_bytes: bytes | None) -> None:
+        """Compile the selected font to HaloOS PNGs and push safely to `/blackbox/halo/fonts/`."""
+        cfg = self.cfg
+
+        def work() -> None:
+            try:
+                if font_bytes is not None:
+                    folder = halo_font_folder_name(Path(osd_cfg.font_source or "custom").stem)
+                    p24, p36 = export_n3font_to_halo_pngs(font_bytes, fg_color=osd_cfg.fg_color)
+                else:
+                    style = osd_cfg.font_source or "monolith_rune"
+                    folder, p24, p36 = export_builtin_font_to_halo_pngs(style, fg_color=osd_cfg.fg_color)
+                ok, msg = sync_halo_font_bytes_to_integra(folder, p24, p36, cfg, on_log=self._log)
+            except Exception as exc:
+                ok, msg = False, f"HaloOS Font-Sync Fehler: {exc}"
+            self._safe_after(0, lambda: self._osd.set_integra_feedback(msg, ok=ok))
+
+        self._tasks.submit_background("integra-sync-one", work)
+
+    def _on_integra_sync_all(self, osd_cfg: OsdConfig) -> None:
+        """Compile and push all 30 custom fonts to `/blackbox/halo/fonts/` on Integra."""
+        cfg = self.cfg
+
+        def on_prog(idx: int, total: int, fid: str) -> None:
+            self._safe_after(
+                0,
+                lambda i=idx, t=total, f=fid: self._osd.set_integra_feedback(
+                    f"Übertrage Font {i}/{t} ({f}) auf Integra (HaloOS)…", ok=True
+                ),
+            )
+
+        def work() -> None:
+            try:
+                ok, msg = sync_all_builtin_fonts_to_integra(
+                    cfg,
+                    fg_color=osd_cfg.fg_color,
+                    on_log=self._log,
+                    on_progress=on_prog,
+                )
+            except Exception as exc:
+                ok, msg = False, f"HaloOS Batch-Sync Fehler: {exc}"
+            self._safe_after(0, lambda: self._osd.set_integra_feedback(msg, ok=ok))
+
+        self._tasks.submit_background("integra-sync-all", work)
 
     # ------------------------------------------------------------ Close --
 

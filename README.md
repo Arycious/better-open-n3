@@ -5,7 +5,7 @@
 <br><br>
 
 ![Base](https://img.shields.io/badge/upstream%20base-OpenN3Display%20v0.6.3-4cc38a)
-![Goggles](https://img.shields.io/badge/goggles-DJI%20N3-2a2d32)
+![Goggles](https://img.shields.io/badge/goggles-DJI%20N3%20%2B%20Integra%20(HaloOS)-2a2d32)
 ![Firmware](https://img.shields.io/badge/firmware-01.00.0900-f0b64a)
 ![Live Stream](https://img.shields.io/badge/live%20stream-iPhone%20%7C%20Android%20%7C%20PC-6aa9ff)
 ![Custom OSD](https://img.shields.io/badge/custom%20OSD-30%20Fonts%20%7C%2033%20Reticles-ff802a)
@@ -36,7 +36,8 @@ Everything added on top of upstream **`OpenN3Display v0.6.3`**:
 | :--- | :--- | :--- |
 | **Goggles → Phone / Spectator Live Stream** | Not included | **Live in BOTH DJI O4 Digital (Air Unit + DJI OSD/Menu) AND 5.8 GHz Analog!** Zero-stall NEON line-buffered Dual-SHM tap, `0.00 %` idle CPU (`poll()` deep sleep) when no viewer is connected. |
 | **Pocket Wi-Fi Hotspot (`http://view.local`)** | Not included | Plug a **D-Link DWR-932** (or compatible USB RNDIS hotspot) directly into the goggles: automatic SCSI CD-ROM modeswitch (`2001:ac03` → `2001:7e41`), SELinux-clean built-in C `udhcpc` client, hot-plug mDNS **`http://view.local`** (Port `80` + `8080`), **zero app & zero router login** — up to 4 spectators on iPhone Safari / Android! |
-| **Universal Android USB-AOA App + iPhone Relay** | Not included | **`OpenN3Field-Android.apk`** (Android 8–15, `targetSdkVersion=34`): plug goggles into any Android phone over USB-C → instant **480 Mbps USB-AOA** live view (no USB tethering needed!) + built-in Wi-Fi Hotspot relay for **iPhone Safari** (`:8080`). |
+| **Universal Android USB App + iPhone Relay** | Not included | **`OpenN3Field-Android.apk`** (Android 8–15, `targetSdkVersion=34`): supports **BOTH DJI Goggles N3** (480 Mbps USB-AOA) **AND DJI Goggles Integra / Goggles 2 (HaloOS)** (Camera2 External UVC + HaloOS Fast-USB H.264 MediaCodec + UVC Bulk fallback) — plug into any Android phone over USB-C and stream live via Wi-Fi Hotspot (`:8080`) to **iPhone Safari / Android / PC**! |
+| **DJI Goggles Integra / G2 (HaloOS) Support** | Not included | **100 % brick-safe multi-device support**: auto-detects `e3t_zv901` / `e3t_zv900` (`VID_2CA3&PID_0021`), hard-blocks all N3 `/vendor`/Sparrow2/RCE ops, and exports all **30 Custom FPV Fonts** (incl. `#29 Monolith Alien Rune` & user `.ttf`/`.otf`/`.mcm`) as native HaloOS PNG sheets (`font_24x36.png` & `font_36x54.png`) straight to `/blackbox/halo/fonts/` in 1 click! |
 | **Mobile Fullscreen & Auto-Rotate** | Not included | Built into both the WebPlayer (`http://view.local`) and Android APK: **1280×720 HD 3:2 anti-aliased JPEG Q92 + subtle edge-crispening** + automatic physical phone rotation (gravity sensor + native orientation + instant landscape fullscreen on iPhone Safari, double-tap flips 90°/270°). |
 | **Custom OSD Designer + 10 Presets** | Stock corner status only | Visual Drag & Drop **OSD & Stream** editor in `OpenN3Display.exe` + 10 FPV/Aviation HUD presets (*Betaflight*, *HDZero Race*, *DJI O4 Modern*, *INAV Wing*, *Cyber Neon*, *F-16 HUD*, *Cinema 2.35*, *TinyWhoop*, *Crossfire Purist*, *OpenN3 Pro+*). |
 | **30 Built-in Custom FPV Fonts + `.ttf`/`.otf`/`.mcm`** | Stock font only | **30 compiled `.n3font` packs** (`custom-fonts/01..30`, including 10 abstract/cyberpunk/PCB/Monolith designs) + compile your own `.ttf`, `.otf`, or Betaflight `.mcm` fonts directly in the app. |

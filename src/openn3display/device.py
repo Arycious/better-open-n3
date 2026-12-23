@@ -553,6 +553,13 @@ class DeviceController:
     def run_in_dji_services(self, command: str, timeout: float = 45.0) -> tuple[int, str]:
         """Execute a device shell command inside the `dji_services` domain via OpenDJI's USB helper."""
         global _LAST_ADB_RESTART_AT
+        from .usb_state import detect_goggles_usb_model
+
+        if detect_goggles_usb_model() == "integra_halo":
+            return 1, (
+                "BRICK-SAFETY BLOCK: DJI Goggles Integra/2 (HaloOS PID_0021) erkannt. "
+                "N3 USB-Trigger (blackbox 19/31) ist für Integra gesperrt."
+            )
         opendji_root = find_opendji_root(self.cfg.opendji_root)
         tools_root = Path(opendji_root) / "tools" / "root"
         if not package_check.complete(opendji_root):

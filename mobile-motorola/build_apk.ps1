@@ -78,7 +78,8 @@ $UnsignedApk = Join-Path $OutDir "unsigned.apk"
 if ($LASTEXITCODE -ne 0) { throw "aapt2 link failed" }
 
 Write-Host "2. Compiling Java 8 bytecode..."
-& $Javac -source 1.8 -target 1.8 -classpath $AndroidJar -d $ObjDir (Join-Path $Root "src\com\openn3display\field\MainActivity.java")
+$JavaSources = @(Get-ChildItem (Join-Path $Root "src") -Recurse -Filter "*.java" | ForEach-Object { $_.FullName })
+& $Javac -source 1.8 -target 1.8 -classpath $AndroidJar -d $ObjDir @JavaSources
 if ($LASTEXITCODE -ne 0) { throw "javac failed" }
 
 Write-Host "3. Dexing with d8..."
