@@ -634,6 +634,22 @@ static void suite_readings(void)
     CHECK(batt_pct_from_mv(8400) == 100 && batt_pct_from_mv(8000) == 85 && batt_pct_from_mv(7800) == 73);
     CHECK(batt_pct_from_mv(7000) == 15 && batt_pct_from_mv(6600) == 0 && batt_pct_from_mv(9000) == 100);
     CHECK(batt_pct_from_mv(6000) == 0 && batt_pct_from_mv(0) == -1 && batt_pct_from_mv(7600) == 60);
+    batt_state alarm = { .mv = 7500, .pct = 10, .changed_at = 50 * S };
+    CHECK(batt_alarm_interval_us(&alarm, 51 * S) == 0);
+    alarm.pct = 9;
+    CHECK(batt_alarm_interval_us(&alarm, 51 * S) == 30 * S);
+    alarm.pct = 6;
+    CHECK(batt_alarm_interval_us(&alarm, 51 * S) == 30 * S);
+    alarm.pct = 5;
+    CHECK(batt_alarm_interval_us(&alarm, 51 * S) == 10 * S);
+    CHECK(batt_alarm_interval_us(&alarm, 62 * S) == 0);
+    alarm.pct = 80;
+    alarm.mv = 6800;
+    CHECK(batt_alarm_interval_us(&alarm, 51 * S) == 30 * S);
+    alarm.mv = 6700;
+    CHECK(batt_alarm_interval_us(&alarm, 51 * S) == 10 * S);
+    alarm.mv = 0;
+    CHECK(batt_alarm_interval_us(&alarm, 51 * S) == 0);
     CHECK(batt_pct_step(80, 70) == 79 && batt_pct_step(80, 80) == 80 && batt_pct_step(70, 80) == 71);
     CHECK(batt_pct_step(-1, 70) == 70 && batt_pct_step(70, -1) == -1);
     /* the backup moves 1 % a new log line, from the first reading on */

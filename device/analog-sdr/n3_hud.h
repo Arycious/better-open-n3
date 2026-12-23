@@ -159,6 +159,18 @@ static int batt_pct(const batt_state *b, uint64_t now)
     return HUD_BATT_FROM_MV ? b->vpct : b->pct;
 }
 
+/* The charger reports every ~2 s. Ignore old samples and use the voltage curve
+ * as a fallback for a capacity that can stay fixed throughout an Analog session. */
+static uint64_t batt_alarm_interval_us(const batt_state *b, uint64_t now)
+{
+    if (!b->mv || now - b->changed_at >= 12000000ULL) return 0;
+    const int estimated = batt_pct_from_mv(b->mv);
+    const int pct = b->pct >= 0 && b->pct < estimated ? b->pct : estimated;
+    if (pct <= 5) return 10000000ULL;
+    if (pct < 10) return 30000000ULL;
+    return 0;
+}
+
 /* ---- the signal trend after the dB ----
  * One sample each 250 ms over the last 2 s. Up or down once the oldest is 1.5 s old and 3 dB away.
  * Decided when a sample is taken and held until the next, so a reading near 3 dB can't blink it. */

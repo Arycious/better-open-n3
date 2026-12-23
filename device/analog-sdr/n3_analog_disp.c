@@ -24,6 +24,7 @@
 #include <sys/stat.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -1179,6 +1180,8 @@ static int wait_daemon_gone(const char *pid_path)
     return pid > 0 && kill(pid, 0) != 0 && errno == ESRCH;
 }
 
+#include "n3_buzzer.h"
+
 static void *ui_reader_main(void *arg)
 {
     (void)arg;
@@ -1189,7 +1192,8 @@ static void *ui_reader_main(void *arg)
     struct stat st, scan = {0};
     (void)stat(SCAN_RESULTS_PATH, &scan); /* an earlier session's report is no news */
     uint64_t log_at = 0;
-    for (int log_reads = 0;; usleep(250000)) {
+    buzzer_state buzzer = {0};
+    for (;; usleep(250000)) {
         read_tail(STATUS_PATH, text, sizeof text);
         r.have = status_tuned(text, r.name, &r.tuned);
         r.sync = status_sync(text);
@@ -1204,14 +1208,15 @@ static void *ui_reader_main(void *arg)
             r.scans++;
         }
         r.wide_radio = access(BW5_ACTIVE_PATH, F_OK) == 0;
-        /* The age of the first voltage line is unknown, so the second read comes soon. */
-        if (now_us() >= log_at) {
+        const uint64_t now = now_us();
+        if (now >= log_at) {
             size_t n = read_tail(SYSTEM_LOG_PATH, text, sizeof text);
-            batt_feed(&batt, text, n, now_us());
-            log_at = now_us() + (log_reads++ ? 30000000ULL : 5000000ULL);
+            batt_feed(&batt, text, n, now);
+            log_at = now + 5000000ULL;
         }
-        r.goggles_mv = batt_mv(&batt, now_us());
-        r.goggles_pct = batt_pct(&batt, now_us());
+        r.goggles_mv = batt_mv(&batt, now);
+        r.goggles_pct = batt_pct(&batt, now);
+        buzzer_step(&buzzer, batt_alarm_interval_us(&batt, now), now);
         pthread_mutex_lock(&reader.lock);
         reader.r = r;
         pthread_mutex_unlock(&reader.lock);
