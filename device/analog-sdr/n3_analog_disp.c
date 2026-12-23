@@ -1842,8 +1842,11 @@ static ui_view ui_now(input_ctl_t *ic, const sdr_shm3_t *shm, uint64_t frame_age
     const int picture = hud.bars > 0 && !hud.gone && !hud.card && !searching;
     if (!picture) ic->trend.n = 0;
     const int trend = picture ? hud_trend_step(&ic->trend, shm->signal_db, now) : 0;
-    const int waves = menu_ant_label(ic->ant_mode, ic->read.ant_active, ant_label);
-    snprintf(left_key, sizeof left_key, "%s|%d|%d|%d", ic->chan.name, ic->ant_mode, wide_now, waves);
+    /* The picture itself says which antennas made it; before the first one, the status file (2 s old at most). */
+    const char *const live = shm->mode == 1u ? menu_ant_live(shm->ant_sel, shm->hud_meta) : "";
+    const char *const ants = *live ? live : ic->read.ant_active;
+    const int ant_kind = menu_ant_label(ic->ant_mode, ants, ant_label);
+    snprintf(left_key, sizeof left_key, "%s|%d|%d|%d", ic->chan.name, ic->ant_mode, wide_now, ant_kind);
     const int left_shown = hud_left_shown(&ic->left, left_key, ic->menu.page != MP_CLOSED, hud.bars <= 1, now);
     /* The clips page: up to 3 names; without any, why (recording, reading the SD), or none yet. */
     int clip_pick = 0;
@@ -1868,7 +1871,7 @@ static ui_view ui_now(input_ctl_t *ic, const sdr_shm3_t *shm, uint64_t frame_age
                       (!ic->menu.low_latency ? !!ic->despike + !!ic->chroma_smooth : 0),
         .hits = scan_hit_bits(ic->read.hits, ic->read.n_hits),
         .batt_pct = ic->read.goggles_pct, .trend = trend, .left_shown = left_shown,
-        .ant_label = ant_label, .ant_waves = waves, .wide = wide_now,
+        .ant_label = ant_label, .ants = menu_ants(ic->ant_mode, ants), .wide = wide_now,
         .trying = !scanning && ic->chan.n_tries ? trying : NULL,
         .value = {
             [SET_ASPECT] = ic->aspect_16_9 ? "16:9" : "4:3", [SET_SATURATION] = sat,

@@ -7,10 +7,12 @@ Add-Type -AssemblyName PresentationCore, WindowsBase
 $Scale = 3   # display pixels for each unit of the layout in n3_ui_draw.h
 
 # name, viewBox width, viewBox height, height in units, parts: path data, stroke width (0: filled), coverage
-$ant1 = @('M3.8 2.5a4.5 4.5 0 0 0 0 6M10.2 2.5a4.5 4.5 0 0 1 0 6', 1.4, 1.0)
-$ant2 = @('M1.3 0.8a7.5 7.5 0 0 0 0 9.4M12.7 0.8a7.5 7.5 0 0 1 0 9.4', 1.2, 0.55)
-$mast = @('M7 6v8.3', 1.7, 1.0)
-$dot = @('M5.4 5.5a1.6 1.6 0 1 0 3.2 0a1.6 1.6 0 1 0 -3.2 0z', 0, 1.0)
+# The goggles as the pilot wears them (Ant2 at the right): two antennas on top, two patches inside. One frame for the outline and each part.
+$n3Body = 'M12 14h36a7 7 0 0 1 7 7v8a7 7 0 0 1 -7 7h-9.5l-4.5 -5h-8l-4.5 5h-9.5a7 7 0 0 1 -7 -7v-8a7 7 0 0 1 7 -7z'
+$n3Ant2 = 'M47 9.5L51.5 2.5'
+$n3Ant3 = 'M13 9.5L8.5 2.5'
+$n3Rx0 = 'M16.11 19.72L19.63 20.47A1.4 1.4 0 0 1 20.71 22.13L19.55 27.6A1.4 1.4 0 0 1 17.89 28.68L14.37 27.93A1.4 1.4 0 0 1 13.29 26.27L14.45 20.8A1.4 1.4 0 0 1 16.11 19.72z'
+$n3Rx1 = 'M40.37 20.47L43.89 19.72A1.4 1.4 0 0 1 45.55 20.8L46.71 26.27A1.4 1.4 0 0 1 45.63 27.93L42.11 28.68A1.4 1.4 0 0 1 40.45 27.6L39.29 22.13A1.4 1.4 0 0 1 40.37 20.47z'
 $icons = @(
     @('CHANNEL', 20, 20, 14, @(,@('M10 11v8M6.5 10.5a4.5 4.5 0 1 1 7 0M4.5 14a7.5 7.5 0 1 1 11 0', 1.8, 1.0))),
     @('FIND', 20, 20, 14, @(,@('M9 3.5a5.5 5.5 0 1 0 0 11a5.5 5.5 0 0 0 0 -11M13 13l4.5 4.5', 1.8, 1.0))),
@@ -20,9 +22,11 @@ $icons = @(
     @('CLIPS', 20, 20, 14, @(,@('M6 4l10 6l-10 6z', 1.8, 1.0))),
     @('MORE', 20, 20, 14, @(,@('M3 6h8M15 6h2M3 14h2M9 14h8M13 4v4M7 12v4', 1.8, 1.0))),
     @('LEAVE', 20, 20, 14, @(,@('M8 3H4v14h4M9 10h8M14 6.5l3.5 3.5l-3.5 3.5', 1.8, 1.0))),
-    @('ANT0', 14, 15, 12, @($mast, $dot)),
-    @('ANT1', 14, 15, 12, @($mast, $dot, $ant1)),
-    @('ANT2', 14, 15, 12, @($mast, $dot, $ant1, $ant2)),
+    @('N3', 60, 38, 14.4, @(@($n3Body, 2.2, 1.0), @($n3Ant2, 4.2, 0.28), @($n3Ant3, 4.2, 0.28), @($n3Rx0, 0, 0.28), @($n3Rx1, 0, 0.28))),
+    @('N3_ANT2', 60, 38, 14.4, @(,@($n3Ant2, 4.2, 1.0))),
+    @('N3_ANT3', 60, 38, 14.4, @(,@($n3Ant3, 4.2, 1.0))),
+    @('N3_RX0', 60, 38, 14.4, @(,@($n3Rx0, 0, 1.0))),
+    @('N3_RX1', 60, 38, 14.4, @(,@($n3Rx1, 0, 1.0))),
     @('WAVE', 18, 10, 8, @(,@('M1 5c1.5 -5 3 -5 4 0s2.5 5 4 0s2.5 -5 4 0s2.5 5 4 0', 1.6, 1.0))),
     @('BW_SHORT', 18, 10, 8, @(,@('M4 5h10M7 2L4 5l3 3M11 2l3 3l-3 3', 1.5, 1.0))),
     @('BW_LONG', 18, 10, 8, @(,@('M1 5h16M4 2L1 5l3 3M14 2l3 3l-3 3', 1.5, 1.0))),
@@ -40,7 +44,7 @@ $names = New-Object Collections.Generic.List[string]
 foreach ($icon in $icons) {
     $name, $vw, $vh, $units, $parts = $icon
     $k = $units * $Scale / $vh
-    $w = [int][Math]::Round($vw * $k); $h = $units * $Scale
+    $w = [int][Math]::Round($vw * $k); $h = [int][Math]::Round($units * $Scale)
     $visual = New-Object Windows.Media.DrawingVisual
     $dc = $visual.RenderOpen()
     $dc.PushTransform((New-Object Windows.Media.ScaleTransform $k, $k))

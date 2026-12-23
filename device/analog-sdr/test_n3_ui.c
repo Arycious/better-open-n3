@@ -480,8 +480,8 @@ static void suite_hud(void)
     left = (hud_left){ 0 };
     for (uint64_t at = 0; at <= 8 * S; at += S) {
         char key[32], label[8];
-        const int waves = menu_ant_label(ANT_AUTO, (at / S) & 1 ? "ANT3" : "ANT2", label);
-        snprintf(key, sizeof key, "%s|%d|%d|%d", "R5", ANT_AUTO, 0, waves);
+        const int kind = menu_ant_label(ANT_AUTO, (at / S) & 1 ? "ANT3" : "ANT2", label);
+        snprintf(key, sizeof key, "%s|%d|%d|%d", "R5", ANT_AUTO, 0, kind);
         CHECK(hud_left_shown(&left, key, 0, 0, at) == (at < 6 * S));
     }
     /* A drone that is on can need 8 s to lock (logs of 2026-12-14, -35 to -30 dB): ask later then. */
@@ -672,7 +672,7 @@ static void suite_readings(void)
     CHECK(status_ant("ant_active=DUAL2+3", ant) && !strcmp(ant, "DUAL2+3"));
     CHECK(!status_ant("fps=60\n", ant) && !status_ant("ant_active=\n", ant));
     CHECK(!status_ant("ant_active=AN_EXTREMELY_LONG_NAME\n", ant));
-    static const struct { int set; const char *active, *label; int waves; } map[] = {
+    static const struct { int set; const char *active, *label; int kind; } map[] = {
         { ANT_AUTO, "ANT2", "Auto 2", 0 }, { ANT_AUTO, "ANT3", "Auto 3", 0 }, { ANT_AUTO, "RX0", "Auto", 0 },
         { ANT_AUTO, "QUAD4R", "Auto", 0 }, { ANT_AUTO, "", "Auto", 0 },
         { ANT_QUAD, "QUAD4R", "Quad", 2 }, { ANT_DUAL, "DUAL2+3", "Dual", 1 }, { ANT_2, "ANT2", "Ant 2", 0 },
@@ -682,8 +682,20 @@ static void suite_readings(void)
     };
     for (unsigned i = 0; i < sizeof map / sizeof map[0]; i++) {
         char label[8] = "x";
-        CHECK(menu_ant_label(map[i].set, map[i].active, label) == map[i].waves && !strcmp(label, map[i].label));
+        CHECK(menu_ant_label(map[i].set, map[i].active, label) == map[i].kind && !strcmp(label, map[i].label));
     }
+    /* the antennas lit on the drawing: what runs, else the setting; Auto without a reading lights none */
+    static const struct { int set; const char *active; unsigned ants; } lit[] = {
+        { ANT_QUAD, "QUAD4R", 15 }, { ANT_QUAD, "DUAL2+3", 3 }, { ANT_QUAD, "ANT2", 1 }, { ANT_AUTO, "ANT3", 2 },
+        { ANT_AUTO, "RX0", 4 }, { ANT_QUAD, "RX1", 8 }, { ANT_AUTO, "", 0 }, { ANT_2, "", 1 }, { ANT_3, "", 2 },
+        { ANT_DUAL, "", 3 }, { ANT_QUAD, "GARBLED", 15 }, { ANT_QUAD, NULL, 15 },
+    };
+    for (unsigned i = 0; i < sizeof lit / sizeof lit[0]; i++) CHECK(menu_ants(lit[i].set, lit[i].active) == lit[i].ants);
+    /* named from the picture itself: ant_sel 1..6, or Auto's chain when the word that holds it is valid */
+    static const char *const live[] = { "ANT2", "ANT3", "RX0", "RX1", "DUAL2+3", "QUAD4R" };
+    for (unsigned i = 0; i < 6; i++) CHECK(!strcmp(menu_ant_live(i + 1, i & 3), live[i]));
+    for (unsigned i = 0; i < 4; i++) CHECK(!strcmp(menu_ant_live(0, 1u << 27 | 0xf0 | i), live[i]) && !*menu_ant_live(0, i));
+    CHECK(!*menu_ant_live(7, 1u << 27) && !*menu_ant_live(0xffffffffu, 0));
 
     char name[4] = "";
     tuned_channel c = { 9, 9 };
@@ -1090,7 +1102,7 @@ static ui_view view(menu_page_t page)
     g_hud = (hud_view){ .bars = 3, .warn = WARN_NONE, .card = 0 };
     return (ui_view){ .menu = &g_m, .hud = &g_hud, .channel = "A1", .mhz = 5865, .db = -44, .rec_s = -1,
                       .status_line = 1, .clip_name = { "DJI_0005.MP4" }, .filters_on = 4,
-                      .batt_pct = 82, .ant_label = "Quad", .ant_waves = 2, .left_shown = 1,
+                      .batt_pct = 82, .ant_label = "Quad", .ants = 7, .left_shown = 1,
                       .value = { "16:9", "120 %", "Off", "NTSC", "Off", "MP4 + HUD", "Quality", "Off", "Quad", "+1",
                                  "-20", "+20", "Medium", "-20", "Off", "Off", "20 MHz next start", "Off", "Off" } };
 }
@@ -1456,20 +1468,32 @@ static void draw_hud(void)
     g_hud = (hud_view){ .bars = 3, .warn = WARN_WEAK, .card = 0 };
     CHECK(draw_checked(&v, r) == 1 && !drew("Weak signal"));
 
-    /* the left corner: what runs, its waves; hidden by smart hide */
+    /* the left corner: what runs, and the drawing of the goggles with those antennas lit */
     v = view(MP_CLOSED);
     v.ant_label = "Auto 2";
-    v.ant_waves = 0;
     v.wide = 1;
     draw_checked(&v, r);
     CHECK(drew("Auto 2") && drew("20 MHz") && !drew("10 MHz"));
-    second = screen;
-    v.ant_waves = 2;
-    draw_checked(&v, r);
-    CHECK(memcmp(&second, &screen, sizeof screen));
-    v.left_shown = 0;
-    draw_checked(&v, r);
-    CHECK(!drew("Auto 2") && !drew("5865") && !touched(&screen, 0, 0, 300, 360) && drew("-44 dB"));
+    for (int tall = 0; tall < 2; tall++) {
+        static shown ants[8];
+        v.tall = tall;
+        /* smart hide takes the texts; the drawing stays, on the same pixels */
+        const int right = UI_EDGE + ui_icon_w(UI_IC_N3) + 1, top = UI_BASE - 12;
+        for (unsigned a = 0; a < 8; a++) {
+            v.ants = a;
+            v.left_shown = 1;
+            draw_checked(&v, r);
+            second = screen;
+            v.left_shown = 0;
+            draw_checked(&v, r);
+            ants[a] = screen;
+            CHECK(!drew("Auto 2") && !drew("5865") && drew("-44 dB"));
+            CHECK(touched(&screen, UI_EDGE, top, right, 360) && !touched(&screen, right, 0, 300, 360));
+            for (int y = 3 * top; y < 1080; y++)
+                CHECK(!memcmp(&screen.y[y][3 * UI_EDGE], &second.y[y][3 * UI_EDGE], (size_t)(3 * right - 3 * UI_EDGE)));
+            for (unsigned o = 0; o < a; o++) CHECK(memcmp(&ants[o], &ants[a], sizeof screen));
+        }
+    }
 
     /* Status off: no corners, messages still */
     v = view(MP_CLOSED);
@@ -1713,22 +1737,29 @@ static int icon_ink(int icon, int *first, int *last)
 }
 static void draw_icons(void)
 {
-    static const int height[UI_ICONS] = { 14, 14, 14, 14, 14, 14, 14, 14, 12, 12, 12, 8, 8, 8, 9, 6, 6, 12 };
+    /* in display pixels; the goggles are the tallest thing on a corner line */
+    static const int height[UI_ICONS] = { 42, 42, 42, 42, 42, 42, 42, 42, 43, 43, 43, 43, 43, 24, 24, 24, 27, 18, 18, 36 };
     for (int i = 0; i < UI_ICONS; i++) {
         list = (ui_list){ 0 };
         ui_area(&list, 0, 0, 640, 360);
         ui_icon_at(&list, 100, 100, i, UI_FG);
         CHECK(list.count == 1 && list.item[0].text == 2);
-        CHECK(ui_icon[i].h == 3 * height[i] && ui_icon_w(i) == (ui_icon[i].w + 2) / 3);
-        const int top = 100 - (ui_icon[i].h / 2 + 2) / 3, end = 100 + (ui_icon[i].h + 2) / 6 + 1;
+        CHECK(ui_icon[i].h == height[i] && ui_icon_w(i) == (ui_icon[i].w + 2) / 3);
+        const int top = 100 - (2 - ui_icon[i].y) / 3, end = 100 + (ui_icon[i].h + ui_icon[i].y + 2) / 3 + 1; /* a colour row is 2 high */
         show(&screen, &list);
         CHECK(touched(&screen, 100, top, 100 + ui_icon_w(i), end));
         CHECK(!touched(&screen, 0, 0, 640, top) && !touched(&screen, 0, end, 640, 360) &&
               !touched(&screen, 0, 0, 100, 360) && !touched(&screen, 100 + ui_icon_w(i), 0, 640, 360));
     }
-    int f, l0, l1, l2;
-    const int a0 = icon_ink(UI_IC_ANT0, &f, &l0), a1 = icon_ink(UI_IC_ANT1, &f, &l1), a2 = icon_ink(UI_IC_ANT2, &f, &l2);
-    CHECK(a0 < a1 && a1 < a2);
+    /* the goggles: one frame for the outline and the lit parts; as the pilot wears them: Ant2 on top at the right,
+     * Ant3 on top at the left, equal in size, and the two patches between them, RX0 at the left */
+    int f2, l2, f3, l3, f0, l0, f1, l1;
+    const int n3 = ui_icon[UI_IC_N3].w;
+    const int a2 = icon_ink(UI_IC_N3_ANT2, &f2, &l2), a3 = icon_ink(UI_IC_N3_ANT3, &f3, &l3);
+    CHECK(icon_ink(UI_IC_N3_RX0, &f0, &l0) > 0 && icon_ink(UI_IC_N3_RX1, &f1, &l1) > 0);
+    CHECK(f3 < f0 && l3 < n3 / 2 && l0 < n3 / 2 && f1 > n3 / 2 && f2 > n3 / 2 && l2 > l1);
+    CHECK(a2 > 0 && a2 - a3 < a2 / 10 && a3 - a2 < a2 / 10);
+    for (int i = UI_IC_N3_ANT2; i <= UI_IC_N3_RX1; i++) CHECK(ui_icon[i].w == n3 && ui_icon[i].h == ui_icon[UI_IC_N3].h);
     int sf, sl, lf, ll;
     icon_ink(UI_IC_BW_SHORT, &sf, &sl);
     icon_ink(UI_IC_BW_LONG, &lf, &ll);
@@ -1870,7 +1901,7 @@ static void suite_cache(void)
             case 8: v.trend = dice(3) - 1; break;
             case 9: v.tall = !v.tall; break;
             case 10: v.left_shown = !v.left_shown; break;
-            case 11: v.ant_label = ants[dice(7)]; v.ant_waves = dice(3); break;
+            case 11: v.ant_label = ants[dice(7)]; v.ants = (unsigned)dice(8); break;
             case 12: v.mhz = dice(4) ? 5300u + (unsigned)dice(700) : 0; break;
             case 13: v.wide = !v.wide; break;
             case 14: g_hud.bars = dice(5); g_hud.weak = dice(2); break;

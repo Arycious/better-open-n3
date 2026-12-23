@@ -122,12 +122,12 @@ static menu_page_t menu_parent(menu_page_t page, int *tile)
 }
 
 /* What the bottom left corner calls the antennas the receiver runs (status ant_active=), for the
- * Antenna setting. Returns how many waves its icon has: Quad 2, Dual 1, one antenna 0. With Auto set,
- * the antenna Auto picked; anything unknown says the setting itself. */
+ * Antenna setting. Returns 2 for Quad, 1 for Dual, 0 for one antenna. With Auto set, the antenna Auto
+ * picked; anything unknown says the setting itself. */
 static int menu_ant_label(int setting, const char *active, char out[8])
 {
     static const char *const name[ANT_MODES] = { "Auto", "Ant 2", "Ant 3", "Dual", "Quad" };
-    static const int waves[ANT_MODES] = { 0, 0, 0, 1, 2 };
+    static const int kind[ANT_MODES] = { 0, 0, 0, 1, 2 };
     if (setting < 0 || setting >= ANT_MODES) setting = ANT_DEFAULT;
     int run = -1;
     if (!active) active = "";
@@ -142,7 +142,37 @@ static int menu_ant_label(int setting, const char *active, char out[8])
     }
     if (run < 0) run = setting;
     snprintf(out, 8, "%s", name[run]);
-    return waves[run];
+    return kind[run];
+}
+
+/* The antennas lit on the goggles drawing, found by covering one at a time with foil: for the pilot, Ant2 is
+ * the one on top at the right, Ant3 the one on top at the left (the numbers printed next to the patches are not
+ * these). RX0 is the patch at the left and RX1 the one at the right: likely, not certain yet. */
+enum { ANTS_2 = 1, ANTS_3 = 2, ANTS_RX0 = 4, ANTS_RX1 = 8, ANTS_ALL = 15 };
+static unsigned menu_ants(int setting, const char *active)
+{
+    static const struct { const char *active; unsigned ants; } run[] = {
+        { "QUAD4R", ANTS_ALL }, { "DUAL2+3", ANTS_2 | ANTS_3 },
+        { "ANT2", ANTS_2 }, { "ANT3", ANTS_3 }, { "RX0", ANTS_RX0 }, { "RX1", ANTS_RX1 },
+    };
+    for (unsigned i = 0; active && i < sizeof run / sizeof run[0]; i++)
+        if (!strcmp(active, run[i].active)) return run[i].ants;
+    switch (setting) {
+    case ANT_AUTO: return 0;
+    case ANT_2: return ANTS_2;
+    case ANT_3: return ANTS_3;
+    case ANT_DUAL: return ANTS_2 | ANTS_3;
+    default: return ANTS_ALL;
+    }
+}
+
+/* The antennas of the picture on screen, as status ant_active= names them, from its ant_sel and hud_meta (Auto: bits
+ * 0-1 are its chain, bit 27 says the word is filled in). "": not known. */
+static const char *menu_ant_live(uint32_t ant_sel, uint32_t hud_meta)
+{
+    static const char *const name[] = { "ANT2", "ANT3", "RX0", "RX1", "DUAL2+3", "QUAD4R" };
+    if (!ant_sel) return hud_meta & (1u << 27) ? name[hud_meta & 3u] : "";
+    return ant_sel <= sizeof name / sizeof name[0] ? name[ant_sel - 1] : "";
 }
 
 static void menu_open(n3_menu *m, menu_page_t page)

@@ -80,8 +80,8 @@ typedef struct {
     uint64_t hits;                                        /* stood out in the last search: bit band * 8 + ch */
     int batt_pct;                                         /* DJI's battery percentage; -1: no reading */
     int trend;                                            /* the signal rose (1) or fell (-1) by 3 dB lately */
-    int left_shown;                                       /* smart hide: draw the bottom left corner */
-    const char *ant_label; int ant_waves;                 /* the antenna that runs: "Quad", 2 */
+    int left_shown;                                       /* smart hide: the bottom left corner's texts */
+    const char *ant_label; unsigned ants;                 /* the antennas that run: "Dual", ANTS_2 | ANTS_3 */
     int wide;                                             /* the receiver runs at 20 MHz */
     const char *trying;                                   /* "Trying R5, 5806 MHz" while a search tries channels */
     unsigned anim_ms;
@@ -670,7 +670,7 @@ static void ui_shade_last(ui_list *l)
 }
 
 /* One thing on a corner line. */
-typedef enum { UB_TEXT, UB_ICON, UB_BARS, UB_BATT, UB_DOT } ui_bit_kind;
+typedef enum { UB_TEXT, UB_ICON, UB_BARS, UB_BATT, UB_DOT, UB_N3 } ui_bit_kind;
 typedef struct { ui_bit_kind kind; int icon, gap; uint32_t color; const char *s; } ui_bit;
 #define UI_LINE_BITS 4
 
@@ -682,6 +682,7 @@ static int ui_bit_w(const ui_bit *b)
     case UB_BARS: return 15;
     case UB_BATT: return ui_icon_w(UI_IC_BATTERY);
     case UB_DOT: return 6;
+    case UB_N3: return ui_icon_w(UI_IC_N3);
     }
     return 0;
 }
@@ -736,13 +737,26 @@ static int ui_line_at(ui_list *l, const ui_bit *b, int n, int x, int base, const
         case UB_DOT:
             ui_rounded(l, x, cy - 3, 6, 6, 3, b[i].color);
             break;
+        case UB_N3:
+            /* the goggles with every antenna dim, then the ones that run over it */
+            ui_icon_at(l, x, cy, UI_IC_N3, UI_WHITE);
+            ui_shade_last(l);
+            for (int k = 0; k < 4; k++) {
+                static const struct { unsigned ant; int icon; } part[4] = {
+                    { ANTS_2, UI_IC_N3_ANT2 }, { ANTS_3, UI_IC_N3_ANT3 }, { ANTS_RX0, UI_IC_N3_RX0 }, { ANTS_RX1, UI_IC_N3_RX1 } };
+                if (!(v->ants & part[k].ant)) continue;
+                ui_icon_at(l, x, cy, part[k].icon, UI_WHITE);
+                ui_shade_last(l);
+            }
+            break;
         }
         x += ui_bit_w(&b[i]);
     }
     return x;
 }
 
-/* Bottom right: signal, trend; battery; recording. Bottom left: antenna; MHz; bandwidth. */
+/* Bottom right: signal, trend; battery; recording. Bottom left: antennas; MHz; bandwidth.
+ * The antenna drawing always shows and never moves, so in 4:3 its line is the lowest. */
 static void ui_corners(ui_list *l, const ui_view *v)
 {
     l->status = l->count;
@@ -773,11 +787,11 @@ static void ui_corners(ui_list *l, const ui_view *v)
         right[rl][rn[rl]++] = (ui_bit){ UB_TEXT, 0, 3, UI_WHITE, rec };
         rl++;
     }
+    const int stack = v->tall && UI_CORNERS_STACK_43, ant = stack && v->left_shown ? 1 + !!v->mhz : 0;
+    left[ant][ln[ant]++] = (ui_bit){ UB_N3, 0, 0, 0, NULL };
     if (v->left_shown) {
-        left[ll][ln[ll]++] = (ui_bit){ UB_ICON, v->ant_waves >= 2 ? UI_IC_ANT2 : v->ant_waves ? UI_IC_ANT1 : UI_IC_ANT0,
-                                       0, UI_WHITE, NULL };
-        left[ll][ln[ll]++] = (ui_bit){ UB_TEXT, 0, 3, UI_WHITE, v->ant_label ? v->ant_label : "" };
-        ll++;
+        left[ant][ln[ant]++] = (ui_bit){ UB_TEXT, 0, 3, UI_WHITE, v->ant_label ? v->ant_label : "" };
+        if (!stack) ll++;
         if (v->mhz) {
             snprintf(mhz, sizeof mhz, "%u", v->mhz);
             left[ll][ln[ll]++] = (ui_bit){ UB_ICON, UI_IC_WAVE, 0, UI_WHITE, NULL };
@@ -788,8 +802,9 @@ static void ui_corners(ui_list *l, const ui_view *v)
         left[ll][ln[ll]++] = (ui_bit){ UB_TEXT, 0, 3, UI_WHITE, v->wide ? "20 MHz" : "10 MHz" };
         ll++;
     }
+    if (stack || !v->left_shown) ll++;
 
-    const int stack = v->tall && UI_CORNERS_STACK_43, lines = stack ? (rl > ll ? rl : ll) : 1;
+    const int lines = stack ? (rl > ll ? rl : ll) : 1;
     /* The tallest bar and the No-signal slash reach 12 units above their baseline. */
     const int top = UI_BASE - (lines - 1) * UI_LINE_STEP - 12, right_edge = (int)CANVAS_W - UI_EDGE;
     int lo = right_edge, hi = UI_EDGE;
@@ -806,16 +821,11 @@ static void ui_corners(ui_list *l, const ui_view *v)
             if (UI_EDGE + w > hi) hi = UI_EDGE + w;
         }
     } else {
-        int w = 0;
-        for (int i = 0; i < rl; i++) w += ui_line_w(right[i], rn[i]) + (i ? 10 : 0);
-        lo = right_edge - w;
         hi = right_edge;
-        if (ll) {
-            lo = UI_EDGE;
-            int lw = 0;
-            for (int i = 0; i < ll; i++) lw += ui_line_w(left[i], ln[i]) + (i ? 10 : 0);
-            if (UI_EDGE + lw > hi) hi = UI_EDGE + lw;
-        }
+        lo = UI_EDGE;
+        int lw = 0;
+        for (int i = 0; i < ll; i++) lw += ui_line_w(left[i], ln[i]) + (i ? 10 : 0);
+        if (UI_EDGE + lw > hi) hi = UI_EDGE + lw;
     }
     ui_area(l, lo, top, hi + 1 - lo, UI_BASE + 4 - top);
     if (stack) {
