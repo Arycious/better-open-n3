@@ -6132,7 +6132,10 @@ int c_main(int argc, char **argv)
             u32 asel;
             /* once a tune, before the first QUAD (FM_FLG_IQ_OUT) request: chains in different path modes -> DUAL */
             if (!g_quad_pa_checked && ant_in_use(cur_ant) == ANT_QUAD) quad_path_mode_check(fd);
-            const u32 sel_ant = ant_in_use(cur_ant);
+            /* Low Latency Mode has no QUAD (decoding takes 3 ms more): DUAL while it is on. Only this request changes: the
+             * radio keeps the 4 chains the setting asked for, so neither way needs a retune. */
+            const u32 run_ant = ant_in_use(cur_ant);
+            const u32 sel_ant = run_ant == ANT_QUAD && __atomic_load_n(&g_low_latency, __ATOMIC_RELAXED) ? ANT_DUAL : run_ant;
             if (sel_ant >= 1u && sel_ant <= 4u) {
                 asel = sel_ant - 1u; /* 1=ANT2(0), 2=ANT3(1), 3=RX0(2), 4=RX1(3) */
             } else if (sel_ant == ANT_QUAD) {

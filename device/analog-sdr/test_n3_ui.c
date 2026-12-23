@@ -243,6 +243,8 @@ static void menu_tiles(void)
     CHECK(act(&m, MK_OK, 11 * S) == ACT_SET);
     CHECK(menu_low_latency_locked(&m, SET_DECODER) && menu_low_latency_locked(&m, SET_CHROMA_SMOOTH));
     CHECK(menu_low_latency_locked(&m, SET_DESPIKE));
+    CHECK(menu_quad_locked(&m, SET_ANTENNA, "Quad") && !menu_quad_locked(&m, SET_ANTENNA, "Dual"));
+    CHECK(!menu_quad_locked(&m, SET_FORMAT, "Quad") && !menu_low_latency_locked(&m, SET_ANTENNA));
     CHECK(!menu_low_latency_locked(&m, SET_WEAK_ADAPT) && !menu_low_latency_locked(&m, SET_LOW_LATENCY));
 
     /* every setting is a tile somewhere, and OK steps it to its next value */
@@ -1331,6 +1333,18 @@ static void draw_help(void)
     v.value[SET_LOW_LATENCY] = "Ultra";
     draw_checked(&v, r);
     CHECK(drew("Ultra") && drew("Fastest, tearing might occur"));
+    /* Quad is locked in Low Latency Mode, the other antennas are not, and OK steps on from it */
+    for (int low = 0; low < LOW_LATENCY_MODES; low++)
+        for (int quad = 0; quad < 2; quad++) {
+            v = view(MP_RECEIVER);
+            g_m.row = g_m.col = 0;
+            g_m.low_latency = low;
+            v.value[SET_ANTENNA] = quad ? "Quad" : "Dual";
+            draw_checked(&v, r);
+            CHECK(drew(quad ? "Quad" : "Dual"));
+            CHECK(drew(!quad ? "Joins antennas 2 and 3" : low ? "Locked: Low Latency uses Dual" : "Joins all 4 antenna inputs"));
+            CHECK(menu_key(&g_m, MK_OK, 11 * S).act == ACT_SET);
+        }
     CHECK(!strcmp(ui_help(SET_FORMAT, "AVI", 1), "Stop recording first"));
     CHECK(!strcmp(ui_help(SET_FORMAT, "AVI", 0), "Bigger files, simple format"));
     CHECK(!strcmp(ui_help(SET_ANTENNA, "Quad", 0), "Joins all 4 antenna inputs"));

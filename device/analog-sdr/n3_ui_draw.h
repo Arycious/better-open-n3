@@ -503,7 +503,8 @@ static void ui_tile_of(ui_list *l, const ui_view *v, int kind, int x, int y, int
     case TILE_BACK: label = v->menu->page == MP_MORE ? "Settings" : "More"; value = "Back"; break;
     default: break;
     }
-    ui_tile(l, x, y, w, icon, label, value, selected, menu_low_latency_locked(v->menu, kind));
+    ui_tile(l, x, y, w, icon, label, value, selected,
+            menu_low_latency_locked(v->menu, kind) || (kind < SET_COUNT && menu_quad_locked(v->menu, kind, v->value[kind])));
     if (kind == TILE_CHANNEL && v->mhz) {
         char mhz[16];
         snprintf(mhz, sizeof mhz, "%u MHz", v->mhz);
@@ -536,6 +537,7 @@ static void ui_tile_page(ui_list *l, const ui_view *v)
     const int kind = menu_tile(m->page, m->row, m->col);
     ui_help_tile(l, UI_TILE_Y + rows * step,
                  menu_low_latency_locked(m, kind) ? "Locked by Low Latency Mode"
+                 : kind < SET_COUNT && menu_quad_locked(m, kind, v->value[kind]) ? "Locked: Low Latency uses Dual"
                  : m->page == MP_MORE && kind == TILE_BACK ? "Back to the first page"
                  : ui_help(kind, kind < SET_COUNT ? v->value[kind] : "", v->rec_s >= 0));
 }

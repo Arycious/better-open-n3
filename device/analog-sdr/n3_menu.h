@@ -215,6 +215,13 @@ static int menu_low_latency_locked(const n3_menu *m, int kind)
                               kind == SET_CHROMA_SMOOTH || kind == SET_DESPIKE);
 }
 
+/* Low Latency Mode runs Quad as Dual (s2_sdr_daemon_n3.c). The setting stays, so Quad is back when the mode ends, and OK
+ * still steps to the antennas the mode can use: only Quad itself is shown as locked. */
+static int menu_quad_locked(const n3_menu *m, int kind, const char *value)
+{
+    return m->low_latency && kind == SET_ANTENNA && value && !strcmp(value, "Quad");
+}
+
 static menu_action menu_key(n3_menu *m, menu_key_t key, uint64_t now)
 {
     menu_action a = { ACT_NONE, SET_COUNT, 0, 0, 0 };
