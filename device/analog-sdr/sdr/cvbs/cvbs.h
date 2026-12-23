@@ -121,6 +121,8 @@ void     cvbs_config(cvbs_t *d, const cvbs_cfg_t *cfg);
 void     cvbs_reset(cvbs_t *d);                         /* drop lock (retune, antenna, epoch restart) */
 
 int      cvbs_has_grid(const cvbs_t *d);
+int      cvbs_field_open(const cvbs_t *d);   /* strips of a field are out and it is not closed yet: a new deint, preset
+                                             or fp16 now drops it and the lock; between fields it does not */
 uint64_t cvbs_need(const cvbs_t *d);
 void     cvbs_step(cvbs_t *d, const cvbs_view_t *v, cvbs_out_t *o);
 void     cvbs_close_field(cvbs_t *d, cvbs_out_t *o);    /* deadline: conceal the rest, close now */

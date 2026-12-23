@@ -159,16 +159,19 @@ void cvbs_init(cvbs_t *d, const cvbs_cfg_t *cfg)
 void cvbs_config(cvbs_t *d, const cvbs_cfg_t *cfg)
 {
     int restart = cfg->fs != d->cfg.fs || cfg->std != d->cfg.std || cfg->invert != d->cfg.invert;
-    int fresh = cfg->fp16 != d->cfg.fp16;                    /* the lines held have no half_px */
     int fmt = (cfg->preset == CVBS_PRESET_HYBRID) != d->yuv;
+    /* Half a field cannot change its frame geometry, pixel format or line format (half_px): it is dropped with the
+     * lock. Between two fields nothing of the signal is lost, so callers change these there (cvbs_field_open). */
+    int cut = (fmt || cfg->fp16 != d->cfg.fp16 || cfg->deint != d->cfg.deint) && cvbs_field_open(d);
     if ((cfg->auto_level != 0) != (d->cfg.auto_level != 0)) ae_reset(d);
     apply_cfg(d, cfg);
-    if (fmt) {                       /* the field buffers change pixel format: no history, rebuild the field */
+    if (fmt) {                       /* the fields held are in the other pixel format */
         d->hist_n = 0;
-        cvbs_reset(d);
+        d->yh_ok[0] = d->yh_ok[1] = 0;
+        d->cs_lam = INT64_MIN;
     }
     if (!restart) {
-        if (fresh && !fmt) cvbs_reset(d);
+        if (cut) cvbs_reset(d);
         return;
     }
     if (cfg->std) cvbs_set_std(d, cfg->std == CVBS_PAL ? &CVBS_STD_PAL_BG : &CVBS_STD_NTSC_M);
@@ -247,6 +250,7 @@ static uint64_t strip_need(const cvbs_t *d, int k)
 }
 
 int cvbs_has_grid(const cvbs_t *d) { return d->have_grid; }
+int cvbs_field_open(const cvbs_t *d) { return d->strip > 0 && !d->adv_pending; }
 
 uint64_t cvbs_need(const cvbs_t *d)
 {

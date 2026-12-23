@@ -771,6 +771,14 @@ static void test_cfg_sanitize(void)
     d->strip = 0;
     cvbs_reset(d);
     CHECK(d->n_str == 6, "strip count not taken at the field boundary");
+    d->strip = 2;                                            /* Low Latency on or off: no field in two geometries */
+    c.deint = CVBS_DEINT_ADAPTIVE;
+    cvbs_config(d, &c);
+    CHECK(d->strip == 0, "deinterlacer changed inside a field");
+    d->strip = 2;
+    cvbs_config(d, &c);
+    CHECK(d->strip == 2, "the same cfg restarted the field");
+    d->strip = 0;
     c.ext_magic = 0;                                         /* no magic: every tuning field off / neutral */
     cvbs_config(d, &c);
     CHECK(!d->cfg.despike && !d->cfg.mono_comb && !d->cfg.contrast && !d->cfg.brightness && !d->cfg.gamma &&
@@ -1429,9 +1437,76 @@ static void test_strips(void)
     g_tune_on = 0;
 }
 
+/* --- Low Latency on / off between two fields: no field lost, no new lock, colour and levels kept */
+#define SWAP_AT 9
+typedef struct { cvbs_cfg_t to; int at, n, unlocked, grey; uint32_t resets; uint64_t h[24];
+                 uint8_t first[CVBS_H_MAX * CVBS_W * 4]; } swap_t;
+static void swap_field(const cvbs_t *d, int idx, void *ctx)
+{
+    swap_t *s = (swap_t *)ctx;
+    int rows;
+    const uint8_t *f = (const uint8_t *)cvbs_field(d, &rows, NULL);
+    if (idx > 24) return;
+    s->h[idx - 1] = fnv(1469598103934665603ull, f, (size_t)rows * (cvbs_is_yuv(d) ? YR : CVBS_W * 4));
+    s->n = idx;
+    if (idx == SWAP_AT + 1) memcpy(s->first, f, (size_t)rows * (cvbs_is_yuv(d) ? YR : CVBS_W * 4));
+    if (idx >= 4) { s->unlocked += !d->locked; s->grey += !d->color_on; }
+    if (idx == s->at) {
+        s->resets = d->resets;
+        cvbs_config((cvbs_t *)d, &s->to);
+    }
+    if (idx > s->at) s->resets += d->resets - s->resets ? 1000u : 0u;
+}
+
+static void test_mode_swap(void)
+{
+    static const struct { int pal, preset, deint, preset2, deint2; } C[] = {
+        { 0, CVBS_PRESET_HYBRID, CVBS_DEINT_ADAPTIVE, CVBS_PRESET_HYBRID, CVBS_DEINT_BOB },
+        { 0, CVBS_PRESET_HYBRID, CVBS_DEINT_BOB, CVBS_PRESET_HYBRID, CVBS_DEINT_ADAPTIVE },
+        { 1, CVBS_PRESET_HYBRID, CVBS_DEINT_ADAPTIVE, CVBS_PRESET_HYBRID, CVBS_DEINT_BOB },
+        { 0, CVBS_PRESET_QUALITY, CVBS_DEINT_ADAPTIVE, CVBS_PRESET_HYBRID, CVBS_DEINT_BOB },
+        { 0, CVBS_PRESET_HYBRID, CVBS_DEINT_BOB, CVBS_PRESET_QUALITY, CVBS_DEINT_ADAPTIVE },
+        { 1, CVBS_PRESET_QUALITY, CVBS_DEINT_ADAPTIVE, CVBS_PRESET_HYBRID, CVBS_DEINT_BOB },
+    };
+    static swap_t ref, sw, want;
+    bars = BARS;
+    for (unsigned i = 0; i < sizeof C / sizeof *C; i++) {
+        gen_t g = { std_of(C[i].pal), 15.36e6, 34, 0.6, 0, 0 };
+        const long n = (long)(0.34 * g.fs);
+        memset(&ref, 0, sizeof ref); memset(&sw, 0, sizeof sw); memset(&want, 0, sizeof want);
+        tune_base(C[i].preset, C[i].deint, CVBS_MODE_COLOR);
+        const run_t a = run(&g, n, swap_field, &ref);
+        sw.at = SWAP_AT;
+        sw.to = (cvbs_cfg_t){ .fs = (uint32_t)g.fs, .std = CVBS_AUTO, .mode = CVBS_MODE_COLOR, .deint = C[i].deint2,
+                              .ntsc_vsign = 1, .sat_pct = 100, .preset = C[i].preset2 };
+        const run_t b = run(&g, n, swap_field, &sw);
+        tune_base(C[i].preset2, C[i].deint2, CVBS_MODE_COLOR);
+        run(&g, n, swap_field, &want);                      /* in the second mode from the start */
+        int same = 0, settled = 0;
+        for (int f = SWAP_AT; f < sw.n; f++) {
+            same += sw.h[f] == ref.h[f];
+            settled += sw.h[f] == want.h[f];
+        }
+        const size_t nb = (size_t)g.S->active_rows * (C[i].preset2 == CVBS_PRESET_HYBRID ? YR : CVBS_W * 4);
+        double diff = 0;                                    /* first field after the change, against that mode all along */
+        for (size_t k = 0; k < nb; k++) diff += abs(sw.first[k] - want.first[k]);
+        diff /= (double)nb;
+        printf("mode swap %u: %d fields of %d, resets %u, unlocked %d, grey %d, as before %d, as the new mode %d of %d, "
+               "first field off by %.2f\n", i, b.fields, a.fields, sw.resets, sw.unlocked, sw.grey, same, settled,
+               sw.n - SWAP_AT, diff);
+        CHECK(diff < 3.0, "mode swap %u: first field off by %.2f codes", i, diff);
+        CHECK(a.fields >= 14 && b.fields == a.fields && b.par_ok == b.par_seen, "mode swap %u: %d fields, %d without it",
+              i, b.fields, a.fields);
+        CHECK(sw.resets < 1000u && !sw.unlocked && !sw.grey, "mode swap %u: lock or colour lost", i);
+        if (C[i].preset == C[i].preset2) CHECK(same == sw.n - SWAP_AT, "mode swap %u: the field itself changed", i);
+    }
+    g_tune_on = 0;
+}
+
 static void test_phase1a(void)
 {
     test_cfg_sanitize();
+    test_mode_swap();
     test_deint_kernels();
     test_gamma_lut();
 #ifdef CVBS_CS_KERNELS

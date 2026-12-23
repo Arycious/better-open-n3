@@ -4595,7 +4595,15 @@ static void demod_ensure_config(u32 vmode, int reset_demod, u32 ant_sel, int low
 {
     u32 cp_on   = __atomic_load_n(&g_cp_ready, __ATOMIC_ACQUIRE);
     u32 want_fs = (vmode == 1u) ? 7680000u : (cp_on ? 15360000u : 10240000u);
-    int deint   = __atomic_load_n(&g_deinterlace, __ATOMIC_RELAXED);
+    /* What the frame looks like changes between two fields: inside one, the decoder would lose its lock. */
+    static int deint, fp16, preset, low;
+    if (!g_cv_inited || reset_demod || !cvbs_field_open(g_cv)) {
+        low    = low_latency;
+        deint  = __atomic_load_n(&g_deinterlace, __ATOMIC_RELAXED);
+        fp16   = g_fp16_on && cpu_has_fp16();
+        preset = g_cvbs_preset;
+    }
+    low_latency = low;
     cvbs_cfg_t c;
     c.fs         = want_fs;
     c.std        = (g_std_override == 1) ? CVBS_NTSC : (g_std_override == 2) ? CVBS_PAL : CVBS_AUTO;
@@ -4607,9 +4615,9 @@ static void demod_ensure_config(u32 vmode, int reset_demod, u32 ant_sel, int low
     c.no_tnr     = 0;
     c.sat_pct    = g_sat_pct;
     c.auto_level = g_auto_level;
-    c.preset     = g_renderer_yuv ? (low_latency ? CVBS_PRESET_HYBRID : g_cvbs_preset) : CVBS_PRESET_QUALITY;
+    c.preset     = g_renderer_yuv ? (low_latency ? CVBS_PRESET_HYBRID : preset) : CVBS_PRESET_QUALITY;
     c.channel_filter = cp_on && __atomic_load_n(&g_bb_iq_pref, __ATOMIC_RELAXED);
-    c.fp16       = g_fp16_on && cpu_has_fp16();
+    c.fp16       = fp16;
     /* c is filled field by field (not cleared): the magic tells the decoder the tuning fields below are set. */
     c.ext_magic  = CVBS_CFG_EXT_MAGIC;
     c.despike    = !low_latency && g_despike;
@@ -4622,7 +4630,7 @@ static void demod_ensure_config(u32 vmode, int reset_demod, u32 ant_sel, int low
      * while 30- and 40-row strips still ran parfor on two threads: §40.2) */
     c.n_strips   = g_strips8 ? CVBS_STRIPS_MAX : low_latency && g_locked_ntsc ? CVBS_STRIPS_LOW : CVBS_STRIPS;
     c.weak_adapt    = (u8)(g_weak_adapt ? 1 : 0);
-    c.chroma_smooth = (u8)(g_chroma_smooth ? 1 : 0);
+    c.chroma_smooth = !low_latency && g_chroma_smooth;
     if (reset_demod || !g_cv_inited || g_cv_fs != want_fs) {
         cvbs_init(g_cv, &c);
         g_cv_inited = 1;
@@ -4721,7 +4729,6 @@ static __attribute__((noinline)) void freeze_report(int cause, const n3_freeze *
 static void demod_worker_main(void)
 {
     u32 seen_epoch = 0xffffffffu, seen_reset_epoch = 0u, last_vmode = 0xffffffffu;
-    int last_low_latency = -1;
     int field_rows = 0;           /* rows of the open field already finished */
     int field_poor = 0;           /* its strips that coasted on the grid or slipped */
     n3_video_lock video_lock;
@@ -4776,11 +4783,10 @@ static void demod_worker_main(void)
         (void)cur_chain;
 
         int low_latency = __atomic_load_n(&g_low_latency, __ATOMIC_RELAXED);
-        if (cur_epoch != seen_epoch || cur_vmode != last_vmode || do_reset || low_latency != last_low_latency) {
+        if (cur_epoch != seen_epoch || cur_vmode != last_vmode || do_reset) {
             /* new stream epoch (retune, antenna, mode): positions before it are another signal */
             seen_epoch = cur_epoch;
             last_vmode = cur_vmode;
-            last_low_latency = low_latency;
             g_stage_open = 0;
             field_rows = 0;
             field_poor = 0;
