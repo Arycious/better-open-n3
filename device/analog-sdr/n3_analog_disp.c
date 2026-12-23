@@ -690,6 +690,8 @@ static void render_yuv_finish(const uint32_t *src, unsigned height, unsigned str
 }
 
 #define NBUFS 4
+#include "n3_lcd_phase.h"
+
 static void *desc[NBUFS];
 static uint32_t submitted[NBUFS], recycled;
 
@@ -1849,6 +1851,8 @@ int main(int argc, char **argv)
         }
     }
 
+    if (!synth_test) n3_lcd_start();
+
     /* Pin display thread to Core 3 (isolated from USB Core 0 & CVBS decode Cores 1-2) + SCHED_FIFO prio 20 */
     {
         cpu_set_t cpuset;
@@ -1931,6 +1935,12 @@ int main(int argc, char **argv)
     g_vs_wait = (fn_disp_wait_sync_t)dlsym(h_hal, "duss_hal_display_wait_sync_signal");
     g_vs_timing_get = (fn_disp_timing_get_t)dlsym(h_hal, "duss_hal_display_timing_detail_get");
     g_vs_inst = disp_inst;
+    if (n3_lcd) {
+        int (*vsync_cb)(void *, int8_t, void *, void *) =
+            dlsym(h_hal, "duss_hal_display_register_vsync_callback");
+        if (!vsync_cb || vsync_cb(disp_inst, plane, (void *)n3_lcd_vsync, NULL))
+            fprintf(stderr, "LCDPHASE VSYNC unavailable\n");
+    }
     void *ion_mem[NBUFS] = {0}, *ion_va[NBUFS] = {0};
     const size_t buf_bytes = DISP_STRIDE * ((DISP_H + 15) & ~15) * 3 / 2 + 4096u;
     for (int i = 0; i < NBUFS; i++) {
@@ -2106,6 +2116,7 @@ int main(int argc, char **argv)
         if (g_stop) break;
         if (live_low_latency != ic.menu.low_latency) {
             live_low_latency = ic.menu.low_latency;
+            n3_lcd_enable(0);
             for (int par = 0; par < 2; ++par) {
                 yuv_geom[par].hlinear = yuv_geom[par].vlinear = live_low_latency;
                 yuv_geom[par].height = 0; /* regenerate the taps for the same input dimensions */
@@ -2127,6 +2138,8 @@ int main(int argc, char **argv)
                 g_rc.aborts++;
             }
             if (duration_sec > 0 && now_us() - t_start >= (uint64_t)duration_sec * 1000000ULL) break;
+            n3_lcd_enable(0); /* a clip plays at the stock 60 Hz */
+            if (n3_lcd_quiet()) { usleep(1000); continue; }
             const uint64_t now = now_us();
             if (now < next_frame) {
                 const uint64_t wait = next_frame - now;
@@ -2161,6 +2174,14 @@ int main(int argc, char **argv)
             continue;
         }
         channel_follow(&ic, shm->freq_mhz, shm->mode == 1u && now_us() - last_frame_us < 1000000u, now_us());
+        if (n3_lcd_quiet()) {
+            /* Drop the fields of a timing change; the LCD holds the last picture. */
+            const uint32_t seq = __atomic_load_n(&shm->commit_seq, __ATOMIC_ACQUIRE);
+            if (shm->mode != 2u && seq != last_commit) { last_commit = seq; last_frame_us = now_us(); } /* a scan card stays due */
+            staged.gen = 0; staged.done_y = 0;
+            usleep(1000);
+            continue;
+        }
         if (pending_slot < 0) pending_slot = next_surface(surf_seq++);
         uint32_t cur_commit = __atomic_load_n(&shm->commit_seq, __ATOMIC_ACQUIRE);
         if (cur_commit == last_commit) {
@@ -2324,7 +2345,16 @@ int main(int argc, char **argv)
                 }
                 g_dl_consec = 0;
             }
+            if (shm->mode != 2u && n3_lcd_quiet()) { /* the change came while this field was drawn */
+                pending_slot = slot;
+                continue;
+            }
+            const int lcd_field = live_low_latency && shm->mode == 1 && shm->hsync_score >= 90 &&
+                                  (sfmt & SHM3_FMT_FIELD) && sh == 240u;
+            if (lcd_field) n3_lcd_enable(1);
+            uint64_t lcd_submit = now_us();
             rc = disp_push(disp_inst, plane, desc[slot]);
+            if (!rc && lcd_field) n3_lcd_submitted(lcd_submit);
             if (rc) {
                 fprintf(stderr, "VIDEO0 NV12 push failed ret=%d\n", rc);
                 _exit(1);
@@ -2391,6 +2421,7 @@ int main(int argc, char **argv)
         }
     }
 
+    n3_lcd_stop(); /* first: the waits below can outlast the launcher's patience */
     /* A worker spawn still in flight on the service thread: collect its pid. */
     for (int i = 0; i < 100 && svc_busy() && !atomic_load(&svc.done); ++i) usleep(10000);
     if (atomic_load(&svc.done) == SVC_SPAWN && svc.spawn_pid > 0) worker = svc.spawn_pid;
