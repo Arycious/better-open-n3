@@ -4620,7 +4620,7 @@ static void demod_ensure_config(u32 vmode, int reset_demod, u32 ant_sel, int low
     c.sharpness  = (u8)clamp_int(g_sharpness, 0, CVBS_SHARP_MAX);
     /* 4 strips; 8 only with the exp_strips8 bench file (§36 W3/W4 rejected 6 / 8 strips on dec_us ~13 ms, measured
      * while 30- and 40-row strips still ran parfor on two threads: §40.2) */
-    c.n_strips   = g_strips8 ? CVBS_STRIPS_MAX : CVBS_STRIPS;
+    c.n_strips   = g_strips8 ? CVBS_STRIPS_MAX : low_latency && g_locked_ntsc ? CVBS_STRIPS_LOW : CVBS_STRIPS;
     c.weak_adapt    = (u8)(g_weak_adapt ? 1 : 0);
     c.chroma_smooth = (u8)(g_chroma_smooth ? 1 : 0);
     if (reset_demod || !g_cv_inited || g_cv_fs != want_fs) {
