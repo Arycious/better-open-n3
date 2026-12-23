@@ -1248,12 +1248,12 @@ static void save_analog_conf(const input_ctl_t *ic)
             "conf_v=%d\nband=%c\nch=%d\nstd=%d\nfast_bw=%d\npreset=%d\nauto_level=%d\n"
             "vsign=%d\naspect169=%d\nosd=%d\nsaturation=%d\ndvr_mode=%d\n"
             "brightness=%d\ncontrast=%d\ngamma=%d\nsharpness=%d\ndespike=%d\nmono_comb=%d\n"
-            "chroma_smooth=%d\nweak_adapt=%d\nrf_bw=%d\n",
+            "chroma_smooth=%d\nweak_adapt=%d\nrf_bw=%d\nlow_latency=%d\n",
             ANALOG_CONF_VERSION, k_band_names[ic->band_idx], ic->ch_idx + 1, ic->std_mode,
             ic->fast_bw, ic->preset, ic->auto_level,
             ic->vsign_pos, ic->aspect_16_9, ic->show_osd, ic->saturation, dvr_mode,
             ic->brightness, ic->contrast, ic->gamma, ic->sharpness, ic->despike, ic->mono_comb,
-            ic->chroma_smooth, ic->weak_adapt, ic->rf_bw) < 0;
+            ic->chroma_smooth, ic->weak_adapt, ic->rf_bw, ic->menu.low_latency) < 0;
     bad |= ferror(fp) != 0;
     bad |= fclose(fp) != 0;
     if (bad || rename(tmp, ANALOG_CONF_PATH)) unlink(tmp);
@@ -1407,6 +1407,8 @@ static void load_and_apply_analog_conf(input_ctl_t *ic, int cli_band_set, int cl
             ic->vsign_pos = atoi(v) ? 1 : 0;
         } else if (strcmp(k, "aspect169") == 0) {
             ic->aspect_16_9 = atoi(v) ? 1 : 0;
+        } else if (strcmp(k, "low_latency") == 0) {
+            ic->menu.low_latency = atoi(v) != 0;
         } else if (strcmp(k, "osd") == 0) {
             ic->show_osd = atoi(v) ? 1 : 0;
         } else if (strcmp(k, "dvr_mode") == 0) {
@@ -1451,13 +1453,13 @@ static void load_and_apply_analog_conf(input_ctl_t *ic, int cli_band_set, int cl
     char cmd[256];
     snprintf(cmd, sizeof cmd,
              "set-standard %d\n%sset-preset %d\nset-auto-level %d\n"
-             "%sset-ntsc-vflip %d\n%sset-sat %d\n",
+             "%sset-ntsc-vflip %d\n%sset-sat %d\nset-low-latency %d\n",
              ic->std_mode,
              ic->fast_bw ? "set-vmode fast\n" : "set-vmode quality\n",
              ic->preset, ic->auto_level,
              k_ant_cmds[ic->ant_mode],
              ic->vsign_pos,
-             ic->aspect_16_9 ? "set-aspect 16:9\n" : "set-aspect 4:3\n", ic->saturation);
+             ic->aspect_16_9 ? "set-aspect 16:9\n" : "set-aspect 4:3\n", ic->saturation, ic->menu.low_latency);
     send_analog_cmd(ic->cmd_path, cmd);
     send_picture_tuning(ic);
     fprintf(stderr, "n3_analog_disp: %s %s (std=%d fast=%d preset=%d ant=%s vsign=%d)\n",
@@ -1488,6 +1490,10 @@ static void apply_setting(input_ctl_t *ic, menu_setting_t set, int delta)
         ic->std_mode = (ic->std_mode + 3 + delta) % 3;
         snprintf(cmd, sizeof cmd, "set-standard %d\n", ic->std_mode);
         send_analog_cmd(ic->cmd_path, cmd);
+        break;
+    case SET_LOW_LATENCY:
+        ic->menu.low_latency = !ic->menu.low_latency;
+        send_analog_cmd(ic->cmd_path, ic->menu.low_latency ? "set-low-latency 1\n" : "set-low-latency 0\n");
         break;
     case SET_STATUS_LINE:
         ic->show_osd = !ic->show_osd;
@@ -1738,13 +1744,14 @@ static ui_view ui_now(input_ctl_t *ic, const sdr_shm3_t *shm, uint64_t frame_age
         .searching = scanning ? shm->freq_mhz : 0,
         .rec_s = worker ? (int)((now - started) / 1000000u)
                : shm->hud_meta & (1u << 10) ? (int)((shm->hud_meta >> 11) & 0x1fffu) : -1,
-        .status_line = ic->show_osd && !searching,
+        .status_line = ic->show_osd && !ic->menu.low_latency && !searching,
         .notice = notice, .notice_bad = notice && dvr_notice_bad,
         .clip_name = { n_clips > 0 ? names[0] : NULL, n_clips > 1 ? names[1] : NULL, n_clips > 2 ? names[2] : NULL },
         .clip_pick = clip_pick, .clip_note = clip_note,
         .tall = !ic->aspect_16_9,
         .picture_adjusted = ic->brightness || ic->contrast || ic->gamma || ic->sharpness || ic->fast_bw || ic->std_mode,
-        .filters_on = !!ic->despike + !!ic->mono_comb + !!ic->chroma_smooth + !!ic->weak_adapt,
+        .filters_on = !!ic->mono_comb + !!ic->weak_adapt +
+                      (!ic->menu.low_latency ? !!ic->despike + !!ic->chroma_smooth : 0),
         .hits = scan_hit_bits(ic->read.hits, ic->read.n_hits),
         .batt_pct = ic->read.goggles_pct, .trend = trend, .left_shown = left_shown,
         .ant_label = ant_label, .ant_waves = waves, .wide = wide_now,
@@ -1752,13 +1759,14 @@ static ui_view ui_now(input_ctl_t *ic, const sdr_shm3_t *shm, uint64_t frame_age
         .value = {
             [SET_ASPECT] = ic->aspect_16_9 ? "16:9" : "4:3", [SET_SATURATION] = sat,
             [SET_BW] = ic->fast_bw ? "On" : "Off", [SET_STANDARD] = std[ic->std_mode],
-            [SET_STATUS_LINE] = ic->show_osd ? "On" : "Off", [SET_FORMAT] = fmt[dvr_mode],
-            [SET_DECODER] = ic->preset ? "Hybrid" : "Quality", [SET_AUTOLEVEL] = ic->auto_level ? "On" : "Off",
+            [SET_STATUS_LINE] = ic->show_osd && !ic->menu.low_latency ? "On" : "Off", [SET_FORMAT] = fmt[dvr_mode],
+            [SET_LOW_LATENCY] = ic->menu.low_latency ? "On" : "Off",
+            [SET_DECODER] = ic->preset || ic->menu.low_latency ? "Hybrid" : "Quality", [SET_AUTOLEVEL] = ic->auto_level ? "On" : "Off",
             [SET_ANTENNA] = ant[ic->ant_mode], [SET_VSIGN] = ic->vsign_pos ? "+1" : "-1",
             [SET_BRIGHTNESS] = bright, [SET_CONTRAST] = contr, [SET_GAMMA] = gam,
-            [SET_SHARPNESS] = sharp[ic->sharpness], [SET_DESPIKE] = ic->despike ? "On" : "Off",
+            [SET_SHARPNESS] = sharp[ic->sharpness], [SET_DESPIKE] = ic->despike && !ic->menu.low_latency ? "On" : "Off",
             [SET_MONO_COMB] = ic->mono_comb ? "On" : "Off",
-            [SET_CHROMA_SMOOTH] = ic->chroma_smooth ? "On" : "Off", [SET_WEAK_ADAPT] = ic->weak_adapt ? "On" : "Off",
+            [SET_CHROMA_SMOOTH] = ic->chroma_smooth && !ic->menu.low_latency ? "On" : "Off", [SET_WEAK_ADAPT] = ic->weak_adapt ? "On" : "Off",
             [SET_RF_BW] = rf_bw,
         },
         .anim_ms = (unsigned)(now / 1000u),
@@ -1919,11 +1927,12 @@ int main(int argc, char **argv)
     input_ctl_t ic = {0};
     ic.read.goggles_pct = -1; /* no battery reading yet: none drawn, not "0 %" */
     input_init(&ic, cmd_path, init_band, init_ch, !no_osd);
+    menu_init(&ic.menu, ic.band_idx, ic.ch_idx, now_us());
     if (!synth_test) {
         load_and_apply_analog_conf(&ic, cli_band_set, cli_ch_set);
         ui_reader_start();
     }
-    menu_init(&ic.menu, ic.band_idx, ic.ch_idx, now_us());
+    menu_tuned(&ic.menu, ic.band_idx, ic.ch_idx);
 
     uint32_t *work_canvas = malloc(CANVAS_W * CANVAS_H * 4);
     if (!work_canvas) {

@@ -1374,6 +1374,7 @@ static volatile int g_video_mode  = 0; /* 0 = COLOR, 1 = B/W long range (7.68 MS
 /* 0 = BOB (Fast), 1 = ELA (Sharp), 2 = WEAVE (640x480@60), 3 = ADAPTIVE (NEON motion-adaptive, N3 default:
  * no 16.7 ms WEAVE staleness on motion at a solid 60 fps, ANALOG_RESEARCH.md section 36) */
 static volatile int g_deinterlace = 3;
+static int g_low_latency;
 static int g_rf_hooked    = 0;        /* 0 = stock O4 digital, 1 = volatile analog RX hook active */
 static u32 g_nf_override  = 0;        /* optional explicit NF hex override */
 static u32 g_psd_db[256];             /* latest 256-bin FFT PSD (0..100 dB) */
@@ -3378,6 +3379,8 @@ static void load_analog_conf(u32 *band, u32 *ch, u32 *freq)
                 int v = parse_dec(vv);
                 if (v >= 0 && v <= 2) g_video_mode = (v == 1) ? 1 : 0;
             }
+        } else if (starts_with(line, "low_latency=")) {
+            __atomic_store_n(&g_low_latency, parse_dec(line + 12) != 0, __ATOMIC_RELAXED);
         } else if (starts_with(line, "deinterlace=")) {
             const char *dv = line + 12;
             if (starts_with(dv, "bob")) __atomic_store_n(&g_deinterlace, 0, __ATOMIC_RELAXED);
@@ -4570,7 +4573,7 @@ static int cpu_has_fp16(void)
     return cached;
 }
 
-static void demod_ensure_config(u32 vmode, int reset_demod, u32 ant_sel)
+static void demod_ensure_config(u32 vmode, int reset_demod, u32 ant_sel, int low_latency)
 {
     u32 cp_on   = __atomic_load_n(&g_cp_ready, __ATOMIC_ACQUIRE);
     u32 want_fs = (vmode == 1u) ? 7680000u : (cp_on ? 15360000u : 10240000u);
@@ -4579,19 +4582,19 @@ static void demod_ensure_config(u32 vmode, int reset_demod, u32 ant_sel)
     c.fs         = want_fs;
     c.std        = (g_std_override == 1) ? CVBS_NTSC : (g_std_override == 2) ? CVBS_PAL : CVBS_AUTO;
     c.mode       = (vmode == 1u) ? CVBS_MODE_MONO : CVBS_MODE_COLOR;
-    c.deint      = deint < 0 ? 0 : deint > 3 ? 3 : deint;
+    c.deint      = low_latency ? CVBS_DEINT_BOB : (deint < 0 ? 0 : deint > 3 ? 3 : deint);
     c.invert     = g_invert_fm;
     c.ntsc_vsign = g_ntsc_vflip ? 1 : -1;
     c.parfor     = g_par_ok ? parfor_dispatch : NULL;
     c.no_tnr     = 0;
     c.sat_pct    = g_sat_pct;
     c.auto_level = g_auto_level;
-    c.preset     = g_renderer_yuv ? g_cvbs_preset : CVBS_PRESET_QUALITY;
+    c.preset     = g_renderer_yuv ? (low_latency ? CVBS_PRESET_HYBRID : g_cvbs_preset) : CVBS_PRESET_QUALITY;
     c.channel_filter = cp_on && __atomic_load_n(&g_bb_iq_pref, __ATOMIC_RELAXED);
     c.fp16       = g_fp16_on && cpu_has_fp16();
     /* c is filled field by field (not cleared): the magic tells the decoder the tuning fields below are set. */
     c.ext_magic  = CVBS_CFG_EXT_MAGIC;
-    c.despike    = (u8)(g_despike ? 1 : 0);
+    c.despike    = !low_latency && g_despike;
     c.mono_comb  = (u8)(g_mono_comb ? 1 : 0);
     c.contrast   = (s8)clamp_int(g_contrast, -CVBS_ADJ_MAX, CVBS_ADJ_MAX);
     c.brightness = (s8)clamp_int(g_brightness, -CVBS_ADJ_MAX, CVBS_ADJ_MAX);
@@ -4700,6 +4703,7 @@ static __attribute__((noinline)) void freeze_report(int cause, const n3_freeze *
 static void demod_worker_main(void)
 {
     u32 seen_epoch = 0xffffffffu, seen_reset_epoch = 0u, last_vmode = 0xffffffffu;
+    int last_low_latency = -1;
     int field_rows = 0;           /* rows of the open field already finished */
     int field_poor = 0;           /* its strips that coasted on the grid or slipped */
     n3_video_lock video_lock;
@@ -4753,10 +4757,12 @@ static void demod_worker_main(void)
         if (do_reset) seen_reset_epoch = cur_reset_ep;
         (void)cur_chain;
 
-        if (cur_epoch != seen_epoch || cur_vmode != last_vmode || do_reset) {
+        int low_latency = __atomic_load_n(&g_low_latency, __ATOMIC_RELAXED);
+        if (cur_epoch != seen_epoch || cur_vmode != last_vmode || do_reset || low_latency != last_low_latency) {
             /* new stream epoch (retune, antenna, mode): positions before it are another signal */
             seen_epoch = cur_epoch;
             last_vmode = cur_vmode;
+            last_low_latency = low_latency;
             g_stage_open = 0;
             field_rows = 0;
             field_poor = 0;
@@ -4764,11 +4770,11 @@ static void demod_worker_main(void)
             n3_freeze_restart(&fz);
             mset(&video_lock, 0, sizeof video_lock);
             __atomic_store_n(&g_st_on_time, 0u, __ATOMIC_RELAXED);
-            demod_ensure_config(cur_vmode, do_reset, cur_ant);
+            demod_ensure_config(cur_vmode, do_reset, cur_ant, low_latency);
             cvbs_reset(g_cv);
             conc_seen = cvbs_stats(g_cv)->rows_concealed;
         } else {
-            demod_ensure_config(cur_vmode, 0, cur_ant);
+            demod_ensure_config(cur_vmode, 0, cur_ant, low_latency);
         }
 
         int late = 0;
@@ -5892,6 +5898,8 @@ int c_main(int argc, char **argv)
                                 s32 vm = parse_dec(vv);
                                 if (vm >= 0 && vm <= 2) g_video_mode = (vm == 1) ? 1 : 0;   /* 2 = v9 RAW CLR */
                             }
+                        } else if (starts_with(line, "set-low-latency ")) {
+                            __atomic_store_n(&g_low_latency, parse_dec(line + 16) != 0, __ATOMIC_RELAXED);
                         } else if (starts_with(line, "set-deinterlace ")) {
                             const char *dv = line + 16;
                             if (starts_with(dv, "bob")) __atomic_store_n(&g_deinterlace, 0, __ATOMIC_RELAXED);

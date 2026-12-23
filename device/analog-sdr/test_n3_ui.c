@@ -83,7 +83,7 @@ static const menu_page_t OPEN_PAGES[] = { MP_MAIN, MP_CHANNEL, MP_MORE, MP_PICTU
                                           MP_CLIPS, MP_ASK_SCAN, MP_ASK_LEAVE };
 enum { N_OPEN = sizeof OPEN_PAGES / sizeof OPEN_PAGES[0] };
 /* The keys after the first OK that reach each of them: D down, R right, O OK. */
-static const char *const OPEN_PATH[N_OPEN] = { "", "O", "DDDDO", "DDDDOO", "DDDDORO", "DDDDODO", "DDDRO", "DRO", "DDDDRO" };
+static const char *const OPEN_PATH[N_OPEN] = { "", "O", "DDDO", "DDDOO", "DDDORO", "DDDODO", "DDRO", "DRO", "DDDRO" };
 
 /* Joystick ready, menu closed, tuned to A1 (band 4), time 10 s. */
 static n3_menu ready(void)
@@ -182,19 +182,20 @@ static void menu_no_stick(void)
 /* The pages as tiles, and moving between them. */
 static void menu_tiles(void)
 {
-    static const int main_tiles[5][2] = { { TILE_CHANNEL, TILE_NONE }, { TILE_RECORD, TILE_FIND },
-                                          { SET_ASPECT, SET_SATURATION }, { SET_STATUS_LINE, TILE_CLIPS },
+    static const int main_tiles[4][2] = { { TILE_CHANNEL, TILE_NONE }, { TILE_RECORD, TILE_FIND },
+                                          { SET_ASPECT, TILE_CLIPS },
                                           { TILE_MORE, TILE_LEAVE } };
-    CHECK(menu_rows(MP_MAIN) == 5);
-    for (int r = 0; r < 5; r++)
+    CHECK(menu_rows(MP_MAIN) == 4);
+    for (int r = 0; r < 4; r++)
         for (int c = 0; c < 2; c++) {
             CHECK(menu_tile(MP_MAIN, r, c) == main_tiles[r][c]);
             CHECK(menu_cols(MP_MAIN, r) == (main_tiles[r][1] == TILE_NONE ? 1 : 2));
         }
-    CHECK(menu_tile(MP_MAIN, 5, 0) == TILE_NONE && menu_tile(MP_MAIN, -1, 0) == TILE_NONE);
-    CHECK(menu_rows(MP_MORE) == 3 && menu_tile(MP_MORE, 0, 0) == TILE_PICTURE && menu_tile(MP_MORE, 0, 1) == TILE_FILTERS);
+    CHECK(menu_tile(MP_MAIN, 4, 0) == TILE_NONE && menu_tile(MP_MAIN, -1, 0) == TILE_NONE);
+    CHECK(menu_rows(MP_MORE) == 4 && menu_tile(MP_MORE, 0, 0) == TILE_PICTURE && menu_tile(MP_MORE, 0, 1) == TILE_FILTERS);
     CHECK(menu_tile(MP_MORE, 1, 0) == TILE_RECEIVER && menu_tile(MP_MORE, 1, 1) == SET_FORMAT);
-    CHECK(menu_tile(MP_MORE, 2, 0) == TILE_BACK && menu_cols(MP_MORE, 2) == 1);
+    CHECK(menu_tile(MP_MORE, 2, 0) == SET_SATURATION && menu_tile(MP_MORE, 2, 1) == SET_STATUS_LINE);
+    CHECK(menu_tile(MP_MORE, 3, 0) == TILE_BACK && menu_tile(MP_MORE, 3, 1) == SET_LOW_LATENCY);
     CHECK(menu_rows(MP_PICTURE) == 4 && menu_tile(MP_PICTURE, 0, 0) == SET_BRIGHTNESS && menu_tile(MP_PICTURE, 0, 1) == SET_CONTRAST);
     CHECK(menu_tile(MP_PICTURE, 1, 0) == SET_SHARPNESS && menu_tile(MP_PICTURE, 1, 1) == SET_GAMMA);
     CHECK(menu_tile(MP_PICTURE, 2, 0) == SET_BW && menu_tile(MP_PICTURE, 2, 1) == SET_STANDARD);
@@ -219,7 +220,7 @@ static void menu_tiles(void)
     menu_key(&m, MK_RIGHT, 11 * S);
     CHECK(tile(&m) == TILE_FIND);
     menu_key(&m, MK_DOWN, 11 * S);
-    CHECK(tile(&m) == SET_SATURATION);
+    CHECK(tile(&m) == TILE_CLIPS);
     for (int i = 0; i < 2; i++) menu_key(&m, MK_UP, 11 * S);
     CHECK(tile(&m) == TILE_CHANNEL && m.col == 0); /* a one-tile row */
     menu_key(&m, MK_UP, 11 * S);
@@ -232,6 +233,17 @@ static void menu_tiles(void)
     menu_key(&m, MK_DOWN, 11 * S);
     CHECK(tile(&m) == TILE_CHANNEL && m.col == 0);
     CHECK(act(&m, MK_LEFT, 11 * S) == ACT_NONE && tile(&m) == TILE_CHANNEL);
+
+    m = at_page(MP_MORE);
+    m.row = 2;
+    m.col = 1;
+    m.low_latency = 1;
+    CHECK(tile(&m) == SET_STATUS_LINE && act(&m, MK_OK, 11 * S) == ACT_NONE);
+    CHECK(act(&m, MK_LEFT, 11 * S) == ACT_NONE && tile(&m) == SET_SATURATION);
+    CHECK(act(&m, MK_OK, 11 * S) == ACT_SET);
+    CHECK(menu_low_latency_locked(&m, SET_DECODER) && menu_low_latency_locked(&m, SET_CHROMA_SMOOTH));
+    CHECK(menu_low_latency_locked(&m, SET_DESPIKE));
+    CHECK(!menu_low_latency_locked(&m, SET_WEAK_ADAPT) && !menu_low_latency_locked(&m, SET_LOW_LATENCY));
 
     /* every setting is a tile somewhere, and OK steps it to its next value */
     unsigned found[SET_COUNT] = { 0 };
@@ -317,7 +329,7 @@ static void menu_questions(void)
 static void menu_clips(void)
 {
     n3_menu m = at_page(MP_MAIN);
-    for (int i = 0; i < 3; i++) menu_key(&m, MK_DOWN, 11 * S);
+    for (int i = 0; i < 2; i++) menu_key(&m, MK_DOWN, 11 * S);
     menu_key(&m, MK_RIGHT, 11 * S);
     CHECK(tile(&m) == TILE_CLIPS && act(&m, MK_OK, 11 * S) == ACT_CLIPS_LIST && m.page == MP_CLIPS);
     menu_action a = menu_key(&m, MK_DOWN, 11 * S);
@@ -1149,8 +1161,8 @@ static void draw_pages(void)
     ui_view v = view(MP_MAIN);
     draw_checked(&v, r);
     CHECK(drew("Channel") && drew("A1") && drew("5865 MHz") && drew("Record") && drew("Off"));
-    CHECK(drew("Find channel") && drew("Search") && drew("Shape") && drew("16:9") && drew("Colour") && drew("120 %"));
-    CHECK(drew("Status") && drew("Clips") && drew("Play") && drew("Settings") && drew("More") && drew("Analog") &&
+    CHECK(drew("Find channel") && drew("Search") && drew("Shape") && drew("16:9"));
+    CHECK(!drew("Status") && !drew("Colour") && drew("Clips") && drew("Play") && drew("Settings") && drew("More") && drew("Analog") &&
           drew("Leave"));
     CHECK(!drew("Pick another channel") && !drew("Back to the first page")); /* the first page has no helper line */
     v.rec_s = 134;
@@ -1168,13 +1180,13 @@ static void draw_pages(void)
     v = view(MP_MORE);
     draw_checked(&v, r);
     CHECK(drew("Picture") && drew("As it comes") && drew("Filters") && drew("All on") && drew("Receiver") &&
-          drew("Quad") && drew("Recording") && drew("MP4 + HUD") && drew("Settings") && drew("Back"));
+          drew("Quad") && drew("Recording") && drew("MP4 + HUD") && drew("Settings") && drew("Back") && drew("Low Latency Mode"));
     CHECK(drew("Brightness, contrast and more"));
     v.picture_adjusted = 1;
     v.filters_on = 3;
     draw_checked(&v, r);
     CHECK(drew("Adjusted") && drew("3 of 4 on") && !drew("All on"));
-    g_m.row = 2;
+    g_m.row = 3;
     draw_checked(&v, r);
     CHECK(drew("Back to the first page"));
     v = view(MP_PICTURE);
@@ -1289,6 +1301,13 @@ static void draw_help(void)
     v.rec_s = 30;
     draw_checked(&v, r);
     CHECK(drew("Stop recording first") && drew("AVI"));
+    v = view(MP_MORE);
+    g_m.row = 2;
+    g_m.col = 1;
+    g_m.low_latency = 1;
+    v.value[SET_STATUS_LINE] = "Off";
+    draw_checked(&v, r);
+    CHECK(drew("Locked by Low Latency Mode") && drew("Status") && drew("Off"));
     CHECK(!strcmp(ui_help(SET_FORMAT, "AVI", 1), "Stop recording first"));
     CHECK(!strcmp(ui_help(SET_FORMAT, "AVI", 0), "Bigger files, simple format"));
     CHECK(!strcmp(ui_help(SET_ANTENNA, "Quad", 0), "Joins all 4 antenna inputs"));

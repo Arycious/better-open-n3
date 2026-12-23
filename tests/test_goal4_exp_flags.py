@@ -147,7 +147,7 @@ def test_raw_decoder_defaults_stay_off() -> None:
 def test_decoder_config_gets_the_flags_as_0_or_1() -> None:
     cfg = _function(DAEMON, "demod_ensure_config")
     assert "c.weak_adapt    = (u8)(g_weak_adapt ? 1 : 0);" in cfg
-    assert "c.chroma_smooth = (u8)(g_chroma_smooth ? 1 : 0);" in cfg
+    assert "c.chroma_smooth = !low_latency && g_chroma_smooth;" in cfg    # Low Latency Mode forces it off
     assert cfg.index("c.ext_magic") < cfg.index("c.weak_adapt")
 
 
