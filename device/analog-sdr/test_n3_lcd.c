@@ -58,6 +58,14 @@ static int sim_sched(pid_t tid, int policy, const struct sched_param *param)
     return 0;
 }
 static void (*sim_signal(int sig, void (*handler)(int)))(int) { (void)sig; return handler; }
+static int early_file;           /* the bench's own phase for Beam; without the file it is 1 ms earlier */
+static char early_text[16];       /* what is written in it */
+static FILE *sim_fopen(const char *path, const char *mode)
+{
+    CHECK(strstr(path, "exp_beam_early"));
+    return early_file ? fmemopen(early_text, sizeof early_text, mode) : NULL;
+}
+#define fopen sim_fopen
 #define mmap sim_mmap
 #define munmap sim_munmap
 #define usleep sim_usleep
@@ -69,6 +77,7 @@ static void (*sim_signal(int sig, void (*handler)(int)))(int) { (void)sig; retur
 #define signal sim_signal
 #define sched_setscheduler sim_sched
 #include "n3_lcd_phase.h"
+#undef fopen
 #undef mmap
 #undef munmap
 #undef usleep
@@ -103,6 +112,9 @@ static struct {
     uint64_t end, dead_at;        /* the renderer asks the watcher to stop, or is killed */
     uint64_t out_of_range;        /* time with the LCD locked at a phase outside the range */
     int last_channel;
+    double locked_at[8];          /* field end to VSYNC when each lock of Ultra began, signed */
+    unsigned locks;
+    uint64_t lock_seen;
     sim_input (*input)(uint64_t at);
 } sim;
 
@@ -140,8 +152,13 @@ static void sim_run(uint64_t until)
                     /* Stamped at once although the push is 3.3 ms on: the watcher looks 600 ms back, and skips what is ahead. */
                     n3_lcd_submitted(push + 3300, push);
                     if (sim.shm.owned && sim.timing[4] != 2200) {
-                        const double wait = fmod(sim.vsync - (double)push - (in.mode == 2 ? 0 : 3300) + 10 * sim_period(), sim_period());
-                        if (in.mode == 2 ? wait < N3_LCD_BEAM_MIN || wait > N3_LCD_BEAM_MAX : wait < N3_LCD_PHASE_MIN || wait > N3_LCD_PHASE_MAX)
+                        double wait = fmod(sim.vsync - (double)push - (in.mode == 2 ? 0 : 3300) + 10 * sim_period(), sim_period());
+                        if (in.mode == 2 && wait > 12000) wait -= sim_period();
+                        if (in.mode == 2 && sim.shm.beam_since && sim.shm.beam_since != sim.lock_seen && sim.locks < 8) {
+                            sim.lock_seen = sim.shm.beam_since;
+                            sim.locked_at[sim.locks++] = wait;
+                        }
+                        if (in.mode == 2 ? wait < N3_LCD_BEAM_MIN - (early_file && *early_text == '0' ? 0 : N3_LCD_BEAM_EARLIER) || wait > N3_LCD_BEAM_MAX : wait < N3_LCD_PHASE_MIN || wait > N3_LCD_PHASE_MAX)
                             sim.out_of_range += (uint64_t)sim_field_us;
                     }
                 }
@@ -310,6 +327,51 @@ static sim_input other_channel_ultra(uint64_t at)
     sim_input in = other_channel(at);
     in.mode = 2;
     return in;
+}
+
+/* A camera 6 ppm slower than the LCD, as on the bench: the phase falls 0.37 ms a minute. */
+static sim_input drifting(uint64_t at) { return (sim_input){ 2, 1, (double)(at - 100 * S) * 6.2e-6, 0 }; }
+/* Too little time in the first lock; another camera's phase brings the next lock at 100 s, and one more at 260 s. */
+static sim_input in_trouble(uint64_t at)
+{
+    const uint64_t t = t_s(at);
+    n3_lcd_trouble(t < 60 ? 0 : 3);
+    return (sim_input){ 2, t != 100 && t != 260, t < 100 || t >= 260 ? 0 : 8000, t < 100 ? 0 : t < 260 ? 1 : 2 };
+}
+static int near(double a, double b) { return a > b - 500 && a < b + 500; }
+
+/* The earlier phase: another target and range, no more timing changes, and the usual phase again after trouble. */
+static void test_early(void)
+{
+    unsigned usual[2];
+    for (with_regs = 0; with_regs < 2; with_regs++) {
+        for (int early = 0; early < 2; early++) {
+            const double target = N3_LCD_BEAM_TARGET - early * N3_LCD_BEAM_EARLIER;
+            early_file = !early;
+            strcpy(early_text, "0");
+            session(steady_ultra, 300, 0);
+            CHECK(sim.changes == 2 && !sim.out_of_range && sim.locks == 1 && near(sim.locked_at[0], target));
+            session(steady, 300, 0);             /* Standard does not know the file */
+            CHECK(sim.changes == 2 && !sim.out_of_range);
+            session(drifting, 1500, 0);
+            CHECK(sim.locks > 3 && sim.locks < 8 && sim.out_of_range < 60 * S);
+            for (unsigned i = 0; i < sim.locks; i++) CHECK(near(sim.locked_at[i], target));
+            if (!early) usual[with_regs] = sim.changes;
+            else CHECK(sim.changes <= usual[with_regs] + 2);
+        }
+        early_file = 1;                          /* the bench's own value: the VSYNC before the end of the field */
+        strcpy(early_text, "3000\n");
+        session(steady_ultra, 300, 0);
+        CHECK(sim.changes == 2 && sim.locks == 1 && near(sim.locked_at[0], -500));
+        strcpy(early_text, "99999");
+        session(steady_ultra, 60, 0);
+        CHECK(near(sim.locked_at[0], 1500));
+        *early_text = 0;
+        session(in_trouble, 400, 0);
+        CHECK(sim.changes == 6 && sim.locks == 3 && near(sim.locked_at[0], 1500) && near(sim.locked_at[1], 2500) && near(sim.locked_at[2], 2500));
+        early_file = 0;
+    }
+    with_regs = 0;
 }
 
 /* Off, Standard and Ultra in any order, each for 0.3 to 25 s. Once Off for 1.5 s the LCD is at 60 Hz. */
@@ -488,6 +550,7 @@ int main(int argc, char **argv)
         CHECK(sim.changes == 4 && sim.out_of_range < 10 * S);
     }
     if (!only || only == 4) test_direct();
+    if (!only || only == 5) test_early();
     puts("lcd: ok");
     return 0;
 }
