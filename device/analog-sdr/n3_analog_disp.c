@@ -110,6 +110,12 @@ _Static_assert(__builtin_offsetof(sdr_shm3_t, slot) == 0x80, "sdr_shm3_t.slot of
 _Static_assert(__builtin_offsetof(sdr_shm3_t, ovl) == 0x200, "sdr_shm3_t.ovl offset");
 _Static_assert(__builtin_offsetof(sdr_shm3_t, pixels) == 0xa200, "sdr_shm3_t.pixels offset");
 
+/* A transmitter's picture. Noise alone gets hsync_score 100: only flag bit 20 tells it apart. */
+static int video_locked(const sdr_shm3_t *shm)
+{
+    return shm->mode == 1u && shm->hsync_score >= 90u && (shm->flags & (1u << 20));
+}
+
 typedef struct {
     const char *name;
     void *attach;
@@ -601,7 +607,8 @@ static uint64_t try_prestage_yuv(const sdr_shm3_t *shm, int aspect_16_9, int max
 /* Output rows [y0, y1) of the YUV picture on the display thread and the NV12 helpers: three threads from 180
  * rows (Core 3 ~42 %, hot cache; Cores 2 and 1 ~29 % each), two from 120 (Core 3 ~62 %), else Core 3 alone.
  * Returns once every row is written. Every row is scaled on its own (cubic_render_rows), so the split changes
- * no pixel. share: the threads take the rows from tail_rows (live picture); 0: a fixed split. Display thread only: render_yuv_finish and try_prestage_yuv (exp_prestage_par), never both at once. */
+ * no pixel. share: the threads take the rows from tail_rows (live picture); 0: a fixed split. Display thread only:
+ * render_yuv_finish and try_prestage_yuv (exp_prestage_par), never both at once. */
 static void render_yuv_split(const cubic_geometry *g, int par, const uint32_t *src, int pitch, uint8_t *dst,
                              int y0, int y1, cubic_overlay ov_fn, const live_overlay *overlay, int share)
 {
@@ -2171,6 +2178,7 @@ int main(int argc, char **argv)
     memset(&staged, 0, sizeof staged);
     int ui_rows = PRESTAGE_ROWS; /* display rows above the menu and HUD of the last frame */
     int live_low_latency = -1;
+    uint32_t lcd_mhz = 0; /* the channel the LCD's phase belongs to */
     int picture_only = 0; /* the last frame had no menu, message or card: only then Beam may run */
     channel_set_grid(&ic, ic.band_idx, ic.ch_idx, now_us());
     ic.live = 1;
@@ -2247,6 +2255,10 @@ int main(int argc, char **argv)
             continue;
         }
         channel_follow(&ic, shm->freq_mhz, shm->mode == 1u && now_us() - last_frame_us < 1000000u, now_us());
+        if (shm->mode == 1u && shm->freq_mhz != lcd_mhz) {
+            lcd_mhz = shm->freq_mhz;
+            n3_lcd_retuned();
+        }
         if (n3_lcd_quiet()) {
             /* Drop the fields of a timing change; the LCD holds the last picture. */
             const uint32_t seq = __atomic_load_n(&shm->commit_seq, __ATOMIC_ACQUIRE);
@@ -2264,7 +2276,7 @@ int main(int argc, char **argv)
             const uint64_t pre0 = prestage_us;
             /* Recording does not matter here: both formats copy the receiver's complete field, never this surface. */
             const int early = beam_on && picture_only && ic.menu.page == MP_CLOSED && !ic.scanning && !g_dl.cap && g_rc.surf < 0 &&
-                              shm->mode == 1u && shm->hsync_score >= 90 && n3_lcd_beam_ready(now_us()) &&
+                              video_locked(shm) && n3_lcd_beam_ready(now_us()) &&
                               beam.decided != __atomic_load_n(&shm->slot[__atomic_load_n(&shm->build_slot, __ATOMIC_ACQUIRE) % SHM3_NSLOTS].gen, __ATOMIC_ACQUIRE);
             if (race_replaced(shm, last_commit)) {   /* exp_race: the raced field was dropped before its commit */
                 if (pending_slot == g_rc.surf) pending_slot = next_surface(surf_seq++);
@@ -2348,7 +2360,7 @@ int main(int argc, char **argv)
             continue;
         }
 
-        const int lcd_field = live_low_latency && shm->mode == 1 && shm->hsync_score >= 90 &&
+        const int lcd_field = live_low_latency && video_locked(shm) &&
                               (sfmt & SHM3_FMT_FIELD) && sh == 240u;
         if (beam_on) beam_field(&beam, sgen, lcd_field, sts, last_frame_us);
         const ui_view view = ui_now(&ic, shm, 0, now_us());

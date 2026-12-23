@@ -2,6 +2,7 @@
 /* Verified N3 LCD timings. A separate watcher owns the adjustment so it can restore on renderer failure. */
 #ifndef N3_LCD_PHASE_H
 #define N3_LCD_PHASE_H
+#include <dirent.h>
 #include <math.h>
 #include <sched.h>
 #include <sys/ioctl.h>
@@ -18,12 +19,13 @@ typedef struct {
 } n3_lcd_req;
 _Static_assert(sizeof(n3_lcd_req) == 0x420, "N3 display timing ioctl size");
 
-/* A timing change leaves the LCD 22-28 ms without a VSYNC, and all the blackouts filmed on the
- * N3 were among the longer gaps. The renderer's own work stretches them, so it pauses from the
- * request until the first VSYNC after the gap, which came at most 35 ms after the request. */
+/* A timing change leaves the LCD 22-28 ms without a VSYNC, and the longer that gap the more often the
+ * panel goes black. The renderer's own work stretches it (38 blackouts in 450 changes on film, 6 in 450
+ * with this pause), so it pauses from the request until the first VSYNC after the gap, which came at most 35 ms after the request. */
 #define N3_LCD_QUIET_US 36000u
 #define N3_LCD_LONG_US 20000u
-/* Each recalibration is two timing changes: a camera far off 59.94 Hz must not cause them all the time. */
+/* Each recalibration is two timing changes: a camera far off 59.94 Hz must not cause them all the time. Another
+ * channel is another camera, whose fields end at any other time: the first one after it does not wait. */
 #define N3_LCD_RELOCK_US 120000000u
 /* Mean time from a push to the next VSYNC. VIDEO0 takes a push for that refresh until about 1.1 ms
  * before it, and 1 % of the pushes come 1 ms later than the mean. */
@@ -43,6 +45,7 @@ typedef struct {
     uint64_t good, quiet_until, beam_since; /* beam_since: locked at the phase for Beam, 0: not so now */
     int stop, owned; /* owned: the LCD may be off its stock timing */
     int beam;        /* the phase wanted: 1 for Beam */
+    int retuned;     /* another channel, or a longer time without a picture, since the last lock */
 } n3_lcd_shared;
 
 static n3_lcd_shared *n3_lcd;
@@ -85,6 +88,103 @@ static int n3_lcd_vsync(void *dev, void *event, void *user)
     return 0;
 }
 
+/* The display driver does a timing change in two threads of its own (SCHED_RR 1), and the receiver's decoder (FIFO 30
+ * and 38) keeps them waiting. So for the time of the change they go above it and the decoder leaves the real-time class.
+ * Gaps over 24.5 ms in 198 changes each, renderer paused: 24, with either part alone 9 and 4, with both 2 (24.54 ms at
+ * most). */
+#define N3_LCD_DRIVER_FIFO 46 /* the receiver's USB reader has 45 */
+static struct { pid_t tid; int policy; struct sched_param param; } n3_lcd_driver[2];
+static ssize_t n3_lcd_proc_read(int tid, const char *file, char *out, size_t size)
+{
+    char path[40];
+    snprintf(path, sizeof path, "/proc/%d/%s", tid, file);
+    const int f = open(path, O_RDONLY | O_CLOEXEC);
+    if (f < 0) return -1;
+    const ssize_t n = read(f, out, size - 1);
+    close(f);
+    out[n > 0 ? n : 0] = 0;
+    return n;
+}
+/* The priority and policy in a /proc stat line. */
+static int n3_lcd_sched(const char *stat, int *priority, int *policy)
+{
+    const char *p = strrchr(stat, ')');
+    for (int field = 2; field < 40 && p; ++field) p = strchr(p + 1, ' ');
+    return p && sscanf(p, "%d %d", priority, policy) == 2;
+}
+/* The two threads and what they run at now. From /proc: the firmware denies sched_getscheduler on them. */
+static void n3_lcd_find_driver(void)
+{
+    static const char *const names[2] = {"(vop0_rt_work_th) ", "(vop0_dly_work_t) "};
+    DIR *proc = opendir("/proc");
+    if (!proc) return;
+    for (struct dirent *e; (e = readdir(proc)) && !(n3_lcd_driver[0].tid && n3_lcd_driver[1].tid);) {
+        char stat[512];
+        const int tid = atoi(e->d_name);
+        if (tid <= 0 || n3_lcd_proc_read(tid, "stat", stat, sizeof stat) <= 0) continue;
+        for (int i = 0; i < 2; ++i) {
+            int priority, policy;
+            if (!strstr(stat, names[i]) || !n3_lcd_sched(stat, &priority, &policy)) continue;
+            if (policy == SCHED_FIFO && priority == N3_LCD_DRIVER_FIFO) { priority = 1; policy = SCHED_RR; } /* left by a killed watcher */
+            n3_lcd_driver[i].param.sched_priority = priority;
+            n3_lcd_driver[i].policy = policy;
+            n3_lcd_driver[i].tid = tid;
+        }
+    }
+    closedir(proc);
+}
+/* The receiver's decoder threads (FIFO 30 and 38; its USB reader has 45). The search takes tens of milliseconds, so it
+ * comes before the change. At every change: the receiver may have started again. Opened from the goggles' own menu the
+ * receiver is /vendor/odji_s2_sdr_daemon, of which the kernel keeps 15 letters. */
+static pid_t n3_lcd_decoder[8];
+static int n3_lcd_is_receiver(const char *stat)
+{
+    return strstr(stat, "(s2_sdr_daemon) ") || strstr(stat, "(odji_s2_sdr_dae) ");
+}
+static void n3_lcd_find_decoder(void)
+{
+    char path[32], stat[512];
+    unsigned count = 0;
+    memset(n3_lcd_decoder, 0, sizeof n3_lcd_decoder);
+    DIR *proc = opendir("/proc");
+    if (!proc) return;
+    for (struct dirent *e; (e = readdir(proc)) && !count;) {
+        const int pid = atoi(e->d_name);
+        if (pid <= 0 || n3_lcd_proc_read(pid, "stat", stat, sizeof stat) <= 0 || !n3_lcd_is_receiver(stat)) continue;
+        snprintf(path, sizeof path, "/proc/%d/task", pid);
+        DIR *tasks = opendir(path);
+        if (!tasks) continue;
+        for (struct dirent *t; (t = readdir(tasks)) && count < sizeof n3_lcd_decoder / sizeof *n3_lcd_decoder;) {
+            const int tid = atoi(t->d_name);
+            int priority, policy;
+            if (tid > 0 && n3_lcd_proc_read(tid, "stat", stat, sizeof stat) > 0 && n3_lcd_sched(stat, &priority, &policy) &&
+                policy == SCHED_FIFO && priority < 45)
+                n3_lcd_decoder[count++] = tid;
+        }
+        closedir(tasks);
+    }
+    closedir(proc);
+    if (!count) fprintf(stderr, "LCDPHASE no receiver threads found\n");
+}
+/* To normal scheduling. They go back by themselves 60-100 ms later: n3_rt_budget_lowered. */
+static void n3_lcd_decoder_yield(void)
+{
+    const struct sched_param normal = { 0 };
+    for (unsigned i = 0; i < sizeof n3_lcd_decoder / sizeof *n3_lcd_decoder && n3_lcd_decoder[i]; ++i)
+        if (sched_setscheduler(n3_lcd_decoder[i], SCHED_OTHER | SCHED_RESET_ON_FORK, &normal))
+            fprintf(stderr, "LCDPHASE decoder priority unchanged\n");
+}
+static void n3_lcd_driver_priority(int raise)
+{
+    const struct sched_param above = { .sched_priority = N3_LCD_DRIVER_FIFO };
+    for (int i = 0; i < 2; ++i)
+        if (n3_lcd_driver[i].tid && sched_setscheduler(n3_lcd_driver[i].tid, raise ? SCHED_FIFO : n3_lcd_driver[i].policy,
+                                                      raise ? &above : &n3_lcd_driver[i].param)) {
+            fprintf(stderr, "LCDPHASE driver priority unchanged\n");
+            if (raise) n3_lcd_driver[i].tid = 0; /* not allowed here: do not try again */
+        }
+}
+
 static int n3_lcd_matches(int fd, const n3_lcd_req *expected)
 {
     n3_lcd_req current = {0};
@@ -95,10 +195,14 @@ static int n3_lcd_matches(int fd, const n3_lcd_req *expected)
 static int n3_lcd_apply(int fd, const n3_lcd_req *expected)
 {
     n3_lcd_req request = *expected;
+    n3_lcd_find_decoder();
     if (__atomic_exchange_n(&n3_lcd->beam_since, 0, __ATOMIC_ACQ_REL)) usleep(N3_LCD_FINISH_US);
+    n3_lcd_driver_priority(1);
+    n3_lcd_decoder_yield();
     __atomic_store_n(&n3_lcd->quiet_until, now_us() + N3_LCD_QUIET_US, __ATOMIC_RELEASE);
     int rc = ioctl(fd, 0xc4204423UL, &request);
     usleep(60000);
+    n3_lcd_driver_priority(0);
     return rc == 0 && n3_lcd_matches(fd, expected);
 }
 
@@ -132,10 +236,13 @@ static int n3_lcd_live(pid_t owner)
     return getppid() == owner && !__atomic_load_n(&n3_lcd->stop, __ATOMIC_ACQUIRE);
 }
 
-/* What the renderer reports: 0 turned off or gone, 1 a short loss, 2 stable NTSC.
- * Each timing change can blank the LCD for about 70 ms, so a short loss keeps the timing. */
+/* What the renderer reports: 0 turned off or gone, 1 no picture for now, 2 stable NTSC.
+ * Each timing change can blank the LCD for about 70 ms, and a weak signal comes and goes: the timing
+ * stays until the picture is gone for good. After N3_LCD_NEW_US another camera may be back, or the
+ * same one restarted: its phase may be corrected without waiting for N3_LCD_RELOCK_US. */
 #define N3_LCD_FRESH_US 250000u
-#define N3_LCD_HOLD_US 3000000u
+#define N3_LCD_NEW_US 3000000u
+#define N3_LCD_HOLD_US 45000000u
 static int n3_lcd_signal(uint64_t good, uint64_t at, int owned)
 {
     if (!good) return 0;
@@ -190,6 +297,7 @@ static void n3_lcd_control(pid_t owner)
         if (signal_state < 2) {
             stable_since = drift_since = 0;
             hits = 0;
+            if (owned && at > good + N3_LCD_NEW_US) __atomic_store_n(&n3_lcd->retuned, 1, __ATOMIC_RELEASE);
             if (owned && !signal_state) {
                 if (!n3_lcd_apply(fd, &stock)) break;
                 fprintf(stderr, "LCDPHASE restored 60 Hz (inactive)\n");
@@ -209,7 +317,8 @@ static void n3_lcd_control(pid_t owner)
                     } else {
                         drift_since = 0;
                     }
-                    if (drift_since && at - drift_since >= 6000000u && at - locked_at >= N3_LCD_RELOCK_US) {
+                    if (drift_since && at - drift_since >= 6000000u &&
+                        (at - locked_at >= N3_LCD_RELOCK_US || __atomic_load_n(&n3_lcd->retuned, __ATOMIC_ACQUIRE))) {
                         if (!n3_lcd_apply(fd, &stock)) break;
                         fprintf(stderr, "LCDPHASE restored 60 Hz (recalibrating, phase %.0f us)\n", phase);
                         n3_lcd_own(owned = hits = 0);
@@ -225,6 +334,7 @@ static void n3_lcd_control(pid_t owner)
                             break;
                         }
                         locked_at = at;
+                        __atomic_store_n(&n3_lcd->retuned, 0, __ATOMIC_RELEASE);
                         n3_lcd_own(owned = 1); /* Restore even if the change succeeded but readback failed. */
                         if (!n3_lcd_apply(fd, &tuned)) break;
                         fprintf(stderr, "LCDPHASE locked 59.94006 Hz%s (prior phase %.0f us)\n", beam ? " for Beam" : "", phase);
@@ -249,6 +359,8 @@ static void n3_lcd_start(void)
 {
     n3_lcd = mmap(NULL, sizeof *n3_lcd, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
     if (n3_lcd == MAP_FAILED) { n3_lcd = NULL; return; }
+    n3_lcd_find_driver(); /* before the fork: n3_lcd_stop may need it too */
+    if (!n3_lcd_driver[0].tid || !n3_lcd_driver[1].tid) fprintf(stderr, "LCDPHASE driver threads not found\n");
     pid_t owner = getpid();
     n3_lcd_watcher = fork();
     if (n3_lcd_watcher == 0) {
@@ -263,6 +375,12 @@ static void n3_lcd_start(void)
 static void n3_lcd_enable(int good)
 {
     if (n3_lcd) __atomic_store_n(&n3_lcd->good, good ? now_us() : 0, __ATOMIC_RELEASE);
+}
+
+/* The receiver went to another channel. */
+static void n3_lcd_retuned(void)
+{
+    if (n3_lcd) __atomic_store_n(&n3_lcd->retuned, 1, __ATOMIC_RELEASE);
 }
 
 /* 1 while a timing change is under way: the renderer leaves the display alone. */

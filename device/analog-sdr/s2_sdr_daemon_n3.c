@@ -69,6 +69,7 @@ static int fast_fault, fast_active;
 #define SYS_clock_gettime 113
 #define SYS_setpriority   140
 #define SYS_sched_setscheduler 119
+#define SYS_sched_getscheduler 120
 #define SYS_sched_setaffinity  122
 #define FUTEX_WAKE         1u
 #define FUTEX_WAIT_PRIVATE 128u
@@ -387,7 +388,9 @@ static void rt_check(n3_rt_budget *b, int prio)
     const u64 t = now_us();
     if (!n3_rt_budget_due(b, t)) return;
     const int r = n3_rt_budget_tick(b, t, thread_cpu_us());
-    if (r > 0) set_rt_fifo(prio);
+    const s64 policy = sc6(SYS_sched_getscheduler, 0, 0, 0, 0, 0, 0);
+    const int back = n3_rt_budget_lowered(b, t, policy < 0 || (policy & 0xff) == 1 /* SCHED_FIFO */);
+    if (r > 0 || back) set_rt_fifo(prio);
     if (r < 0) {
         int p = 0;
         sc6(SYS_sched_setscheduler, 0, 0u /* SCHED_OTHER */ | 0x40000000u, (u64)&p, 0, 0, 0);
@@ -2078,6 +2081,7 @@ static void dvr_submit_shm_video(const void *src_pixels, u32 rows, u32 src_fmt,
     sc6(SYS_futex, (u64)&g_dvr_wr, (u64)FUTEX_WAKE_PRIVATE, 1u, 0, 0, 0);
 }
 
+static volatile u32 g_st_on_time = 0u;   /* % of sync pulses on time in the last field */
 static void render_live_video_band(u32 freq_mhz, const char *band_lbl, u32 ch_num,
                                    s32 sig_db, u32 ant_sel, u32 hsync_score,
                                    u32 seq, int cvbs_ok, const s8 *bb, u32 nbytes, u64 cap_us)
@@ -2125,7 +2129,9 @@ static void render_live_video_band(u32 freq_mhz, const char *band_lbl, u32 ch_nu
      *   bit 15    : hud_layout (0=G3 BAR, 1=SIDE MIDDLE)
      *   bits 16..17: hud_side (0=OFF, 1=RIGHT, 2=LEFT)
      *   bit 18    : field ended on natural schedule
-     *   bit 19    : bit 18 is meaningful */
+     *   bit 19    : bit 18 is meaningful
+     *   bit 20    : sync pulses arrive on time. hsync_score only counts concealed rows, and
+     *               without a transmitter none are concealed: it stays at 100 */
     int std_ntsc = cvbs_ok ? (cvbs_stats(g_cv)->std == CVBS_NTSC) : (g_locked_ntsc ? 1 : 0);
     int left_mid  = (!g_aspect_16_9 && hud_side == 2 && hud_layout == 1) ? 1 : 0;
     int right_mid = (!g_aspect_16_9 && hud_side == 1 && hud_layout == 1) ? 1 : 0;
@@ -2141,7 +2147,8 @@ static void render_live_video_band(u32 freq_mhz, const char *band_lbl, u32 ch_nu
                  (((u32)hud_layout & 1u) << 15) |
                  (((u32)hud_side   & 3u) << 16) |
                  ((cvbs_ok && g_on_time_ref) ? (1u << 18) : 0u) |
-                 (1u << 19);
+                 (1u << 19) |
+                 (__atomic_load_n(&g_st_on_time, __ATOMIC_RELAXED) >= 50u ? (1u << 20) : 0u);
     u32 dvr_clamp = (dvr_sec > 8191ULL) ? 8191u : (u32)dvr_sec;
     u32 ch_m1     = (ch_num >= 1u && ch_num <= 8u) ? (ch_num - 1u) : 0u;
     u32 hud_meta  = (g_auto_ant_idx & 3u) |
@@ -2371,7 +2378,6 @@ static volatile u32   g_bb_ch             = 5u;
 /* Live decoder numbers for analog.status (the menu's LIVE STATS and ANTENNA rows), set once per perf window. */
 static volatile u32 g_st_dec_us = 0u, g_st_conc_pct = 0u, g_st_fp16 = 0u, g_st_chain = 0u, g_st_dual_fb = 0u;
 static volatile u32 g_st_valid = 0u;
-static volatile u32 g_st_on_time = 0u;
 static volatile s32 g_st_carrier_khz = 0; /* the transmitter beside the tuned channel; means something while on_time > 0 */
 static volatile u32 g_st_freezes = 0u, g_st_freeze_max = 0u;   /* n3_freeze.h: since the daemon started */
 

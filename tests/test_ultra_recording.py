@@ -221,7 +221,9 @@ def test_recording_does_not_end_ultra(tmp_path: Path) -> None:
 #include <stdio.h>
 #define SHM3_NSLOTS 3u
 enum { MP_CLOSED, MP_MAIN };
-static struct { uint32_t mode, hsync_score, hud_meta, build_slot, ovl[4]; struct { uint32_t gen; } slot[3]; } mem, *shm = &mem;
+typedef struct { uint32_t mode, hsync_score, flags, hud_meta, build_slot, ovl[4]; struct { uint32_t gen; } slot[3]; } sdr_shm3_t;
+static sdr_shm3_t mem, *shm = &mem;
+LOCKED
 static struct { struct { int page; } menu; int scanning; } ic;
 static struct { int cap; } g_dl;
 static struct { int surf; } g_rc;
@@ -236,7 +238,7 @@ static void drew(void) { STRIP picture_only = 0; ONLY }
 #define CHECK(c) do { if (!(c)) { printf("FAILED %s\n", #c); return 1; } } while (0)
 int main(void)
 {
-    beam_on = ready = 1; mem.mode = 1; mem.hsync_score = 95; mem.slot[0].gen = 7; g_rc.surf = -1;
+    beam_on = ready = 1; mem.mode = 1; mem.hsync_score = 95; mem.flags = 1u << 20; mem.slot[0].gen = 7; g_rc.surf = -1;
     drew(); CHECK(goes_early());
     mem.hud_meta = 1u << 10; mem.ovl[0] = 0xff000000u;   /* AVI recording: the receiver draws its red mark */
     drew(); CHECK(picture_only && goes_early());
@@ -246,11 +248,18 @@ int main(void)
     ic.menu.page = MP_MAIN; CHECK(!goes_early()); ic.menu.page = MP_CLOSED;
     ic.scanning = 1; CHECK(!goes_early()); ic.scanning = 0;
     mem.hsync_score = 80; CHECK(!goes_early()); mem.hsync_score = 95;
+    mem.flags = 0; CHECK(!goes_early()); mem.flags = 1u << 20;   /* noise: the score alone stays at 100 */
     ready = 0; CHECK(!goes_early()); ready = 1;
     beam.decided = 7; CHECK(!goes_early()); beam.decided = 0;
     beam_on = 0; CHECK(!goes_early());                   /* Off and Standard */
     return 0;
 }
-""".replace("EARLY", early[0]).replace("STRIP", strip[0]).replace("ONLY", only[0])
+""".replace("EARLY", early[0]).replace("STRIP", strip[0]).replace("ONLY", only[0]).replace("LOCKED", _between(DISP, "static int video_locked(", "\n}\n"))
     run = _build(tmp_path, "gate", code)
     assert run.returncode == 0, run.stdout
+
+
+def test_noise_does_not_hold_the_lcd_timing() -> None:
+    """Without a transmitter hsync_score is 100: the receiver says apart whether sync pulses arrive."""
+    assert "__atomic_load_n(&g_st_on_time, __ATOMIC_RELAXED) >= 50u ? (1u << 20) : 0u" in _between(DAEMON, "static void render_live_video_band(", "\n}\n")
+    assert "const int lcd_field = live_low_latency && video_locked(shm) &&" in DISP
