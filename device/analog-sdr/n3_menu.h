@@ -206,8 +206,11 @@ static menu_action menu_back(n3_menu *m)
     return (menu_action){ ACT_NONE, SET_COUNT, 0, 0, 0 };
 }
 
+#define STATUS_IN_LOW_LATENCY 0 /* 1: Low Latency leaves the status line as the user set it */
+
 static int menu_low_latency_locked(const n3_menu *m, int kind)
 {
+    if (STATUS_IN_LOW_LATENCY && kind == SET_STATUS_LINE) return 0;
     return m->low_latency && (kind == SET_STATUS_LINE || kind == SET_DECODER ||
                               kind == SET_CHROMA_SMOOTH || kind == SET_DESPIKE);
 }

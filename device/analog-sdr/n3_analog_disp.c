@@ -2062,6 +2062,7 @@ int main(int argc, char **argv)
     uint32_t frames = 0;
     double cur_fps = 0.0;
     static ui_list ui;    /* the menu and HUD of the frame being made */
+    static struct ui_cache status_cache; /* its status line, from earlier frames */
     uint64_t blit_us = 0, scale_us = 0, prestage_us = 0;
     uint64_t blit_max = 0, work_max = 0, pre_since = 0;   /* slowest frame of the window */
 
@@ -2355,6 +2356,7 @@ int main(int argc, char **argv)
         const uint32_t *strip = (shm->hud_meta & (1u << 10)) ? NULL : shm->ovl;
         uint64_t start_blit = now_us(), frame_scale = 0;
         ui_draw(&ui, &view);
+        if (view.status_line) ui_cache_find(&status_cache, &ui);
         picture_only = beam_on && !ui.areas && !strip_visible(strip);
         if (sent) { /* on the LCD already */
             if (lcd_field) { n3_lcd_enable(1); n3_lcd_submitted(0, sts); }
@@ -2462,6 +2464,7 @@ int main(int argc, char **argv)
             if (g_vs_want) vsync_note_push(now_us());
         }
         n3_lat_add(&g_lat, sts, now_us());
+        if (view.status_line) ui_cache_build(&status_cache);
         frames++;
 
 report:;

@@ -1761,6 +1761,151 @@ static void suite_draw(void)
     draw_rows_alone();
 }
 
+/* ---- the status line's cache (n3_ui_cache.h) ---- */
+
+static unsigned dice_state = 1;
+static int dice(int n)
+{
+    dice_state = dice_state * 1103515245u + 12345u;
+    return (int)((dice_state >> 16) % (unsigned)n);
+}
+
+/* The list over a picture of noise: with the cache and without must give the same bytes. */
+static void cache_same(ui_list *l)
+{
+    const struct ui_cache *const cache = l->cache;
+    static uint8_t noise[1920 + 1080];
+    int differ = 0;
+    for (size_t i = 0; i < sizeof noise; i++) noise[i] = (uint8_t)dice(256);
+    for (int y = 0; y < 1080; y++)
+        for (int chroma = 0; chroma <= !(y & 1); chroma++) {
+            uint8_t a[1920], b[1920];
+            if (!ui_on_row(l, y, chroma)) continue;
+            memcpy(a, noise + (y * 7 + chroma) % 1080, sizeof a);
+            memcpy(b, a, sizeof b);
+            ui_compose(a, y, chroma, l);
+            l->cache = NULL;
+            ui_compose(b, y, chroma, l);
+            l->cache = cache;
+            differ += !!memcmp(a, b, sizeof a);
+        }
+    CHECK(!differ);
+}
+
+/* Parts of the list that are drawn from their items; -1 when one can never be recorded. */
+static int cache_missing(const struct ui_cache *c)
+{
+    int n = 0;
+    for (unsigned k = 0; k < c->parts; k++) {
+        if (c->on[k].part->state < 0) return -1;
+        n += !c->on[k].part->state;
+    }
+    return n;
+}
+
+/* Every value a blend can meet, also for blends on top of each other. */
+static void cache_blends(void)
+{
+    static struct ui_cache c;
+    static ui_list l;
+    ui_clear(&l);
+    ui_area(&l, 0, 100, 640, 12);
+    for (int i = 0; i < 8; i++) {
+        ui_text(&l, 10 + i, 110, UI_STATUS, "8 %", i & 1 ? UI_WHITE : UI_SHADE);
+        ui_rounded(&l, 300 + 9 * i, 101, 8, 9, 3, UI_AMBER);
+    }
+    l.cache = NULL;
+    for (int round = 0; round < 6; round++) {
+        ui_cache_find(&c, &l);
+        for (int y = 300; y < 336; y++)
+            for (int under = 0; under < 256; under++) {
+                uint8_t a[1920], b[1920];
+                memset(a, under, sizeof a);
+                memset(b, under, sizeof b);
+                ui_compose(a, y, !(under & 1) && !(y & 1), &l);
+                l.cache = NULL;
+                ui_compose(b, y, !(under & 1) && !(y & 1), &l);
+                l.cache = &c;
+                if (memcmp(a, b, sizeof a)) { CHECK(!"a blend differs"); return; }
+            }
+        ui_cache_build(&c);
+    }
+}
+
+static void suite_cache(void)
+{
+    static struct ui_cache cache;
+    static const int pages[] = { MP_CLOSED, MP_CLOSED, MP_CLOSED, MP_MAIN, MP_MORE, MP_CHANNEL, MP_CLIPS, MP_LOADING, MP_ASK_LEAVE };
+    static const char *const ants[] = { "2", "3", "Dual", "Quad", "Auto", "Auto 2", "Auto 3" };
+    static const char *const notices[] = { "Saved DJI_0005.MP4", "SD card full", NOTICE40 };
+    cache_blends();
+    long parts = 0, ready = 0;
+    unsigned blocks_most = 0;
+    for (int seq = 0; seq < 60; seq++) {
+        ui_view v = view((menu_page_t)pages[dice(9)]);
+        ui_draw(&list, &v);
+        CHECK(!list.cache);
+        for (int step = 0; step < 40; step++) {
+            /* mostly the same picture again, or one thing that changed */
+            switch (dice(24)) {
+            case 0: v = view((menu_page_t)pages[dice(9)]); break;
+            case 1: case 2: case 3: v.db = -20 - dice(95); break;
+            case 4: v.batt_pct = dice(102) - 1; break;
+            case 5: v.rec_s = v.rec_s < 0 ? dice(6000) : -1; break;
+            case 6: case 7: if (v.rec_s >= 0) v.rec_s++; v.anim_ms += 1000; break;
+            case 8: v.trend = dice(3) - 1; break;
+            case 9: v.tall = !v.tall; break;
+            case 10: v.left_shown = !v.left_shown; break;
+            case 11: v.ant_label = ants[dice(7)]; v.ant_waves = dice(3); break;
+            case 12: v.mhz = dice(4) ? 5300u + (unsigned)dice(700) : 0; break;
+            case 13: v.wide = !v.wide; break;
+            case 14: g_hud.bars = dice(5); g_hud.weak = dice(2); break;
+            case 15: g_hud.gone = !g_hud.gone; break;
+            case 16: g_hud.card = !g_hud.card; break;
+            case 17: g_hud.warn = dice(2) ? WARN_NO_SIGNAL : dice(2) ? WARN_WEAK : WARN_NONE; break;
+            case 18: g_hud.warn = WARN_NOTICE; v.notice = notices[dice(3)]; v.notice_bad = dice(2); break;
+            case 19: v.status_line = !v.status_line; break;
+            case 20: v.searching = v.searching ? 0 : 5771; v.status_line = !v.searching; break;
+            }
+            ui_draw(&list, &v);
+            CHECK(!list.cache && list.status <= list.count && (v.status_line || list.status == list.count));
+            if (v.status_line) ui_cache_find(&cache, &list);
+            cache_same(&list);
+            if (!v.status_line) continue;
+            CHECK(cache.on[0].first == list.status && cache.on[cache.parts - 1].end == list.count);
+            const int before = cache_missing(&cache);
+            CHECK(before >= 0);
+            parts += cache.parts;
+            ready += (long)cache.parts - before;
+            ui_cache_build(&cache);
+            CHECK(cache_missing(&cache) == (before > UI_PART_BUILDS ? before - UI_PART_BUILDS : 0));
+        }
+        /* a banner (playback, start-up) after a cached picture shows nothing of it */
+        ui_banner(&list, "Playing a clip | Any key: live picture");
+        CHECK(!list.cache);
+        show(&screen, &list);
+        static ui_list fresh;
+        ui_banner(&fresh, "Playing a clip | Any key: live picture");
+        show(&second, &fresh);
+        CHECK(!memcmp(&screen, &second, sizeof screen));
+    }
+    for (int i = 0; i < UI_SLOTS; i++)
+        if (cache.slot[i].state == 1 && cache.slot[i].first[UI_PART_ROWS / 2 * 3] > blocks_most)
+            blocks_most = cache.slot[i].first[UI_PART_ROWS / 2 * 3];
+    CHECK(ready * 10 > parts * 7);
+    printf("cache: %ld of %ld parts were ready, at most %u blocks in one\n", ready, parts, blocks_most);
+
+    /* a value that moves between two neighbours is recorded once */
+    ui_view v = view(MP_CLOSED);
+    for (int i = 0; i < 40; i++) {
+        v.db = -61 - (i & 1);
+        ui_draw(&list, &v);
+        ui_cache_find(&cache, &list);
+        if (i >= 20) CHECK(!cache_missing(&cache));
+        ui_cache_build(&cache);
+    }
+}
+
 int main(int argc, char **argv)
 {
     const char *suite = argc > 1 ? argv[1] : "";
@@ -1771,6 +1916,7 @@ int main(int argc, char **argv)
     if (!strcmp(suite, "readings")) suite_readings();
     if (!strcmp(suite, "channel")) suite_channel();
     if (!strcmp(suite, "search")) suite_search();
+    if (!strcmp(suite, "cache")) suite_cache();
     printf("%s: %d checks, %d failed\n", suite, checks, failures);
     return !checks || failures;
 }

@@ -7,6 +7,7 @@
  * enlarged afterwards shows each pixel as a block of 3x3 (user report, 2026-12-15). */
 #ifndef N3_UI_DRAW_H
 #define N3_UI_DRAW_H
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 #include "n3_hud.h"
@@ -21,6 +22,7 @@
 
 /* Barlow Medium 10, 12, 13 units, Bold 13 and 17 units high (n3_ui_font.h, in this order) */
 enum { UI_LABEL, UI_STATUS, UI_BODY, UI_VALUE, UI_TITLE, UI_FONTS };
+#define UI_INLINE inline __attribute__((always_inline))   /* one copy that draws, one that records */
 #define UI_SCALE 3                                        /* display pixels per unit; the font has it built in */
 #define UI_PANEL 0xFF10151Bu
 #define UI_LINE  0xFF2C353Fu
@@ -98,8 +100,16 @@ typedef struct {
 typedef struct {
     overlay_rect area[UI_AREAS];  /* in units, topmost first; every item is inside one */
     unsigned areas, count;
+    unsigned status;              /* the status line's first item; count when it is off */
+    const struct ui_cache *cache; /* n3_ui_cache.h; NULL: draw every item */
     ui_item item[UI_ITEMS];
 } ui_list;
+
+static void ui_clear(ui_list *l)
+{
+    l->areas = l->count = l->status = 0;
+    l->cache = NULL;
+}
 
 static ui_item *ui_add(ui_list *l, int x, int y, int w, int h, uint32_t color)
 {
@@ -239,6 +249,15 @@ static inline uint8_t ui_mix(uint8_t under, uint8_t color, int w) /* w 0..256 */
     return (uint8_t)(under + (((color - under) * w + 128) >> 8));
 }
 
+#include "n3_ui_cache.h"
+
+/* The one way an item changes a pixel; with a rec it is recorded instead. w 0..256. */
+static UI_INLINE void ui_put(uint8_t *out, int x, uint8_t color, int w, struct ui_rec *rec)
+{
+    if (rec) ui_rec_put(rec, x, w);
+    else out[x] = w == 256 ? color : ui_mix(out[x], color, w);
+}
+
 /* Cover 0..16 of one pixel of a box; dx and dy from its top left corner. */
 static inline int ui_box_cover(const ui_item *it, int dx, int dy)
 {
@@ -249,40 +268,37 @@ static inline int ui_box_cover(const ui_item *it, int dx, int dy)
     return dx < r && dy < r ? ui_corner[it->r][dy][dx] : 16;
 }
 
-static void ui_box_y(uint8_t *out, const ui_item *it, int dy)
+static UI_INLINE void ui_box_y(uint8_t *out, const ui_item *it, int dy, struct ui_rec *rec)
 {
-    const int r = it->r * UI_SCALE;
-    uint8_t *row = out + it->x;
+    const int r = it->r * UI_SCALE, end = it->x + it->w;
     for (int i = 0; i < r; i++) {
         const int w = 16 * ui_box_cover(it, i, dy);
-        row[i] = ui_mix(row[i], it->color.y, w);
-        row[it->w - 1 - i] = ui_mix(row[it->w - 1 - i], it->color.y, w);
+        ui_put(out, it->x + i, it->color.y, w, rec);
+        ui_put(out, end - 1 - i, it->color.y, w, rec);
     }
-    memset(row + r, it->color.y, (size_t)(it->w - 2 * r));
+    if (!rec) memset(out + it->x + r, it->color.y, (size_t)(it->w - 2 * r));
+    else for (int x = it->x + r; x < end - r; x++) ui_put(out, x, it->color.y, 256, rec);
 }
 
 /* dy: of the upper of the two rows that share the colour row; -1 when only the lower is inside. */
-static void ui_box_uv(uint8_t *out, const ui_item *it, int dy)
+static UI_INLINE void ui_box_uv(uint8_t *out, const ui_item *it, int dy, struct ui_rec *rec)
 {
     const int r = it->r * UI_SCALE, end = it->x + it->w;
     const int inner0 = (it->x + r + 1) & ~1, inner1 = (end - r) & ~1;
     const int solid = 128 * ((dy >= 0) + (dy + 1 < it->h));
     for (int x = it->x & ~1; x < end; x += 2) {
         if (x == inner0 && inner1 > inner0) {
-            if (solid == 256)
-                for (; x < inner1; x += 2) out[x] = it->color.cb, out[x + 1] = it->color.cr;
-            else
-                for (; x < inner1; x += 2) {
-                    out[x] = ui_mix(out[x], it->color.cb, solid);
-                    out[x + 1] = ui_mix(out[x + 1], it->color.cr, solid);
-                }
+            for (; x < inner1; x += 2) {
+                ui_put(out, x, it->color.cb, solid, rec);
+                ui_put(out, x + 1, it->color.cr, solid, rec);
+            }
             if (x >= end) break;
         }
         const int dx = x - it->x;
         const int w = 4 * (ui_box_cover(it, dx, dy) + ui_box_cover(it, dx + 1, dy) +
                            ui_box_cover(it, dx, dy + 1) + ui_box_cover(it, dx + 1, dy + 1));
-        out[x] = ui_mix(out[x], it->color.cb, w);
-        out[x + 1] = ui_mix(out[x + 1], it->color.cr, w);
+        ui_put(out, x, it->color.cb, w, rec);
+        ui_put(out, x + 1, it->color.cr, w, rec);
     }
 }
 
@@ -295,8 +311,8 @@ static inline int ui_ink(const ui_glyph *g, const uint32_t *bits, int gx, int gy
 }
 
 /* Row gy of one glyph, its left edge at display pixel x0. */
-static void ui_glyph_row(uint8_t *out, const ui_glyph *g, const uint32_t *bits, int x0, int gy, int chroma,
-                         overlay_px color)
+static UI_INLINE void ui_glyph_row(uint8_t *out, const ui_glyph *g, const uint32_t *bits, int x0, int gy,
+                                   int chroma, overlay_px color, struct ui_rec *rec)
 {
     const int width = (int)CANVAS_W * UI_SCALE;
     if (gy + chroma < 0 || gy >= g->h) return;
@@ -305,7 +321,7 @@ static void ui_glyph_row(uint8_t *out, const ui_glyph *g, const uint32_t *bits, 
         for (int x = x0; x < x0 + g->w; x++, at++) {
             const int ink = (int)((bits[at / 8] >> (4 * (at % 8))) & 15);
             if (!ink || x < 0 || x >= width) continue;
-            out[x] = ink == 15 ? color.y : ui_mix(out[x], color.y, 17 * ink);
+            ui_put(out, x, color.y, ink == 15 ? 256 : 17 * ink, rec);
         }
         return;
     }
@@ -314,23 +330,38 @@ static void ui_glyph_row(uint8_t *out, const ui_glyph *g, const uint32_t *bits, 
         const int ink = ui_ink(g, bits, gx, gy) + ui_ink(g, bits, gx + 1, gy) + ui_ink(g, bits, gx, gy + 1) +
                         ui_ink(g, bits, gx + 1, gy + 1);
         if (!ink || x < 0 || x >= width) continue;
-        out[x] = ui_mix(out[x], color.cb, ink * 256 / 60);
-        out[x + 1] = ui_mix(out[x + 1], color.cr, ink * 256 / 60);
+        ui_put(out, x, color.cb, ink * 256 / 60, rec);
+        ui_put(out, x + 1, color.cr, ink * 256 / 60, rec);
     }
 }
 
 /* A text item (text 1) or an icon (text 2: its number in s[0], y the icon's top row). */
-static void ui_text_row(uint8_t *out, const ui_item *it, int dy, int chroma)
+static UI_INLINE void ui_text_row(uint8_t *out, const ui_item *it, int dy, int chroma, struct ui_rec *rec)
 {
     if (it->text == 2) {
         if ((uint8_t)it->s[0] < UI_ICONS)
-            ui_glyph_row(out, &ui_icon[(uint8_t)it->s[0]], ui_icon_bits, it->x, dy, chroma, it->color);
+            ui_glyph_row(out, &ui_icon[(uint8_t)it->s[0]], ui_icon_bits, it->x, dy, chroma, it->color, rec);
         return;
     }
     const char *s = it->s;
     int pen = it->x;
     for (const ui_glyph *g; (g = ui_next(&s, it->size)); pen += g->adv)
-        ui_glyph_row(out, g, ui_font_bits, pen + g->x, dy - ui_up[it->size] - g->y, chroma, it->color);
+        ui_glyph_row(out, g, ui_font_bits, pen + g->x, dy - ui_up[it->size] - g->y, chroma, it->color, rec);
+}
+
+/* What one item puts on display row y, or on the colour row of rows y and y + 1. */
+static UI_INLINE void ui_item_row(uint8_t *out, const ui_item *it, int y, int chroma, struct ui_rec *rec)
+{
+    const int dy = y - it->y;
+    if (dy + chroma < 0 || dy >= it->h) return;
+    if (it->text) ui_text_row(out, it, dy, chroma, rec);
+    else if (chroma) ui_box_uv(out, it, dy, rec);
+    else ui_box_y(out, it, dy, rec);
+}
+
+static void ui_record_row(const ui_item *it, int y, int chroma, struct ui_rec *rec)
+{
+    ui_item_row(NULL, it, y, chroma, rec);
 }
 
 /* Something is on display row y, or on the colour row of rows y and y + 1. */
@@ -348,13 +379,15 @@ static void ui_compose(uint8_t *out, int y, int chroma, const void *context)
 {
     const ui_list *l = context;
     if (!ui_on_row(l, y, chroma)) return;
-    for (const ui_item *it = l->item, *end = it + l->count; it < end; it++) {
-        const int dy = y - it->y;
-        if (dy + chroma < 0 || dy >= it->h) continue;
-        if (it->text) ui_text_row(out, it, dy, chroma);
-        else if (chroma) ui_box_uv(out, it, dy);
-        else ui_box_y(out, it, dy);
+    unsigned i = 0;
+    for (unsigned k = 0; l->cache && k < l->cache->parts; k++) {
+        if (!l->cache->on[k].ready) continue; /* drawn with the items before the next recorded part */
+        const unsigned dy = (unsigned)(y - l->cache->on[k].top);
+        for (; i < l->cache->on[k].first; i++) ui_item_row(out, &l->item[i], y, chroma, NULL);
+        if (dy < UI_PART_ROWS) ui_part_row(out, l->cache->on[k].part, dy, chroma);
+        i = l->cache->on[k].end;
     }
+    for (; i < l->count; i++) ui_item_row(out, &l->item[i], y, chroma, NULL);
 }
 
 /* ---- menu panel ---- */
@@ -710,6 +743,7 @@ static int ui_line_at(ui_list *l, const ui_bit *b, int n, int x, int base, const
 /* Bottom right: signal, trend; battery; recording. Bottom left: antenna; MHz; bandwidth. */
 static void ui_corners(ui_list *l, const ui_view *v)
 {
+    l->status = l->count;
     if (!v->status_line) return;
     const hud_view *h = v->hud;
     const int none = h->gone || h->card || h->warn == WARN_NO_SIGNAL;
@@ -800,7 +834,7 @@ static void ui_draw(ui_list *l, const ui_view *v)
 {
     const menu_page_t page = v->menu->page;
     char line[64], note[16];
-    l->areas = l->count = 0;
+    ui_clear(l);
     switch (page) {
     case MP_CLOSED:
         if (v->searching) {
@@ -843,7 +877,7 @@ static void ui_banner_at(ui_list *l, int y, const char *s, uint32_t color)
 /* One line at the bottom left, for the start-up and test pictures and for playback. */
 static void ui_banner(ui_list *l, const char *s)
 {
-    l->areas = l->count = 0;
+    ui_clear(l);
     ui_banner_at(l, UI_HUD_Y, s, UI_FG);
 }
 
