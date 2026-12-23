@@ -1443,6 +1443,22 @@ A 120 fps film (23 December 2026, two antennas, strong signal) compared the phas
 of 30 s each, with moving bars and the field number drawn on three rows. No field was torn and no picture was black. A
 picture stayed one refresh too long twice before and three times now, once for 48 ms: that was a pause.
 
+**Weak signal (23 December 2026).** Below -62 dB the HUD shows its left corner, and anything drawn turns Ultra's early rows off. Its complete
+frames then wait for the next refresh: 17 ms from the end of a field to its VSYNC, against 5 ms in Standard. In 18 minutes on the goggles 95 % of
+the fields went early at -60 dB, 80 % at -62, 54 % at -63 and 15 % at -64. So Ultra now runs as Standard when the mean signal of the last 2 s is
+below -62 dB, or at the first loss of sync below that, once the channel has had 3 s with sync. It stays so for 30 s and until the signal has been at -61 dB or better, with sync, for 3 s
+(`ultra_held` in n3_beam.h). Not while the menu is open, and the menu goes on saying Ultra. For the bench: the file `no_ultra_hold` turns it off.
+
+Each way moves the LCD to the other phase: about 12 s at 60 Hz to Standard, 2 s back. At -70 dB the first version found no lock in 45 s, because it
+needs 3 s without a gap to measure the phase, and the time to the VSYNC went from 5 to 17 ms. The phase of the lock just left is known, though,
+and at 60 Hz it moves 1 ms a second, so now the lock can also be made by counting. It is given up after 3 s without a picture, when the camera may
+have restarted, and after a channel change or a failed link. A camera that restarts in less than 3 s can still give a wrong lock, corrected once
+the phase can be measured. All this is shown by the simulated display only: in the goggles runs since then the measured lock came first.
+
+On the goggles, two antennas: Standard locked 12.1 s after the signal fell to -64 to -73 dB, a field ended 5.1 ms before its VSYNC there, and Ultra
+came back by itself with every field early (1.7 ms). With the transmitter switched off for about 16 s and for a minute the programs kept running,
+the picture was there again with the signal, and Ultra about 10 s later.
+
 Two fields may end up to 2 ms more or less than one period apart. With two antennas the samples arrive in 1 ms steps,
 and the first limit of 1.4 ms made Ultra fall back 23 times in one session of about a minute (four antennas: 3 times). In the logs of
 both, the next field came at most 1.4 ms later than predicted with either limit.
