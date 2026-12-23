@@ -1394,7 +1394,8 @@ static void test_strips(void)
             g_tune.n_strips = (uint8_t)ns;
             const run_t r = capture_run(&g, 0.25, si ? 1 : 0);
             const int rows = g_cap_rows[si ? 1 : 0];
-            CHECK(g_cov.field > 4 && !g_cov.bad && g_cov.smin == ns && g_cov.smax == ns && g_cov.max_rows == (rows + ns - 1) / ns,
+            const int most = ns == 4 && !pal ? 64 : (rows + ns - 1) / ns;    /* NTSC in 4: 64 + 64 + 64 + 48 */
+            CHECK(g_cov.field > 4 && !g_cov.bad && g_cov.smin == ns && g_cov.smax == ns && g_cov.max_rows == most,
                   "%s %d strips: %d bad fields, %d..%d steps per field, %d rows per strip", pal ? "PAL" : "NTSC", ns,
                   g_cov.bad, g_cov.smin, g_cov.smax, g_cov.max_rows);
             if (!si) { fields0 = r.fields; continue; }

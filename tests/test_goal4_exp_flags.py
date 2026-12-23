@@ -6,7 +6,7 @@ set-chroma-smooth / set-weak-adapt).
 
 The decoder library itself is unchanged by them: its cvbs_cfg_t fields stay 0 unless a caller sets them (and are
 ignored without the ext magic), and with both off its output stays byte-identical to main, apart from the noisy
-cases the v0.6.2 despiker moved on purpose (V062_DESPIKER_CASES). The identity itself is the
+cases the v0.6.2 despiker moved on purpose (V062_DESPIKER_CASES) and the NTSC strip cut (NTSC_STRIP_CASES). The identity itself is the
 golden-hash check in sdr/cvbs/test_cvbs_quality.c (suite cvbs_quality in test_analog_native.py). This file checks
 the wiring and, when the main ref is there, rebuilds main's decoder and compares hashes. Offline checks only."""
 
@@ -208,16 +208,19 @@ def test_default_output_hashes_match_main(tmp_path: Path) -> None:
     assert not any("garbage" in ln for ln in outs[1])
     # Every case matches the stored v0.6.2 table, the one the cvbs_quality suite enforces in-binary
     assert tree_h == _stored_golden()
-    # and stays byte-identical to main, except the noisy cases the v0.6.2 despiker moved on purpose (empty once
-    # main has it)
+    # and stays byte-identical to main, except the noisy cases the v0.6.2 despiker moved on purpose and the NTSC
+    # cases (empty once main has both)
     moved = {i for i in tree_h if tree_h[i] != main_h[i]}
-    assert moved <= V062_DESPIKER_CASES, sorted(moved - V062_DESPIKER_CASES)
+    allowed = V062_DESPIKER_CASES | NTSC_STRIP_CASES
+    assert moved <= allowed, sorted(moved - allowed)
 
 
 # Noisy cases whose output the v0.6.2 despiker (DSP_MIN 0.14f, DSP_RUN 4, cvbs_int.h) changed, as listed at GOLDEN[]
-# in test_cvbs_quality.c. The quiet cases 0/1/6/7/10 must still equal main's decoder byte for byte; the hash
+# in test_cvbs_quality.c. The quiet PAL cases 1/7 must still equal main's decoder byte for byte; the hash
 # fixture keeps sat_pct 60, and the lone burst outlier rule flags no line in any case.
 V062_DESPIKER_CASES = {2, 3, 4, 5, 8, 9}
+# NTSC: the field is cut 64/64/64/48 and the line grid is refitted after each strip, which moves the rounding.
+NTSC_STRIP_CASES = {0, 2, 4, 6, 8, 10}
 
 
 def _hashes(lines: list[str]) -> dict[int, tuple[int, int]]:

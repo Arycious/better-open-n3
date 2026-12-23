@@ -390,11 +390,13 @@ static uint64_t hash_case(const hcase_t *h, int *fields)
  * DSP_MIN=0.14f, DSP_RUN=4 (2026-12-20: cases 0/1/6/7/10 byte-identical to main; the noisy cases 2..5/8/9 change
  * with the despiker). The lone burst outlier rule (cvbs_line_chroma_ref) flags no line in any case: same hashes.
  * 2026-12-21: the PAL despiker also needs lam +- 1 to differ (moving 2-/3-row bars are no streak): the noisy PAL
- * cases 3 and 5 moved; every NTSC case and the clean PAL cases are unchanged. */
+ * cases 3 and 5 moved; every NTSC case and the clean PAL cases are unchanged.
+ * 2026-12-22: NTSC fields are cut 64/64/64/48. The line grid is refitted after each strip, so every NTSC case
+ * moved by its rounding (test_strips in test_cvbs.c bounds it); PAL is unchanged. */
 static const uint64_t GOLDEN[NHCASE] = {
-    0xd27a6419470710b8ull, 0xfbd403a37478d100ull, 0xc0031e1635aaa393ull, 0xd9493a800448d95aull,
-    0x19a91752e0d8cb0aull, 0x7a8612e394d6d144ull, 0xc32bc756f84a76a6ull, 0xf6d28ed804e4979full,
-    0x37563ef326c5630eull, 0x50246f80bd68da82ull, 0xad3a3f9de4712fabull,
+    0xa40954904a3240adull, 0xfbd403a37478d100ull, 0x5df66a3c230ce898ull, 0xd9493a800448d95aull,
+    0x2bbd580dec68685cull, 0x7a8612e394d6d144ull, 0x0f7d1ae6df5dad84ull, 0xf6d28ed804e4979full,
+    0x9250712a094caeb5ull, 0x50246f80bd68da82ull, 0x48f73be0fa832424ull,
 };
 static const int GOLDEN_FIELDS[NHCASE] = { 16, 14, 13, 13, 13, 12, 16, 14, 16, 14, 16 };
 

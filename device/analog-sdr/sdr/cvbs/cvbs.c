@@ -216,8 +216,13 @@ int cvbs_carrier_khz(const cvbs_t *d)
 /* strip k of d->n_str (fixed within a field: a cfg change waits for field_advance) */
 static void strip_rows(const cvbs_t *d, int k, int *r0, int *r1)
 {
-    *r0 = k * d->rows / d->n_str;
-    *r1 = (k + 1) * d->rows / d->n_str;
+    if (d->rows == 240 && d->n_str == 4) {     /* NTSC: 64 + 64 + 64 + 48, the field ends on the shortest strip */
+        *r0 = k * 64;
+        *r1 = k == 3 ? 240 : *r0 + 64;
+    } else {
+        *r0 = k * d->rows / d->n_str;
+        *r1 = (k + 1) * d->rows / d->n_str;
+    }
 }
 
 static int64_t row_lam(const cvbs_t *d, int r) { return d->lam0 + d->std->first_active + r; }
@@ -265,7 +270,8 @@ static void field_advance(cvbs_t *d)
 
 static void close_field(cvbs_t *d, cvbs_out_t *o)
 {
-    int r0 = d->strip * d->rows / d->n_str;
+    int r0 = d->rows, r1;
+    if (d->strip < d->n_str) strip_rows(d, d->strip, &r0, &r1);
     if (r0 < d->rows) {
         hold_lost_lines(d, r0, d->rows);
         o->rows_from = r0;
