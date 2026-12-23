@@ -194,6 +194,61 @@ static void test_replace(void)
     for (n = 1; n < 20; n++) CHECK(step(&b, n, vsync_at(n), 0) != BEAM_GO);
 }
 
+/* Ultra gives way to Standard on a weak signal: 10 ms steps, returns the time at which ultra_held() became want (0: never). */
+static uint64_t hold_run(ultra_hold *h, uint64_t *now, uint64_t us, int locked, int db, int menu, int want)
+{
+    uint64_t at = 0;
+    for (const uint64_t end = *now + us; *now < end; *now += 10000)
+        if (ultra_held(h, 5, locked, db, menu, *now) == want && !at) at = *now;
+    return at;
+}
+
+static void test_hold(void)
+{
+    enum { S = 1000000 };
+    ultra_hold h = {0};
+    uint64_t now = T0;
+    CHECK(!hold_run(&h, &now, 10 * S, 0, -80, 0, 1));            /* never had a picture: nothing to give up */
+    CHECK(!hold_run(&h, &now, 10 * S, 1, -40, 0, 1));
+    CHECK(!hold_run(&h, &now, 1 * S, 0, -62, 0, 1));             /* the sync broke with enough signal */
+    CHECK(!hold_run(&h, &now, 5 * S, 1, -60, 0, 1));
+    CHECK(!hold_run(&h, &now, 1 * S, 0, -70, 1, 1));             /* the menu is open: perhaps another antenna */
+    CHECK(!hold_run(&h, &now, 5 * S, 1, -60, 0, 1));
+    uint64_t from = now;
+    CHECK(hold_run(&h, &now, 10000, 0, -63, 0, 1) == from);      /* the first loss of sync */
+    CHECK(hold_run(&h, &now, 60 * S, 1, -50, 0, 0) == from + 30 * S); /* good at once: after 30 s */
+    from = now;
+    const uint64_t weak = hold_run(&h, &now, 10 * S, 1, -65, 0, 1); /* weak with the sync still there */
+    CHECK(weak > from + 1 * S && weak < from + 5 * S);
+    CHECK(!hold_run(&h, &now, 120 * S, 1, -62, 0, 0));           /* not good enough to go back */
+    for (int i = 0; i < 30; i++)                                  /* the sync comes and goes */
+        CHECK(!hold_run(&h, &now, 2 * S, 1, -50, 0, 0) && !hold_run(&h, &now, 10000, 0, -50, 0, 0));
+    from = now;
+    CHECK(hold_run(&h, &now, 10 * S, 1, -50, 0, 0) == from + 3 * S);
+    CHECK(!hold_run(&h, &now, 5 * S, 1, -50, 0, 1));
+    for (int i = 0; i < 10; i++)                                  /* short dips, -61 dB on average */
+        CHECK(!hold_run(&h, &now, S / 2, 1, -64, 0, 1) && !hold_run(&h, &now, S / 2, 1, -58, 0, 1));
+    CHECK(hold_run(&h, &now, 2 * S, 1, -70, 0, 1));
+    h = (ultra_hold){0};
+    CHECK(!hold_run(&h, &now, 5 * S, 1, -55, 0, 1));
+    uint64_t jumps = 0;                                           /* seen on the goggles: never a second below -62 dB */
+    for (int i = 0; i < 20 && !jumps; i++) {
+        static const int db[5] = { -68, -61, -66, -59, -70 };
+        jumps = hold_run(&h, &now, S / 2, 1, db[i % 5], 0, 1);
+    }
+    CHECK(jumps);
+    h = (ultra_hold){0};                                          /* a weak picture loses its sync for moments: the first */
+    CHECK(!hold_run(&h, &now, 5 * S, 1, -55, 0, 1));              /* loss came with enough signal, then one every second */
+    CHECK(!hold_run(&h, &now, 10000, 0, -60, 0, 1));
+    jumps = 0;
+    for (int i = 0; i < 8 && !jumps; i++) {
+        jumps = hold_run(&h, &now, S, 1, -67, 0, 1);
+        if (!jumps) CHECK(!hold_run(&h, &now, 10000, 0, -62, 0, 1) || i > 1);
+    }
+    CHECK(jumps);
+    CHECK(!ultra_held(&h, 6, 1, -70, 0, now));                    /* another channel starts over */
+}
+
 #ifdef __linux__
 #include <fcntl.h>
 #include <signal.h>
@@ -258,6 +313,7 @@ int main(void)
     test_restart();
     test_queue();
     test_replace();
+    test_hold();
 #ifdef __linux__
     test_vsync_grid();
 #endif

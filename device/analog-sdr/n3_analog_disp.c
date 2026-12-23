@@ -2224,6 +2224,9 @@ int main(int argc, char **argv)
     int ui_rows = PRESTAGE_ROWS; /* display rows above the menu and HUD of the last frame */
     int live_low_latency = -1;
     uint32_t lcd_mhz = 0; /* the channel the LCD's phase belongs to */
+    ultra_hold weak_hold = {0};
+    int ultra_is_held = 0; /* Ultra runs as Standard: weak signal (n3_beam.h) */
+    const int no_ultra_hold = access("/data/local/tmp/odji/no_ultra_hold", F_OK) == 0; /* for the bench */
     int picture_only = 0; /* the last frame had no menu, message or card: only then Beam may run */
     channel_set_grid(&ic, ic.band_idx, ic.ch_idx, now_us());
     ic.live = 1;
@@ -2238,7 +2241,20 @@ int main(int argc, char **argv)
         ic.scanning = shm->mode == 2u && now_us() - last_frame_us < SCAN_STEP_US;
         input_poll(&ic);
         if (g_stop) break;
-        const int beam_on = ic.menu.low_latency == LOW_LATENCY_ULTRA;
+        const int ultra = ic.menu.low_latency == LOW_LATENCY_ULTRA;
+        if (!ultra || no_ultra_hold) {
+            weak_hold = (ultra_hold){0};
+            ultra_is_held = 0;
+        } else if (!playing && !ic.scanning) {
+            const uint64_t t = now_us();
+            const int held = ultra_held(&weak_hold, ic.hud.tuned_at, video_locked(shm) && t - last_frame_us < STALE_FRAME_US,
+                                        shm->signal_db, ic.menu.page != MP_CLOSED, t);
+            if (held != ultra_is_held)
+                fprintf(stderr, "beam: %s (%d dB, sync %u%%)\n", held ? "weak signal, as Standard for now" : "signal good again, Ultra",
+                        shm->signal_db, shm->hsync_score);
+            ultra_is_held = held;
+        }
+        const int beam_on = ultra && !ultra_is_held;
         n3_lcd_want_beam(beam_on, ic.menu.page != MP_CLOSED);
         if (live_low_latency != !!ic.menu.low_latency) {
             live_low_latency = !!ic.menu.low_latency;

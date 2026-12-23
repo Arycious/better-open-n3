@@ -153,4 +153,47 @@ static void beam_report_reset(beam_state *b)
     b->early_sum = b->margin_min = 0;
     for (int i = 0; i < BEAM_REASONS; i++) b->count[i] = 0;
 }
+/* Ultra on a weak signal. A complete frame in Ultra's LCD phase waits for the next refresh: 17 ms from the end of a field
+ * to its VSYNC, 5 ms in Standard's. Below -62 dB the HUD shows its left corner, and anything drawn turns Beam off. In 18
+ * minutes 80 % of the fields went early at -62 dB, 54 % at -63 and 15 % at -64: from -63 down Standard is faster. So there
+ * the first loss of sync, or the mean of the last seconds, gives Standard for 30 s and until the signal has been good for
+ * 3 s. The mean, because a weak signal jumps by 10 dB from one reading to the next. Each way costs two timing changes of
+ * the LCD. A loss of sync with more signal than that is over in a few fields. */
+#define ULTRA_WEAK_DB (-62)
+#define ULTRA_GOOD_DB (-61)
+#define ULTRA_MEAN_US 2000000ull
+#define ULTRA_HOLD_US 30000000ull
+#define ULTRA_GOOD_US 3000000ull
+typedef struct { uint64_t tuned, picture, good, held, at; float db; } ultra_hold; /* since when, 0: not so now; the mean and its time */
+
+static void ultra_since(uint64_t *since, int so, uint64_t now)
+{
+    if (!so) *since = 0;
+    else if (!*since) *since = now;
+}
+
+/* 1 while Ultra runs as Standard. tuned: when the channel was set. menu: open, where another antenna or bandwidth
+ * costs signal and sync too. */
+static int ultra_held(ultra_hold *h, uint64_t tuned, int locked, int db, int menu, uint64_t now)
+{
+    if (tuned != h->tuned || !h->at) *h = (ultra_hold){ .tuned = tuned, .at = now, .db = (float)db };
+    const uint64_t dt = now - h->at;
+    if (!menu || h->held) h->db += ((float)db - h->db) * (dt < ULTRA_MEAN_US ? (float)dt / (float)ULTRA_MEAN_US : 1.0f);
+    h->at = now;
+    if (!h->held) {
+        const int had = h->picture && now - h->picture >= ULTRA_GOOD_US; /* a picture on this channel before */
+        if (had && !menu && (h->db < ULTRA_WEAK_DB || (!locked && db < ULTRA_WEAK_DB))) {
+            h->held = now;
+            h->good = 0;
+        } else if (!had) ultra_since(&h->picture, locked, now); /* once is enough: a weak one loses its sync all the time */
+    } else {
+        ultra_since(&h->good, locked && h->db >= ULTRA_GOOD_DB, now);
+        if (now - h->held >= ULTRA_HOLD_US && h->good && now - h->good >= ULTRA_GOOD_US) {
+            h->picture = h->good;
+            h->held = 0;
+        }
+    }
+    return h->held != 0;
+}
+
 #endif
