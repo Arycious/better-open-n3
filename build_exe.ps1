@@ -113,6 +113,32 @@ try {
         $ExtraData += @("--add-data", "$OdjiStage;opendji")
     }
 
+    # Bundle adb.exe (+ AdbWinApi/AdbWinUsbApi DLLs) and optional Zadig 2.9 into SingleExe too,
+    # so testers on fresh Windows PCs without Android SDK can enable Developer Access out of the box!
+    if (-not $OneDir) {
+        $SingleAdb = & python -c "import sys; sys.path.insert(0, 'src'); from openn3display.paths import find_adb; print(find_adb())"
+        if ($SingleAdb -and (Test-Path $SingleAdb)) {
+            $SingleAdbDir = Split-Path -Parent $SingleAdb
+            Write-Host "Bundling adb.exe + DLLs into SingleExe from $SingleAdbDir..."
+            $ExtraData += @("--add-data", "$SingleAdb;bin")
+            foreach ($dll in @("AdbWinApi.dll", "AdbWinUsbApi.dll", "libwinpthread-1.dll")) {
+                $dllPath = Join-Path $SingleAdbDir $dll
+                if (Test-Path $dllPath) { $ExtraData += @("--add-data", "$dllPath;bin") }
+            }
+        }
+        $SingleZadig = @(
+            (Join-Path $Root "host\tools\zadig-2.9.exe"),
+            (Join-Path $env:USERPROFILE ".openn3display\tools\zadig-2.9.exe")
+        ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+        if ($SingleZadig) {
+            $ExpectedZadigSha = "4ECAA95DF3DA3621486A043AEF8B3050B8BAFE7C901402871E816229EF82039B"
+            if ((Get-FileHash -Path $SingleZadig -Algorithm SHA256).Hash.ToUpperInvariant() -eq $ExpectedZadigSha) {
+                Write-Host "Bundling SHA-256-verified Zadig 2.9 into SingleExe from $SingleZadig..."
+                $ExtraData += @("--add-data", "$SingleZadig;bin")
+            }
+        }
+    }
+
     $DistRoot = Join-Path $Root "dist"
     $StageDist = $DistRoot
     $UsedStage = $false

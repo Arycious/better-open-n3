@@ -45,6 +45,9 @@ def _present(instance_id: str) -> bool:
     return ctypes.windll.cfgmgr32.CM_Locate_DevNodeW(ctypes.byref(node), ctypes.c_wchar_p(instance_id), 0) == 0
 
 
+_LIBUSB_SERVICES = frozenset({"winusb", "libusbk", "libusb0"})
+
+
 def goggles_on_usb(
     instances: Callable[[str], Iterator[tuple[str, str]]] = _instances,
     present: Callable[[str], bool] = _present,
@@ -55,7 +58,7 @@ def goggles_on_usb(
     try:
         services = [svc for ident, svc in instances(_CONTROL) if present(ident)]
         if services:
-            return "ready" if any(s.lower() == "winusb" for s in services) else "needs_driver"
+            return "ready" if any(s.lower() in _LIBUSB_SERVICES for s in services) else "needs_driver"
         return "no_interface" if any(present(ident) for ident, _ in instances(_GOGGLES)) else "absent"
     except OSError:
         return "unknown"

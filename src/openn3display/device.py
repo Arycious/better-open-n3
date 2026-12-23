@@ -729,23 +729,50 @@ class DeviceController:
             "setprop sys.usb.config rndis,mass_storage,bulk,acm,adb)"
         )
         why = ""  # set when the goggles never got the command
-        try:
-            rc, err = self.run_in_dji_services(cmd, timeout=20.0)
-            if rc != 0:
-                self._log(f"USB trigger returned rc={rc} ({err}); polling for ADB re-enumeration...")
-            if err == package_check.INCOMPLETE:
-                why = err  # keep the normal grace period for ADB that is already starting
-            elif rc in (1, 4):  # the helper is missing, or it can't open the goggles on USB
-                why = f"The app couldn't reach the goggles over USB: {err or f'code {rc}'}"
-        except ImportError as exc:
-            why = f"A part of the app is missing: {exc}"
-            self._log(why)
-        except Exception as exc:
-            # Expected when `sys.usb.config none` drops USB bulk IN mid-request (Errno 32 Pipe error)
-            self._log(f"USB re-enumerating after ADB toggle ({exc}); waiting for ADB...")
+        last_rc = -1
+        for attempt in range(2):
+            try:
+                rc, err = self.run_in_dji_services(cmd, timeout=20.0)
+                last_rc = rc
+                if rc != 0:
+                    self._log(f"USB trigger attempt {attempt + 1} returned rc={rc} ({err})")
+                if err == package_check.INCOMPLETE:
+                    why = err
+                    break
+                if rc in (4, 5) and attempt == 0:
+                    self._log("Retrying USB developer-access trigger in 1.2s...")
+                    time.sleep(1.2)
+                    continue
+                if rc == 1:
+                    why = f"The app couldn't reach the goggles over USB: {err or 'code 1'}"
+                elif rc == 4:
+                    why = (
+                        f"Couldn't open Goggles USB Interface 4 (MI_04): {err or 'code 4'}. "
+                        "Install WinUSB on BULK Interface (Interface 4) via Zadig, turn OFF OTG Wired Connection, "
+                        "and close DJI Assistant 2."
+                    )
+                elif rc == 5:
+                    why = (
+                        "Goggles did not reply to developer-access trigger (timeout). "
+                        "Check firmware is 01.00.0900 (01.00.1000+ blocks access), OTG Wired Connection is OFF, "
+                        "and DJI Assistant 2 is closed."
+                    )
+                break
+            except ImportError as exc:
+                why = f"A part of the app is missing: {exc}"
+                self._log(why)
+                break
+            except Exception as exc:
+                # Expected when `sys.usb.config none` drops USB bulk IN mid-request (Errno 32 Pipe error)
+                self._log(f"USB re-enumerating after ADB toggle ({exc}); waiting for ADB...")
+                last_rc = 0
+                break
 
         # Without the command only Persistent Root can still bring ADB up, right after a start.
-        deadline = time.monotonic() + (min(timeout_sec, 5.0) if why else timeout_sec)
+        wait_total = min(timeout_sec, 5.0) if why else timeout_sec
+        t_wait0 = time.monotonic()
+        deadline = t_wait0 + wait_total
+        did_adb_refresh = False
         while time.monotonic() < deadline:
             try:
                 if root():
@@ -753,9 +780,25 @@ class DeviceController:
                     return True, "ADB root session enabled (session-only; resets on reboot)"
             except Exception:
                 pass
+            if not why and not did_adb_refresh and (time.monotonic() - t_wait0) >= 6.0:
+                did_adb_refresh = True
+                self._log("ADB still enumerating on Windows — restarting local ADB server once...")
+                try:
+                    self.adb("kill-server", timeout=8.0)
+                    self.adb("start-server", timeout=12.0)
+                except Exception:
+                    pass
             time.sleep(0.5)
 
-        return False, why or f"Timed out after {timeout_sec:.0f}s waiting for ADB root session"
+        if why:
+            return False, why
+        if last_rc == 0:
+            return False, (
+                f"Timed out after {timeout_sec:.0f}s waiting for ADB root session. "
+                "The USB trigger succeeded, so Windows may be missing the Android ADB USB driver "
+                "(check Windows Update > Optional Updates or try another USB-C data cable/port)."
+            )
+        return False, f"Timed out after {timeout_sec:.0f}s waiting for ADB root session"
 
     def sync_video0_binary(self) -> tuple[bool, str]:
         """Validate and push standalone `n3_video0_rx` to `/data/local/tmp/odji/` (zero /vendor writes)."""
@@ -1192,8 +1235,8 @@ class DeviceController:
             parts = out.split("|")
             svc = parts[1] if len(parts) > 1 else ""
             prv = parts[2] if len(parts) > 2 else ""
-            if svc.lower() == "winusb":
-                return "ok", f"WinUSB ready (provider={prv or 'Windows'})"
+            if svc.lower() in ("winusb", "libusbk", "libusb0"):
+                return "ok", f"{svc} ready (provider={prv or 'Windows'})"
             return "needs_driver", f"MI_04 bound to '{svc or 'none'}' (needs WinUSB for session ADB trigger)"
         return "needs_driver", out
 

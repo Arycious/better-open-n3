@@ -33,6 +33,8 @@ def _ps(out: str) -> Any:
     ("DISCONNECTED", "disconnected"),
     ("FOUND|WinUSB|Microsoft|OK", "ok"),
     ("FOUND|winusb||OK", "ok"),
+    ("FOUND|libusbK|libusbK|OK", "ok"),
+    ("FOUND|libusb0|libusb-win32|OK", "ok"),
     ("FOUND|usbccgp|Microsoft|OK", "needs_driver"),
     ("FOUND|||Error", "needs_driver"),
     ("something unexpected", "needs_driver"),
