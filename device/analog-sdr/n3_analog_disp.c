@@ -356,8 +356,8 @@ typedef struct {
     const uint32_t *src;
     unsigned height, stride;
     uint8_t *dst;
-    int busy;
-    int yuv;
+    int busy; /* 1 = posted, 2 = the helper runs it */
+    int yuv;  /* 2 = the rows come from tail_rows */
     int par;
     int y0, y1;
     const live_overlay *overlay;
@@ -371,6 +371,30 @@ static render_job_t jobs[2] = {
     { .lock = PTHREAD_MUTEX_INITIALIZER, .changed = PTHREAD_COND_INITIALIZER }
 };
 static int parallel_count;
+
+/* Live picture: output rows that nobody has taken yet, first | end << 16. The renderer takes them
+ * from the top, next to the rows in its cache, and the helpers from the bottom, a third of the
+ * rest at a time. They leave it the last rows, because the decoder's FIFO threads can preempt a
+ * helper and the renderer would have to wait. Blocks are even: they start on a UV row. */
+#define TAIL_LAST 32
+static uint32_t tail_rows;
+
+static int tail_take(int from_top, int *y0, int *y1)
+{
+    uint32_t v = __atomic_load_n(&tail_rows, __ATOMIC_RELAXED), left;
+    do {
+        const int first = (int)(v & 0xffffu), end = (int)(v >> 16);
+        int n = end - first, block = from_top ? 4 : (n / 3) & ~1;
+        if (n <= (from_top ? 0 : TAIL_LAST)) return 0;
+        if (block > 48) block = 48;
+        if (n > block) n = block;
+        *y0 = from_top ? first : end - n;
+        *y1 = *y0 + n;
+        left = from_top ? (uint32_t)*y1 | (v & 0xffff0000u) : (uint32_t)first | (uint32_t)*y0 << 16;
+    } while (!__atomic_compare_exchange_n(&tail_rows, &v, left, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+    return 1;
+}
+
 /* Set in the MP4 worker process (n3_avc.h) before it starts its helpers: they keep
  * the priority and cores they inherit from it instead of the live renderer's. */
 static int render_background;
@@ -442,12 +466,15 @@ ready:
     pthread_mutex_lock(&j->lock);
     for (;;) {
         while (!j->busy) pthread_cond_wait(&j->changed, &j->lock);
+        j->busy = 2;
         pthread_mutex_unlock(&j->lock);
         if (j->yuv) {
+            int y0 = j->y0, y1 = j->y1;
             cubic_cache_reset(&yuv_cache_bot[idx]);
-            cubic_render_rows(&yuv_geom[j->par], &yuv_cache_bot[idx], (const uint8_t *)j->src,
-                              (int)j->stride, j->dst, DISP_STRIDE, j->y0, j->y1,
-                              j->overlay ? compose_live_row : NULL, j->overlay);
+            for (int more = j->yuv == 1 || tail_take(0, &y0, &y1); more; more = j->yuv == 2 && tail_take(0, &y0, &y1))
+                cubic_render_rows(&yuv_geom[j->par], &yuv_cache_bot[idx], (const uint8_t *)j->src,
+                                  (int)j->stride, j->dst, DISP_STRIDE, y0, y1,
+                                  j->overlay ? compose_live_row : NULL, j->overlay);
         } else {
             render_rows(j->src, j->height, j->stride, NULL, j->ui, j->dst, DISP_H/2, DISP_H);
         }
@@ -511,7 +538,7 @@ static void render_nv12(const uint32_t *src, unsigned height, unsigned stride,
 #define PRESTAGE_PAR_CHUNK (3 * PRESTAGE_CHUNK)
 
 static void render_yuv_split(const cubic_geometry *g, int par, const uint32_t *src, int pitch, uint8_t *dst,
-                             int y0, int y1, cubic_overlay ov_fn, const live_overlay *overlay);
+                             int y0, int y1, cubic_overlay ov_fn, const live_overlay *overlay, int share);
 
 /* Pre-stage ready YUV rows of shm->build_slot onto pending ION buffer while s2_sdr_daemon decodes.
  * only_gen != 0 (exp_race, the surface is already on VIDEO0): rows of that field only (gen, slot). */
@@ -553,7 +580,7 @@ static uint64_t try_prestage_yuv(const sdr_shm3_t *shm, int aspect_16_9, int max
     while (y < upto) {
         const int y1 = upto - y > chunk ? y + chunk : upto;
         if (chunk > PRESTAGE_CHUNK)
-            render_yuv_split(g, par, shm->pixels[b], (int)(2u * sl->stride), dst, y, y1, NULL, NULL);
+            render_yuv_split(g, par, shm->pixels[b], (int)(2u * sl->stride), dst, y, y1, NULL, NULL, 0);
         else
             cubic_render_rows(g, &yuv_cache, (const uint8_t *)shm->pixels[b], (int)(2u * sl->stride),
                               dst, DISP_STRIDE, y, y1, NULL, NULL);
@@ -573,34 +600,39 @@ static uint64_t try_prestage_yuv(const sdr_shm3_t *shm, int aspect_16_9, int max
 /* Output rows [y0, y1) of the YUV picture on the display thread and the NV12 helpers: three threads from 180
  * rows (Core 3 ~42 %, hot cache; Cores 2 and 1 ~29 % each), two from 120 (Core 3 ~62 %), else Core 3 alone.
  * Returns once every row is written. Every row is scaled on its own (cubic_render_rows), so the split changes
- * no pixel. Display thread only: render_yuv_finish and try_prestage_yuv (exp_prestage_par), never both at once. */
+ * no pixel. share: the threads take the rows from tail_rows (live picture); 0: a fixed split. Display thread only: render_yuv_finish and try_prestage_yuv (exp_prestage_par), never both at once. */
 static void render_yuv_split(const cubic_geometry *g, int par, const uint32_t *src, int pitch, uint8_t *dst,
-                             int y0, int y1, cubic_overlay ov_fn, const live_overlay *overlay)
+                             int y0, int y1, cubic_overlay ov_fn, const live_overlay *overlay, int share)
 {
     const int rem = y1 - y0;
     if (rem <= 0) return;
     if (parallel_count == 2 && rem >= 180) {
+        const int yuv = share ? 2 : 1;
         int mid1 = (y0 + (rem * 42) / 100) & ~1;
         int mid2 = (y0 + (rem * 71) / 100) & ~1;
         if (mid1 <= y0) mid1 = (y0 + 2) & ~1;
         if (mid2 <= mid1) mid2 = (mid1 + 2) & ~1;
         if (mid2 >= y1) mid2 = y1 - 2;
         const live_overlay *ovp = ov_fn ? overlay : NULL;
+        __atomic_store_n(&tail_rows, (uint32_t)y0 | (uint32_t)y1 << 16, __ATOMIC_RELAXED);
         pthread_mutex_lock(&jobs[0].lock);
         jobs[0].src = src; jobs[0].stride = (unsigned)pitch; jobs[0].dst = dst;
         jobs[0].par = par; jobs[0].y0 = mid1; jobs[0].y1 = mid2;
-        jobs[0].overlay = ovp; jobs[0].yuv = 1; jobs[0].busy = 1;
+        jobs[0].overlay = ovp; jobs[0].yuv = yuv; jobs[0].busy = 1;
         pthread_cond_signal(&jobs[0].changed);
         pthread_mutex_unlock(&jobs[0].lock);
         pthread_mutex_lock(&jobs[1].lock);
         jobs[1].src = src; jobs[1].stride = (unsigned)pitch; jobs[1].dst = dst;
         jobs[1].par = par; jobs[1].y0 = mid2; jobs[1].y1 = y1;
-        jobs[1].overlay = ovp; jobs[1].yuv = 1; jobs[1].busy = 1;
+        jobs[1].overlay = ovp; jobs[1].yuv = yuv; jobs[1].busy = 1;
         pthread_cond_signal(&jobs[1].changed);
         pthread_mutex_unlock(&jobs[1].lock);
-        cubic_render_rows(g, &yuv_cache, (const uint8_t *)src, pitch, dst, DISP_STRIDE, y0, mid1, ov_fn, overlay);
+        int from = y0, to = mid1;
+        for (int more = yuv == 1 || tail_take(1, &from, &to); more; more = yuv == 2 && tail_take(1, &from, &to))
+            cubic_render_rows(g, &yuv_cache, (const uint8_t *)src, pitch, dst, DISP_STRIDE, from, to, ov_fn, overlay);
         for (int i = 0; i < 2; ++i) {
             pthread_mutex_lock(&jobs[i].lock);
+            if (yuv == 2 && jobs[i].busy == 1) jobs[i].busy = 0; /* not awake yet, and no rows left */
             while (jobs[i].busy) pthread_cond_wait(&jobs[i].changed, &jobs[i].lock);
             pthread_mutex_unlock(&jobs[i].lock);
         }
@@ -627,7 +659,7 @@ static void render_yuv_split(const cubic_geometry *g, int par, const uint32_t *s
 
 static void render_yuv_finish(const uint32_t *src, unsigned height, unsigned stride, unsigned fmt,
                               int aspect, uint8_t *dst, const live_overlay *overlay,
-                              int y_from, int fresh_cache)
+                              int y_from, int fresh_cache, int share)
 {
     int par = !!(fmt & SHM3_FMT_PARITY);
     cubic_geometry *g = &yuv_geom[par];
@@ -638,7 +670,7 @@ static void render_yuv_finish(const uint32_t *src, unsigned height, unsigned str
     /* Convert the changed canvas pixels once, here, before any helper reads them. */
     if (overlay->strip.count) overlay_yuv_prepare(&overlay->strip);
 
-    if (y_from < DISP_H) render_yuv_split(g, par, src, pitch, dst, y_from, DISP_H, ov_fn, overlay);
+    if (y_from < DISP_H) render_yuv_split(g, par, src, pitch, dst, y_from, DISP_H, ov_fn, overlay, share);
 
     if (ov_fn && y_from > 0) {
         for (unsigned ri = 0; ri < overlay->strip.count + overlay->ui->areas; ++ri) {
@@ -2153,6 +2185,11 @@ int main(int argc, char **argv)
                     if (w < 40000u) ts.tv_nsec = (long)(w * 1000u);
                 }
                 syscall(SYS_futex, (uint32_t *)&shm->pub_seq, FUTEX_WAIT, cur_pub, &ts, NULL, 0);
+                /* Draw a new field at once: one more turn of this loop takes 0.1 ms, and it is
+                 * taken after every push and every other strip anyway. */
+                cur_commit = __atomic_load_n(&shm->commit_seq, __ATOMIC_ACQUIRE);
+            }
+            if (cur_commit == last_commit) {
                 uint64_t now = now_us();
                 if (duration_sec > 0 && (now - t_start) >= (uint64_t)duration_sec * 1000000ULL) break;
                 if (now - last_inode_check_us >= 500000ULL) {
@@ -2183,7 +2220,6 @@ int main(int argc, char **argv)
                 }
                 continue;
             }
-            if (cur_commit == last_commit) continue;
         }
         last_commit = cur_commit;
         if (shm->magic != SDR_SHM3_MAGIC) { staged.gen = 0; staged.done_y = 0; continue; }
@@ -2238,7 +2274,7 @@ int main(int argc, char **argv)
             g_rc.strip_on = overlay.strip.count != 0u;
             const uint64_t start_scale = now_us();
             render_yuv_finish(shm->pixels[sidx], sh, sstride, sfmt, ic.aspect_16_9,
-                              ion_va[slot], &overlay, y_from, !staged_ok);
+                              ion_va[slot], &overlay, y_from, !staged_ok, 1);
             frame_scale = now_us() - start_scale;
             scale_us += frame_scale;
         } else {
