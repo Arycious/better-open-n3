@@ -92,6 +92,9 @@ typedef struct {
      * byte-identical to the decoder without them (test_cvbs_quality.c checks golden hashes). */
     uint8_t  weak_adapt;       /* 1: thresholds that follow the measured picture noise (ADAPTIVE motion test, grain filter, comb match) */
     uint8_t  chroma_smooth;    /* 1: HYBRID vertical chroma average on weak colour (burst-reference gated) + noise-power coring */
+    /* Called while the last strip of a field is drawn, each time more rows are final: field rows [0, rows) are. From
+     * any slice, one call at a time, all of them before cvbs_step returns. HYBRID without chroma_smooth; 0 = off. */
+    void   (*rows_done)(int rows);
 } cvbs_cfg_t;
 #define CVBS_EXP_FLAGS 1       /* cvbs_cfg_t has weak_adapt / chroma_smooth */
 

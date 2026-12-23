@@ -41,6 +41,7 @@
 #define SHM3_OVL_H        16u
 #define SHM3_FMT_UI       8u
 #define SHM3_FMT_YUV     16u
+#define SHM3_FLAG_TAIL   (1u << 21) /* the last strip's rows come while it is drawn (sdr/sdr_shm3.h) */
 #define SHM3_FMT_FIELD    1u
 #define SHM3_FMT_PARITY   2u
 #define PLANE_VIDEO0      4
@@ -604,6 +605,38 @@ static uint64_t try_prestage_yuv(const sdr_shm3_t *shm, int aspect_16_9, int max
     return dt;
 }
 
+/* Lowest output row that may be pre-staged when nothing is drawn over the picture. */
+static int prestage_rows(const sdr_shm3_t *shm)
+{
+    return shm->flags & SHM3_FLAG_TAIL ? DISP_H : PRESTAGE_ROWS;
+}
+
+/* SHM3_FLAG_TAIL: from the last quarter of a field on, stay here and scale each row as it comes, until the commit.
+ * A turn of the main loop for every few rows would take longer than the rows. Returns the time spent scaling. */
+#define TAIL_WAIT_US 6000u
+static uint64_t tail_follow(const sdr_shm3_t *shm, uint32_t commit, int aspect_16_9, int max_rows, uint8_t *dst, yuv_stage_t *st)
+{
+    uint64_t work = 0;
+    if (!st->gen || !(shm->flags & SHM3_FLAG_TAIL)) return 0;
+    const uint32_t gen = st->gen, slot = st->slot;
+    const sdr_shm3_slot_t *sl = &shm->slot[slot];
+    if (__atomic_load_n(&sl->rows_ready, __ATOMIC_ACQUIRE) * 4u < sl->h * 3u) return 0;
+    const uint64_t end = now_us() + TAIL_WAIT_US;
+    while (!g_stop) {
+        const uint32_t pub = __atomic_load_n(&shm->pub_seq, __ATOMIC_ACQUIRE);
+        if (__atomic_load_n(&shm->commit_seq, __ATOMIC_ACQUIRE) != commit) break;
+        const int before = st->done_y;
+        work += try_prestage_yuv(shm, aspect_16_9, max_rows, dst, st, gen, slot);
+        if (!st->gen) break;
+        if (st->done_y != before) continue;
+        const uint64_t now = now_us();
+        if (now >= end) break;
+        struct timespec ts = { 0, (long)(end - now) * 1000 };
+        syscall(SYS_futex, (uint32_t *)&shm->pub_seq, FUTEX_WAIT, pub, &ts, NULL, 0);
+    }
+    return work;
+}
+
 /* Output rows [y0, y1) of the YUV picture on the display thread and the NV12 helpers: three threads from 180
  * rows (Core 3 ~42 %, hot cache; Cores 2 and 1 ~29 % each), two from 120 (Core 3 ~62 %), else Core 3 alone.
  * Returns once every row is written. Every row is scaled on its own (cubic_render_rows), so the split changes
@@ -838,7 +871,7 @@ static int beam_send(const sdr_shm3_t *shm, uint32_t commit, yuv_stage_t *st, vo
         now = now_us();
         if (complete || now >= deadline) break;
         yuv_stage_t next = *st;
-        t->work += try_prestage_yuv(shm, st->aspect, PRESTAGE_ROWS, dst, &next, 0u, 0u);
+        t->work += try_prestage_yuv(shm, st->aspect, prestage_rows(shm), dst, &next, 0u, 0u);
         if (next.gen == st->gen && next.slot == st->slot) *st = next; /* else the commit came just now */
         now = now_us();
         if (now >= deadline) continue;
@@ -2289,8 +2322,11 @@ int main(int argc, char **argv)
             }
             prestage_us += try_prestage_yuv(shm, ic.aspect_16_9, early ? BEAM_CUT : ui_rows, ion_va[pending_slot], &staged,
                                             g_rc.surf >= 0 ? g_rc.gen : 0u, g_rc.slot);
+            if (!early && !g_race.on && !g_dl.cap)
+                prestage_us += tail_follow(shm, last_commit, ic.aspect_16_9, ui_rows, ion_va[pending_slot], &staged);
             if (early && staged.gen && staged.gen != beam.decided && staged.done_y == BEAM_CUT && staged.h == 240u && (staged.fmt & SHM3_FMT_FIELD)) {
                 sent = beam_send(shm, last_commit, &staged, disp_inst, plane, pending_slot, ion_va[pending_slot], &by_beam);
+                n3_lcd_trouble(beam.trouble);
                 prestage_us += by_beam.work;
                 if (sent) { pending_slot = -1; staged.gen = 0; staged.done_y = 0; }
                 if (sent < 0) { last_commit = cur_commit - 1u; continue; } /* show the newest complete field */
@@ -2404,7 +2440,7 @@ int main(int argc, char **argv)
                              staged.w == sw && staged.h == sh && staged.stride == sstride &&
                              staged.fmt == sfmt && staged.aspect == ic.aspect_16_9);
             live_overlay overlay = { .strip = { .canvas = work_canvas }, .ui = &ui };
-            ui_rows = overlay_first_row(ui.area, ui.areas, PRESTAGE_ROWS);
+            ui_rows = overlay_first_row(ui.area, ui.areas, prestage_rows(shm));
             if (staged_ok && staged.done_y - ui_rows > RESTAGE_MAX) staged_ok = 0;
             int y_from = staged_ok ? staged.done_y : 0;
             if (!staged_ok) restage_n++;

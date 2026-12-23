@@ -5,6 +5,7 @@
  *   cc -O2 test_cvbs.c cvbs.c cvbs_sync.c cvbs_line.c cvbs_field.c cvbs_yuv.c -lm -o test_cvbs && ./test_cvbs
  * On x86 the AArch64 kernels of cvbs_yuv.c also run here, on test_neon_shim.h, against their scalar references. */
 #include <math.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1437,6 +1438,72 @@ static void test_strips(void)
     g_tune_on = 0;
 }
 
+/* --- cfg.rows_done: the last strip's rows, given out while three threads draw it, are the finished ones, and the field's
+ * bytes do not change */
+static struct { const cvbs_t *d; int n_strips, on, rows, calls, back, fields, bad; uint8_t row[CVBS_H_MAX][CVBS_YUV_ROW]; } g_rd;
+typedef struct { cvbs_slice_fn fn; void *ctx; int i0, i1, sl; } rd_part_t;
+static void *rd_thread(void *p) { rd_part_t *t = p; t->fn(t->i0, t->i1, t->sl, t->ctx); return NULL; }
+static void rd_parfor(int n, cvbs_slice_fn fn, void *ctx)
+{
+    rd_part_t part[3];
+    pthread_t t[2];
+    for (int i = 0; i < 3; i++) part[i] = (rd_part_t){ fn, ctx, n * i / 3, n * (i + 1) / 3, i };
+    for (int i = 0; i < 2; i++) pthread_create(&t[i], NULL, rd_thread, &part[i + 1]);
+    rd_thread(&part[0]);
+    for (int i = 0; i < 2; i++) pthread_join(t[i], NULL);
+}
+static void rd_rows(int rows)
+{
+    g_rd.calls++;
+    if (rows <= g_rd.rows) g_rd.back++;
+    for (int y = g_rd.rows; g_rd.d && y < rows; y++)
+        memcpy(g_rd.row[y], (const uint8_t *)g_rd.d->fb + y * CVBS_YUV_ROW, CVBS_YUV_ROW);
+    g_rd.rows = rows;
+}
+static void rd_cfg(cvbs_cfg_t *c)
+{
+    c->ext_magic = CVBS_CFG_EXT_MAGIC;
+    c->n_strips = (uint8_t)g_rd.n_strips;
+    c->parfor = rd_parfor;
+    c->rows_done = g_rd.on ? rd_rows : NULL;
+}
+static void rd_field(const cvbs_t *d, int idx, void *ctx)
+{
+    hash_fields(d, idx, ctx);
+    const int from = g_rd.n_strips == CVBS_STRIPS_LOW && d->rows == 240 ? 216 : d->rows == 240 ? 192 : 216;
+    for (int y = from; g_rd.d && y < g_rd.rows; y++)
+        g_rd.bad += d->row_ok[y] != 1 || memcmp(g_rd.row[y], (const uint8_t *)d->fb + y * CVBS_YUV_ROW, CVBS_YUV_ROW) != 0;
+    g_rd.fields += g_rd.rows == d->rows;
+    g_rd.d = d;
+    g_rd.rows = 0;
+}
+static void test_rows_done(void)
+{
+    static const struct { int pal, strips; double cnr, holes; } C[] = {
+        { 0, 6, 18, 0 }, { 0, 6, 20, 21 }, { 0, 4, 20, 0 }, { 1, 4, 20, 0 } };
+    bars = BARS;
+    g_cfg_fix = rd_cfg;
+    for (unsigned i = 0; i < sizeof C / sizeof *C; i++) {
+        gen_t g = { std_of(C[i].pal), 15.36e6, C[i].cnr, 0.6, C[i].holes, 0 };
+        fhash_t h[2] = { { 0, 0 }, { 0, 0 } };
+        for (int on = 0; on < 2; on++) {
+            tune_base(CVBS_PRESET_HYBRID, CVBS_DEINT_BOB, CVBS_MODE_COLOR);
+            memset(&g_rd, 0, sizeof g_rd);
+            g_rd.n_strips = C[i].strips;
+            g_rd.on = on;
+            run(&g, (long)(0.25 * g.fs), rd_field, &h[on]);
+        }
+        printf("rows_done %s, %d strips, %.0f dB: %d calls, %d of %d fields whole\n", C[i].pal ? "PAL" : "NTSC", C[i].strips,
+               C[i].cnr, g_rd.calls, g_rd.fields, h[1].fields);
+        CHECK(h[0].fields > 7 && h[0].fields == h[1].fields && h[0].h == h[1].h, "rows_done changes the picture (case %u)", i);
+        CHECK(!g_rd.bad && !g_rd.back, "rows_done case %u: %d rows changed after they were given, %d calls without a new row", i, g_rd.bad, g_rd.back);
+        CHECK(C[i].holes > 0 ? g_rd.fields > 0 && g_rd.fields < h[1].fields : g_rd.fields >= h[1].fields - 1, "rows_done case %u: %d of %d fields whole",
+              i, g_rd.fields, h[1].fields);
+    }
+    g_cfg_fix = NULL;
+    g_tune_on = 0;
+}
+
 /* --- Low Latency on / off between two fields: no field lost, no new lock, colour and levels kept */
 #define SWAP_AT 9
 typedef struct { cvbs_cfg_t to; int at, n, unlocked, grey; uint32_t resets; uint64_t h[24];
@@ -1526,6 +1593,7 @@ static void test_phase1a(void)
     test_sharpness();
     test_gamma_pipeline();
     test_strips();
+    test_rows_done();
     bars = BARS;
 }
 

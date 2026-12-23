@@ -158,8 +158,9 @@ def test_di_us_times_every_native_render() -> None:
     timed = _function(DAEMON, "render_native_timed")
     assert "cvbs_render_native_rows(g_cv, dst, (int)SHM3_MAX_W, r0, r1);" in timed and "g_di_us_acc +=" in timed
     assert DAEMON.count("cvbs_render_native_rows(") == 1            # only there
-    assert DAEMON.count("render_native_timed(") == 3                # its definition and the two callers
+    assert DAEMON.count("render_native_timed(") == 4                # its definition and the three callers
     assert "render_native_timed(" in _function(DAEMON, "video_stage_rows")
+    assert "render_native_timed(" in _function(DAEMON, "video_tail_rows")
     assert "render_native_timed(" in _function(DAEMON, "render_live_video_band")
 
 

@@ -1347,6 +1347,10 @@ static int g_chroma_smooth = 0;       /* analog.cmd set-chroma-smooth 0|1 */
  * refitted per strip, sdr/cvbs/test_cvbs.c test_strips) and not live-benched since the parfor fix (§40.2).
  * exp_dec_cores12: decode thread + parfor helpers on Cores 1-2 (N3_DEC_CPUS_CORES12) instead of 0-2; parfor then
  * splits in two, never three (§11.5, §40.1). */
+/* Low Latency with NTSC: the rows of the last strip go to the renderer while the strip is drawn (cfg.rows_done), so it
+ * scales them meanwhile instead of after the commit. Same bytes. Off: the file no_tail_overlap, or set-tail-overlap 0. */
+#define PATH_NO_TAIL_OVERLAP   ODJI_DIR "/no_tail_overlap"
+static volatile u32 g_tail_overlap = 1u;
 #define PATH_EXP_STRIPS8       ODJI_DIR "/exp_strips8"
 #define PATH_EXP_DEC_CORES12   ODJI_DIR "/exp_dec_cores12"
 static int g_strips8       = 0;
@@ -1356,7 +1360,7 @@ static u32 g_dec_cpus      = N3_DEC_CPUS_DEFAULT;   /* CPU mask of the decode th
  * link reopens (pipe_epoch_fallback). */
 #define PATH_NO_PIPE_EPOCH ODJI_DIR "/no_pipe_epoch"
 static int g_pipe_epoch = 1;          /* analog.cmd set-pipe-epoch 0|1 */
-static u64 g_di_us_acc  = 0ULL;       /* decode worker only: cvbs_render_native_rows time since the last [perf] */
+static u64 g_di_us_acc  = 0ULL;       /* decode worker and its slices: cvbs_render_native_rows time since the last [perf] */
 
 static int clamp_int(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 /* Legacy renderers use ARGB. The YUV-capable renderer advertises support. */
@@ -1835,7 +1839,7 @@ static void native_geom(int *rows, int *frame_h, unsigned *fmt)
 }
 
 /* cvbs_render_native_rows, timed: the deinterlace (weave / adaptive / ELA / bob) and copy of finished field rows
- * into the SHM3 slot. Summed into g_di_us_acc for the [perf] line (di_us, per field). Decode worker only. */
+ * into the SHM3 slot. Summed into g_di_us_acc for the [perf] line (di_us, per field). Decode worker, or one of its slices at a time (video_tail_rows). */
 static void render_native_timed(u32 *dst, int r0, int r1)
 {
     const u64 t0 = now_us();
@@ -1869,6 +1873,18 @@ static void video_stage_rows(int field_rows_done)
         g_stage_rows = (u32)ready;
         shm3_stage(g_stage_slot, g_stage_rows);
     }
+}
+
+/* cfg.rows_done: more rows of the open field, during its last strip. On a decode thread, one call at a time; the
+ * commit, after the step, sends what is left. */
+static void video_tail_rows(int field_rows_done)
+{
+    if (!g_stage_open || g_stage_vsc != g_field_seq || !g_shm) return;
+    const int ready = cvbs_native_rows_ready(g_cv, field_rows_done);
+    if (ready <= (int)g_stage_rows || ready > (int)g_stage_total) return;
+    render_native_timed(g_shm->pixels[g_stage_slot], (int)g_stage_rows, ready);
+    g_stage_rows = (u32)ready;
+    shm3_stage(g_stage_slot, g_stage_rows);
 }
 
 /* FM-demodulated analog static over columns [x0..x1) of rows [y0..y1) (black outside). */
@@ -2130,6 +2146,7 @@ static void render_live_video_band(u32 freq_mhz, const char *band_lbl, u32 ch_nu
      *   bits 16..17: hud_side (0=OFF, 1=RIGHT, 2=LEFT)
      *   bit 18    : field ended on natural schedule
      *   bit 19    : bit 18 is meaningful
+     *   bit 21    : SHM3_FLAG_TAIL
      *   bit 20    : sync pulses arrive on time. hsync_score only counts concealed rows, and
      *               without a transmitter none are concealed: it stays at 100 */
     int std_ntsc = cvbs_ok ? (cvbs_stats(g_cv)->std == CVBS_NTSC) : (g_locked_ntsc ? 1 : 0);
@@ -2148,6 +2165,7 @@ static void render_live_video_band(u32 freq_mhz, const char *band_lbl, u32 ch_nu
                  (((u32)hud_side   & 3u) << 16) |
                  ((cvbs_ok && g_on_time_ref) ? (1u << 18) : 0u) |
                  (1u << 19) |
+                 (std_ntsc && __atomic_load_n(&g_low_latency, __ATOMIC_RELAXED) && __atomic_load_n(&g_tail_overlap, __ATOMIC_RELAXED) ? SHM3_FLAG_TAIL : 0u) |
                  (__atomic_load_n(&g_st_on_time, __ATOMIC_RELAXED) >= 50u ? (1u << 20) : 0u);
     u32 dvr_clamp = (dvr_sec > 8191ULL) ? 8191u : (u32)dvr_sec;
     u32 ch_m1     = (ch_num >= 1u && ch_num <= 8u) ? (ch_num - 1u) : 0u;
@@ -4631,6 +4649,7 @@ static void demod_ensure_config(u32 vmode, int reset_demod, u32 ant_sel, int low
     c.n_strips   = g_strips8 ? CVBS_STRIPS_MAX : low_latency && g_locked_ntsc ? CVBS_STRIPS_LOW : CVBS_STRIPS;
     c.weak_adapt    = (u8)(g_weak_adapt ? 1 : 0);
     c.chroma_smooth = !low_latency && g_chroma_smooth;
+    c.rows_done     = low_latency && g_locked_ntsc && __atomic_load_n(&g_tail_overlap, __ATOMIC_RELAXED) ? video_tail_rows : NULL;
     if (reset_demod || !g_cv_inited || g_cv_fs != want_fs) {
         cvbs_init(g_cv, &c);
         g_cv_inited = 1;
@@ -5392,6 +5411,8 @@ int c_main(int argc, char **argv)
     if (g_chroma_smooth) out_str("[sdr] " PATH_EXP_CHROMA_SMOOTH ": vertical chroma smoothing and coring on\n");
     /* Bench opt-ins (before the decode threads start: they read g_dec_cpus once). */
     g_strips8 = path_exists(PATH_EXP_STRIPS8) ? 1 : 0;
+    g_tail_overlap = path_exists(PATH_NO_TAIL_OVERLAP) ? 0u : 1u;
+    if (!g_tail_overlap) out_str("[sdr] " PATH_NO_TAIL_OVERLAP ": last strip sent whole\n");
     g_dec_cpus = path_exists(PATH_EXP_DEC_CORES12) ? N3_DEC_CPUS_CORES12 : N3_DEC_CPUS_DEFAULT;
     if (g_strips8) out_str("[sdr] " PATH_EXP_STRIPS8 ": 8 decoder strips per field\n");
     if (g_dec_cpus != N3_DEC_CPUS_DEFAULT) out_str("[sdr] " PATH_EXP_DEC_CORES12 ": decode threads on Cores 1-2, parfor in two\n");
@@ -5955,6 +5976,8 @@ int c_main(int argc, char **argv)
                             g_dcfit = (parse_dec(line + 10) != 0) ? 1u : 0u;   /* next stream request */
                         } else if (starts_with(line, "set-bw5-v2 ")) {
                             g_bw5_v2 = (parse_dec(line + 11) != 0) ? 1u : 0u;  /* next stream request, 20 MHz only */
+                        } else if (starts_with(line, "set-tail-overlap ")) {
+                            __atomic_store_n(&g_tail_overlap, parse_dec(line + 17) != 0 ? 1u : 0u, __ATOMIC_RELAXED);
                         } else if (starts_with(line, "set-pa-prearm ")) {
                             g_pa_prearm = (parse_dec(line + 14) != 0) ? 1u : 0u;  /* next first tune, DUAL 10 MHz only */
                         } else if (starts_with(line, "set-ntsc-vflip ")) {

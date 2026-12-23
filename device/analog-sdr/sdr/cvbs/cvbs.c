@@ -27,6 +27,7 @@ static void apply_cfg(cvbs_t *d, const cvbs_cfg_t *c)
         k->despike = k->mono_comb = k->sharpness = k->n_strips = 0;
         k->contrast = k->brightness = k->gamma = 0;
         k->weak_adapt = k->chroma_smooth = 0;
+        k->rows_done = 0;
     }
     k->despike = k->despike != 0;
     k->mono_comb = k->mono_comb != 0;
@@ -460,6 +461,9 @@ typedef struct {
     cvbs_t *d; const cvbs_view_t *v; int64_t lam_first; int r0;
     int gqy, gqc;                    /* weak_adapt grain filter scale (cvbs_grain_q), fixed per field: once per strip */
     const cvbs_cs_job_t *cs;         /* chroma_smooth of this strip, run in the render slices, 0 = off */
+    /* render_live_slice: rows not taken yet, rows handed over, one hands over at a time, rows drawn */
+    int rows, next, given, busy;
+    uint8_t drawn[CVBS_H_MAX / CVBS_STRIPS];
 } strip_job_t;
 
 static void load_slice(int i0, int i1, int sl, void *ctx)
@@ -520,6 +524,37 @@ static void render_slice(int i0, int i1, int sl, void *ctx)
         if (j->cs && i > i0) cvbs_cs_stage(d, j->cs, j->r0 + i0, j->r0 + i1, r - 1);   /* row r - 1's neighbours final */
     }
     if (j->cs && i1 > i0) cvbs_cs_stage(d, j->cs, j->r0 + i0, j->r0 + i1, j->r0 + i1 - 1);
+}
+
+/* Rows [r0 + given ..) that are drawn without a gap go to cfg.rows_done. A thread that finds another one here leaves
+ * its row to it: that one looks again after it has let go. A lost row stays undrawn, so nothing after it goes out. */
+static void hand_over(strip_job_t *j)
+{
+    for (;;) {
+        const int given = __atomic_load_n(&j->given, __ATOMIC_SEQ_CST);
+        int n = given;
+        while (n < j->rows && __atomic_load_n(&j->drawn[n], __ATOMIC_SEQ_CST)) n++;
+        if (n == given || __atomic_exchange_n(&j->busy, 1, __ATOMIC_SEQ_CST)) return;
+        if (n > j->given) {
+            j->d->cfg.rows_done(j->r0 + n);
+            __atomic_store_n(&j->given, n, __ATOMIC_SEQ_CST);
+        }
+        __atomic_store_n(&j->busy, 0, __ATOMIC_SEQ_CST);
+    }
+}
+
+/* The last strip with cfg.rows_done: the threads take its rows in order, one at a time, instead of a third each, so the
+ * rows are finished from the top down and the display can scale them meanwhile. The bytes are those of render_slice. */
+static void render_live_slice(int i0, int i1, int sl, void *ctx)
+{
+    strip_job_t *j = (strip_job_t *)ctx;
+    (void)i0; (void)i1;
+    for (int i; (i = __atomic_fetch_add(&j->next, 1, __ATOMIC_RELAXED)) < j->rows;) {
+        render_slice(i, i + 1, sl, ctx);
+        if (j->d->row_ok[j->r0 + i] != 1) continue;
+        __atomic_store_n(&j->drawn[i], 1, __ATOMIC_SEQ_CST);
+        hand_over(j);
+    }
 }
 
 static void run_slices(cvbs_t *d, int n, cvbs_slice_fn fn, void *ctx)
@@ -727,7 +762,7 @@ void cvbs_vsync_check(cvbs_t *d, const cvbs_view_t *v)
 static void render_tracked_strip(cvbs_t *d, const cvbs_view_t *v, int r0, int r1, int cd)
 {
     /* render: load the strip's lines (parallel), burst PLL per row (sequential), rows (parallel) */
-    strip_job_t job = { d, v, row_lam(d, r0) - cd, r0, 256, 256, 0 };
+    strip_job_t job = { d, v, row_lam(d, r0) - cd, r0, 256, 256, 0, r1 - r0, 0, 0, 0, { 0 } };
     cvbs_cs_job_t csj;
     PROF_T(tl);
     cvbs_line_grid(d);
@@ -761,7 +796,8 @@ static void render_tracked_strip(cvbs_t *d, const cvbs_view_t *v, int r0, int r1
     }
     if (d->grain_prev && (d->wa & WA_GRAIN)) cvbs_grain_q(d, &job.gqy, &job.gqc);
     if (d->cs && d->yuv) { cvbs_cs_begin(d, r0, r1, &csj); job.cs = &csj; }   /* chroma_smooth in the render slices */
-    run_slices(d, r1 - r0, render_slice, &job);
+    const int live = d->cfg.rows_done && d->yuv && !job.cs && r1 == d->rows && r1 - r0 <= (int)sizeof job.drawn;
+    run_slices(d, r1 - r0, live ? render_live_slice : render_slice, &job);
     if (job.cs) cvbs_cs_finish(d, &csj);
     PROF_ADD(4, tr);
 }
