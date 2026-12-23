@@ -3,6 +3,7 @@
 #ifndef N3_LCD_PHASE_H
 #define N3_LCD_PHASE_H
 #include <math.h>
+#include <sched.h>
 #include <sys/ioctl.h>
 #include <sys/prctl.h>
 #include <sys/wait.h>
@@ -28,11 +29,20 @@ _Static_assert(sizeof(n3_lcd_req) == 0x420, "N3 display timing ioctl size");
  * before it, and 1 % of the pushes come 1 ms later than the mean. */
 #define N3_LCD_PHASE_MIN 2000.0
 #define N3_LCD_PHASE_MAX 6000.0
+#define N3_LCD_TARGET 13200.0 /* the same time before the change to 59.94 Hz, which takes about 9.5 ms off it */
+/* Beam (n3_beam.h) counts from the end of the field instead: complete frames are pushed 3.3 ms after it, and Beam
+ * sends the upper rows 3.1 ms before it. Below 1 ms the lower rows run out of time in the slowest fields. */
+#define N3_LCD_BEAM_MIN 1000.0
+#define N3_LCD_BEAM_MAX 7500.0
+#define N3_LCD_BEAM_TARGET 12000.0
+#define N3_LCD_SETTLE_US 700000u /* n3_lcd_angle looks 600 ms back: only VSYNCs of the new timing */
+#define N3_LCD_FINISH_US 40000u  /* longer than Beam needs to finish the field it sent early */
 typedef struct {
     uint64_t push[N3_LCD_SAMPLES], vsync[N3_LCD_SAMPLES];
     uint32_t put_index, vs_index;
-    uint64_t good, quiet_until;
+    uint64_t good, quiet_until, beam_since; /* beam_since: locked at the phase for Beam, 0: not so now */
     int stop, owned; /* owned: the LCD may be off its stock timing */
+    int beam;        /* the phase wanted: 1 for Beam */
 } n3_lcd_shared;
 
 static n3_lcd_shared *n3_lcd;
@@ -44,6 +54,24 @@ static void n3_lcd_stamp(uint64_t *samples, uint32_t *index, uint64_t stamp)
     __atomic_store_n(&samples[slot], stamp, __ATOMIC_RELEASE);
 }
 
+/* The HAL's callback thread starts with the core and priority of the renderer (3, FIFO 20) and waits while that
+ * draws: with the menu open every VSYNC was stamped 2.7-5.3 ms late. One step above, for Beam: 0.1 ms at most. */
+#define N3_LCD_CALLBACK_FIFO 21
+static void n3_lcd_callback_priority(int beam)
+{
+    static int raised, policy;
+    static struct sched_param before;
+    if (beam == raised) return;
+    const struct sched_param above = { .sched_priority = N3_LCD_CALLBACK_FIFO };
+    if (beam) {
+        policy = sched_getscheduler(0);
+        (void)sched_getparam(0, &before);
+    }
+    if (sched_setscheduler(0, beam ? SCHED_FIFO : policy, beam ? &above : &before))
+        fprintf(stderr, "LCDPHASE callback priority unchanged\n");
+    raised = beam;
+}
+
 static int n3_lcd_vsync(void *dev, void *event, void *user)
 {
     (void)dev; (void)event; (void)user;
@@ -53,6 +81,7 @@ static int n3_lcd_vsync(void *dev, void *event, void *user)
     last = at;
     if (n3_lcd && __atomic_load_n(&n3_lcd->good, __ATOMIC_RELAXED))
         n3_lcd_stamp(n3_lcd->vsync, &n3_lcd->vs_index, at);
+    if (n3_lcd) n3_lcd_callback_priority(__atomic_load_n(&n3_lcd->beam, __ATOMIC_RELAXED));
     return 0;
 }
 
@@ -66,6 +95,7 @@ static int n3_lcd_matches(int fd, const n3_lcd_req *expected)
 static int n3_lcd_apply(int fd, const n3_lcd_req *expected)
 {
     n3_lcd_req request = *expected;
+    if (__atomic_exchange_n(&n3_lcd->beam_since, 0, __ATOMIC_ACQ_REL)) usleep(N3_LCD_FINISH_US);
     __atomic_store_n(&n3_lcd->quiet_until, now_us() + N3_LCD_QUIET_US, __ATOMIC_RELEASE);
     int rc = ioctl(fd, 0xc4204423UL, &request);
     usleep(60000);
@@ -87,6 +117,14 @@ static int n3_lcd_angle(const uint64_t *samples, uint64_t at, double period, dou
     if (count < 20 || hypot(x, y) < 0.86 * count) return 0;
     *angle = atan2(y, x);
     return 1;
+}
+
+/* The last VSYNC up to at, 0 if unknown. From the pace of the last 600 ms: single callbacks are over 1 ms off. */
+static uint64_t n3_lcd_last_vsync(uint64_t at)
+{
+    double a;
+    if (!n3_lcd || !n3_lcd_angle(n3_lcd->vsync, at, N3_LCD_NTSC_US, &a)) return 0;
+    return at - (uint64_t)fmod(N3_LCD_NTSC_US - a * N3_LCD_NTSC_US / N3_LCD_TAU, N3_LCD_NTSC_US);
 }
 
 static int n3_lcd_live(pid_t owner)
@@ -132,10 +170,22 @@ static void n3_lcd_control(pid_t owner)
     if (n3_lcd_matches(fd, &tuned)) /* a session that was killed left it behind */
         fprintf(stderr, "LCDPHASE %s left by an earlier session\n", n3_lcd_apply(fd, &stock) ? "restored 60 Hz" : "restore failed");
 
-    int owned = 0, hits = 0;
+    int owned = 0, hits = 0, beam = 0;
     uint64_t next = now_us(), stable_since = 0, drift_since = 0, locked_at = 0;
     while (n3_lcd_live(owner)) {
         uint64_t at = now_us(), good = __atomic_load_n(&n3_lcd->good, __ATOMIC_ACQUIRE);
+        const int wanted = __atomic_load_n(&n3_lcd->beam, __ATOMIC_ACQUIRE);
+        if (beam != wanted) {
+            if (owned) {
+                if (!n3_lcd_apply(fd, &stock)) break;
+                fprintf(stderr, "LCDPHASE restored 60 Hz (another phase wanted)\n");
+                n3_lcd_own(owned = 0);
+            }
+            beam = wanted;
+            hits = 0;
+            drift_since = 0;
+            next = at + 1000000u;
+        }
         const int signal_state = n3_lcd_signal(good, at, owned);
         if (signal_state < 2) {
             stable_since = drift_since = 0;
@@ -154,7 +204,7 @@ static void n3_lcd_control(pid_t owner)
                 const double period = owned ? N3_LCD_NTSC_US : N3_LCD_STOCK_US;
                 double phase = fmod(period + (v - p) * period / N3_LCD_TAU, period);
                 if (owned) {
-                    if (phase < N3_LCD_PHASE_MIN || phase > N3_LCD_PHASE_MAX) {
+                    if (phase < (beam ? N3_LCD_BEAM_MIN : N3_LCD_PHASE_MIN) || phase > (beam ? N3_LCD_BEAM_MAX : N3_LCD_PHASE_MAX)) {
                         if (!drift_since) drift_since = at;
                     } else {
                         drift_since = 0;
@@ -167,7 +217,7 @@ static void n3_lcd_control(pid_t owner)
                         next = at + 1000000u;
                     }
                 } else {
-                    hits = fabs(phase - 13200.0) < 400.0 ? hits + 1 : 0;
+                    hits = fabs(phase - (beam ? N3_LCD_BEAM_TARGET : N3_LCD_TARGET)) < 400.0 ? hits + 1 : 0;
                     if (hits >= 2 && n3_lcd_live(owner) &&
                         __atomic_load_n(&n3_lcd->good, __ATOMIC_ACQUIRE)) {
                         if (!n3_lcd_matches(fd, &stock)) {
@@ -177,7 +227,8 @@ static void n3_lcd_control(pid_t owner)
                         locked_at = at;
                         n3_lcd_own(owned = 1); /* Restore even if the change succeeded but readback failed. */
                         if (!n3_lcd_apply(fd, &tuned)) break;
-                        fprintf(stderr, "LCDPHASE locked 59.94006 Hz (prior phase %.0f us)\n", phase);
+                        fprintf(stderr, "LCDPHASE locked 59.94006 Hz%s (prior phase %.0f us)\n", beam ? " for Beam" : "", phase);
+                        if (beam) __atomic_store_n(&n3_lcd->beam_since, now_us(), __ATOMIC_RELEASE);
                         next = at + 1000000u;
                     }
                 }
@@ -220,10 +271,26 @@ static int n3_lcd_quiet(void)
     return n3_lcd && now_us() < __atomic_load_n(&n3_lcd->quiet_until, __ATOMIC_ACQUIRE);
 }
 
-static void n3_lcd_submitted(uint64_t stamp)
+/* The phase for Beam or for complete frames. Another one costs two timing changes, so with the LCD already
+ * adjusted it waits until the menu is closed: the setting may still be on its way to the next value. */
+static void n3_lcd_want_beam(int beam, int menu_open)
+{
+    if (n3_lcd && !(menu_open && __atomic_load_n(&n3_lcd->owned, __ATOMIC_ACQUIRE)))
+        __atomic_store_n(&n3_lcd->beam, beam, __ATOMIC_RELEASE);
+}
+
+/* 1 while the LCD runs at the phase for Beam and its VSYNCs are known. */
+static int n3_lcd_beam_ready(uint64_t at)
+{
+    const uint64_t since = n3_lcd ? __atomic_load_n(&n3_lcd->beam_since, __ATOMIC_ACQUIRE) : 0;
+    return since && at > since && at - since > N3_LCD_SETTLE_US;
+}
+
+/* A field on its way to the LCD: when it was pushed and when it ended. */
+static void n3_lcd_submitted(uint64_t pushed, uint64_t ended)
 {
     if (n3_lcd && __atomic_load_n(&n3_lcd->good, __ATOMIC_RELAXED))
-        n3_lcd_stamp(n3_lcd->push, &n3_lcd->put_index, stamp);
+        n3_lcd_stamp(n3_lcd->push, &n3_lcd->put_index, __atomic_load_n(&n3_lcd->beam, __ATOMIC_ACQUIRE) ? ended : pushed);
 }
 
 static void n3_lcd_stop(void)

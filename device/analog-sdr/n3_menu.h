@@ -22,11 +22,13 @@ typedef enum { ACT_NONE, ACT_TUNE, ACT_SCAN, ACT_LEAVE, ACT_RECORD, ACT_SET,
 /* Antenna setting, in the order the menu steps through. DUAL combines ANT2+ANT3; QUAD combines all 4 chains and
  * is the default. The receiver runs QUAD as DUAL with radio hooks that lack 4-antenna support, and on one antenna
  * at 20 MHz; the setting itself is kept, so 10 MHz brings QUAD back (s2_sdr_daemon_n3.c ant_in_use). */
+/* Low Latency Mode: Off, Standard, Ultra in the menu. ULTRA also sends the upper rows of a field before the lower ones are decoded (n3_beam.h). */
+enum { LOW_LATENCY_OFF, LOW_LATENCY_STANDARD, LOW_LATENCY_ULTRA, LOW_LATENCY_MODES };
 enum { ANT_AUTO, ANT_2, ANT_3, ANT_DUAL, ANT_QUAD, ANT_MODES, ANT_DEFAULT = ANT_QUAD };
 typedef struct { menu_act_t act; menu_setting_t set; int delta, band, ch; } menu_action;
 typedef struct {
-    menu_page_t page; int row, col;
-    int low_latency;   /* the selected tile on the page */
+    menu_page_t page; int row, col;   /* the selected tile on the page */
+    int low_latency;                  /* LOW_LATENCY_* */
     int band, ch;                     /* channel page cursor, 0-based, R F E B A */
     int cur_band, cur_ch;             /* tuned channel; cur_band -1: not in the grid */
     int stick, quick;                 /* quick: channel page opened by a joystick push; 2: moved since */

@@ -381,7 +381,7 @@ static const char *ui_help(int tile, const char *value, int recording)
     case SET_BW: return UI_IS("On") ? "Can be easier to see when weak" : "Full colour";
     case SET_STANDARD:
         return UI_IS("NTSC") ? "Always NTSC" : UI_IS("PAL") ? "Always PAL" : "Finds NTSC or PAL by itself";
-    case SET_LOW_LATENCY: return "Faster video with BOB scaling";
+    case SET_LOW_LATENCY: return UI_IS("Ultra") ? "Fastest, tearing might occur" : "Faster video with BOB scaling";
     case SET_SATURATION: return "Adjusts colour saturation";
     case SET_STATUS_LINE: return "Shows signal and battery readings";
     case SET_DESPIKE: return "Removes white noise streaks";

@@ -799,6 +799,62 @@ static int next_surface(uint32_t frames)
     _exit(1);
 }
 
+#include "n3_beam.h"
+static beam_state beam;
+
+/* 1 while the newest surface is on the LCD and none waits behind it: every other one came back. */
+static int beam_queue_free(void)
+{
+    int held = 0;
+    for (int i = 0; i < NBUFS; ++i) held += __atomic_load_n(&push_us[i], __ATOMIC_ACQUIRE) != 0;
+    return held == 1;
+}
+
+typedef struct { uint64_t seen, finished, work; } beam_times; /* the end of the field seen, its rows drawn, drawing time */
+
+/* Send the surface with only the rows above the cut, then draw the others while the LCD scans. commit: the last
+ * complete field. 0: not sent; 1: sent and complete; -1: sent, but the field did not come in time. */
+static int beam_send(const sdr_shm3_t *shm, uint32_t commit, yuv_stage_t *st, void *inst, int8_t plane,
+                     int slot, uint8_t *dst, beam_times *t)
+{
+    uint64_t deadline, now = now_us();
+    if (beam_decide(&beam, st->gen, now, n3_lcd_last_vsync(now), beam_queue_free(), &deadline) != BEAM_GO ||
+        __atomic_load_n(&shm->commit_seq, __ATOMIC_ACQUIRE) != commit) return 0;
+    const uint64_t sent = now;
+    if (disp_push_counted(inst, plane, desc[slot])) _exit(1);
+    beam_sent(&beam, st->gen);
+
+    int complete = 0;
+    for (;;) {
+        const uint32_t pub = __atomic_load_n(&shm->pub_seq, __ATOMIC_ACQUIRE);
+        complete = __atomic_load_n(&shm->commit_seq, __ATOMIC_ACQUIRE) != commit;
+        now = now_us();
+        if (complete || now >= deadline) break;
+        yuv_stage_t next = *st;
+        t->work += try_prestage_yuv(shm, st->aspect, PRESTAGE_ROWS, dst, &next, 0u, 0u);
+        if (next.gen == st->gen && next.slot == st->slot) *st = next; /* else the commit came just now */
+        now = now_us();
+        if (now >= deadline) continue;
+        struct timespec ts = { 0, (long)(deadline - now) * 1000 };
+        syscall(SYS_futex, (uint32_t *)&shm->pub_seq, FUTEX_WAIT, pub, &ts, NULL, 0);
+    }
+    const sdr_shm3_slot_t *sl = &shm->slot[st->slot];
+    const int draw = complete && now < deadline && __atomic_load_n(&push_us[slot], __ATOMIC_ACQUIRE) &&
+        __atomic_load_n(&shm->active_slot, __ATOMIC_ACQUIRE) % SHM3_NSLOTS == st->slot &&
+        __atomic_load_n(&sl->gen, __ATOMIC_ACQUIRE) == st->gen && sl->h == st->h && sl->fmt == st->fmt;
+    if (draw) { /* on this core alone: the helpers can be held up */
+        const int par = !!(st->fmt & SHM3_FMT_PARITY);
+        cubic_setup(&yuv_geom[par], (int)st->h, st->aspect, 1, par);
+        cubic_render_rows(&yuv_geom[par], &yuv_cache, (const uint8_t *)shm->pixels[st->slot], (int)(2u * st->stride),
+                          dst, DISP_STRIDE, st->done_y, DISP_H, NULL, NULL);
+    }
+    cubic_cache_reset(&yuv_cache);
+    t->seen = now;
+    t->finished = now_us();
+    beam_done(&beam, sent, t->seen, t->finished, deadline, draw);
+    return draw ? 1 : -1;
+}
+
 /* Draw SMPTE color bars + animated moving bar for --synth-test */
 static void render_synth_frame(uint32_t *canvas, uint32_t frame)
 {
@@ -1053,6 +1109,8 @@ static int race_replaced(const sdr_shm3_t *shm, uint32_t last_commit)
     return b != g_rc.slot || __atomic_load_n(&shm->slot[b].gen, __ATOMIC_ACQUIRE) != g_rc.gen;
 }
 
+static int race_held;   /* Low Latency Mode times its own pushes: exp_race waits until it is off */
+
 /* Push surf now if the race rule allows it for the next edge that can still show it; decided at the last
  * moment for each edge (its decide point), so the newest rows count. Sets g_rc.wake_us to the next point. */
 static void race_decide(void *inst, int8_t plane, int surf, uint64_t now)
@@ -1060,7 +1118,7 @@ static void race_decide(void *inst, int8_t plane, int surf, uint64_t now)
     uint64_t last;
     uint32_t per;
     g_rc.wake_us = 0;
-    if (!g_race.on || g_dl.cap || surf < 0 || g_rc.surf >= 0 || g_rc.strip_on || g_rc.gen == 0u ||
+    if (!g_race.on || race_held || n3_lcd_quiet() || g_dl.cap || surf < 0 || g_rc.surf >= 0 || g_rc.strip_on || g_rc.gen == 0u ||
         g_rc.cur.n == 0u || g_rc.field_us == 0u || !vsync_grid(now, &last, &per))
         return;
     const uint64_t lead = (uint64_t)g_race.latch_us + N3_RACE_DECIDE_US;
@@ -1447,7 +1505,8 @@ static void load_and_apply_analog_conf(input_ctl_t *ic, int cli_band_set, int cl
         } else if (strcmp(k, "aspect169") == 0) {
             ic->aspect_16_9 = atoi(v) ? 1 : 0;
         } else if (strcmp(k, "low_latency") == 0) {
-            ic->menu.low_latency = atoi(v) != 0;
+            const int mode = atoi(v);
+            ic->menu.low_latency = mode >= 0 && mode < LOW_LATENCY_MODES ? mode : LOW_LATENCY_STANDARD;
         } else if (strcmp(k, "osd") == 0) {
             ic->show_osd = atoi(v) ? 1 : 0;
         } else if (strcmp(k, "dvr_mode") == 0) {
@@ -1498,7 +1557,7 @@ static void load_and_apply_analog_conf(input_ctl_t *ic, int cli_band_set, int cl
              ic->preset, ic->auto_level,
              k_ant_cmds[ic->ant_mode],
              ic->vsign_pos,
-             ic->aspect_16_9 ? "set-aspect 16:9\n" : "set-aspect 4:3\n", ic->saturation, ic->menu.low_latency);
+             ic->aspect_16_9 ? "set-aspect 16:9\n" : "set-aspect 4:3\n", ic->saturation, !!ic->menu.low_latency);
     send_analog_cmd(ic->cmd_path, cmd);
     send_picture_tuning(ic);
     fprintf(stderr, "n3_analog_disp: %s %s (std=%d fast=%d preset=%d ant=%s vsign=%d)\n",
@@ -1531,7 +1590,7 @@ static void apply_setting(input_ctl_t *ic, menu_setting_t set, int delta)
         send_analog_cmd(ic->cmd_path, cmd);
         break;
     case SET_LOW_LATENCY:
-        ic->menu.low_latency = !ic->menu.low_latency;
+        ic->menu.low_latency = (ic->menu.low_latency + LOW_LATENCY_MODES + delta) % LOW_LATENCY_MODES;
         send_analog_cmd(ic->cmd_path, ic->menu.low_latency ? "set-low-latency 1\n" : "set-low-latency 0\n");
         break;
     case SET_STATUS_LINE:
@@ -1736,6 +1795,15 @@ static void input_poll(input_ctl_t *ic)
     }
 }
 
+/* The receiver's own line at the top has something to show. */
+static int strip_visible(const uint32_t *strip)
+{
+    uint32x4_t alpha = vdupq_n_u32(0);
+    for (unsigned i = 0; strip && i < SHM3_OVL_W * SHM3_OVL_H; i += 4)
+        alpha = vorrq_u32(alpha, vld1q_u32(strip + i));
+    return vmaxvq_u32(alpha) >> 24 != 0;
+}
+
 /* A scan step may wait 4 s for the radio, and its card is redrawn every second step. */
 #define SCAN_STEP_US 9000000ULL
 
@@ -1783,7 +1851,7 @@ static ui_view ui_now(input_ctl_t *ic, const sdr_shm3_t *shm, uint64_t frame_age
         .searching = scanning ? shm->freq_mhz : 0,
         .rec_s = worker ? (int)((now - started) / 1000000u)
                : shm->hud_meta & (1u << 10) ? (int)((shm->hud_meta >> 11) & 0x1fffu) : -1,
-        .status_line = ic->show_osd && !ic->menu.low_latency && !searching,
+        .status_line = ic->show_osd && !menu_low_latency_locked(&ic->menu, SET_STATUS_LINE) && !searching,
         .notice = notice, .notice_bad = notice && dvr_notice_bad,
         .clip_name = { n_clips > 0 ? names[0] : NULL, n_clips > 1 ? names[1] : NULL, n_clips > 2 ? names[2] : NULL },
         .clip_pick = clip_pick, .clip_note = clip_note,
@@ -1798,8 +1866,8 @@ static ui_view ui_now(input_ctl_t *ic, const sdr_shm3_t *shm, uint64_t frame_age
         .value = {
             [SET_ASPECT] = ic->aspect_16_9 ? "16:9" : "4:3", [SET_SATURATION] = sat,
             [SET_BW] = ic->fast_bw ? "On" : "Off", [SET_STANDARD] = std[ic->std_mode],
-            [SET_STATUS_LINE] = ic->show_osd && !ic->menu.low_latency ? "On" : "Off", [SET_FORMAT] = fmt[dvr_mode],
-            [SET_LOW_LATENCY] = ic->menu.low_latency ? "On" : "Off",
+            [SET_STATUS_LINE] = ic->show_osd && !menu_low_latency_locked(&ic->menu, SET_STATUS_LINE) ? "On" : "Off", [SET_FORMAT] = fmt[dvr_mode],
+            [SET_LOW_LATENCY] = ic->menu.low_latency == LOW_LATENCY_ULTRA ? "Ultra" : ic->menu.low_latency ? "Standard" : "Off",
             [SET_DECODER] = ic->preset || ic->menu.low_latency ? "Hybrid" : "Quality", [SET_AUTOLEVEL] = ic->auto_level ? "On" : "Off",
             [SET_ANTENNA] = ant[ic->ant_mode], [SET_VSIGN] = ic->vsign_pos ? "+1" : "-1",
             [SET_BRIGHTNESS] = bright, [SET_CONTRAST] = contr, [SET_GAMMA] = gam,
@@ -2102,6 +2170,7 @@ int main(int argc, char **argv)
     memset(&staged, 0, sizeof staged);
     int ui_rows = PRESTAGE_ROWS; /* display rows above the menu and HUD of the last frame */
     int live_low_latency = -1;
+    int picture_only = 0; /* the last frame had no menu, message or card: only then Beam may run */
     channel_set_grid(&ic, ic.band_idx, ic.ch_idx, now_us());
     ic.live = 1;
     exp_disp_latest_update();
@@ -2114,14 +2183,17 @@ int main(int argc, char **argv)
         ic.scanning = shm->mode == 2u && now_us() - last_frame_us < SCAN_STEP_US;
         input_poll(&ic);
         if (g_stop) break;
-        if (live_low_latency != ic.menu.low_latency) {
-            live_low_latency = ic.menu.low_latency;
+        const int beam_on = ic.menu.low_latency == LOW_LATENCY_ULTRA;
+        n3_lcd_want_beam(beam_on, ic.menu.page != MP_CLOSED);
+        if (live_low_latency != !!ic.menu.low_latency) {
+            live_low_latency = !!ic.menu.low_latency;
             n3_lcd_enable(0);
             for (int par = 0; par < 2; ++par) {
                 yuv_geom[par].hlinear = yuv_geom[par].vlinear = live_low_latency;
                 yuv_geom[par].height = 0; /* regenerate the taps for the same input dimensions */
             }
             staged.gen = 0;
+            race_held = live_low_latency;
         }
         if (was_playing && !playing) {
             t_report = now_us();
@@ -2184,17 +2256,29 @@ int main(int argc, char **argv)
         }
         if (pending_slot < 0) pending_slot = next_surface(surf_seq++);
         uint32_t cur_commit = __atomic_load_n(&shm->commit_seq, __ATOMIC_ACQUIRE);
+        int sent = 0; /* this field by Beam (beam_send) */
+        beam_times by_beam = {0};
         if (cur_commit == last_commit) {
             uint32_t cur_pub = __atomic_load_n(&shm->pub_seq, __ATOMIC_ACQUIRE);
             const uint64_t pre0 = prestage_us;
+            /* Recording does not matter here: both formats copy the receiver's complete field, never this surface. */
+            const int early = beam_on && picture_only && ic.menu.page == MP_CLOSED && !ic.scanning && !g_dl.cap && g_rc.surf < 0 &&
+                              shm->mode == 1u && shm->hsync_score >= 90 && n3_lcd_beam_ready(now_us()) &&
+                              beam.decided != __atomic_load_n(&shm->slot[__atomic_load_n(&shm->build_slot, __ATOMIC_ACQUIRE) % SHM3_NSLOTS].gen, __ATOMIC_ACQUIRE);
             if (race_replaced(shm, last_commit)) {   /* exp_race: the raced field was dropped before its commit */
                 if (pending_slot == g_rc.surf) pending_slot = next_surface(surf_seq++);
                 g_rc.surf = -1;
                 g_rc.aborts++;
                 staged.gen = 0; staged.done_y = 0;
             }
-            prestage_us += try_prestage_yuv(shm, ic.aspect_16_9, ui_rows, ion_va[pending_slot], &staged,
+            prestage_us += try_prestage_yuv(shm, ic.aspect_16_9, early ? BEAM_CUT : ui_rows, ion_va[pending_slot], &staged,
                                             g_rc.surf >= 0 ? g_rc.gen : 0u, g_rc.slot);
+            if (early && staged.gen && staged.gen != beam.decided && staged.done_y == BEAM_CUT && staged.h == 240u && (staged.fmt & SHM3_FMT_FIELD)) {
+                sent = beam_send(shm, last_commit, &staged, disp_inst, plane, pending_slot, ion_va[pending_slot], &by_beam);
+                prestage_us += by_beam.work;
+                if (sent) { pending_slot = -1; staged.gen = 0; staged.done_y = 0; }
+                if (sent < 0) { last_commit = cur_commit - 1u; continue; } /* show the newest complete field */
+            }
             pre_since += prestage_us - pre0;
             if (g_race.on) {
                 const uint64_t tn = now_us();
@@ -2205,7 +2289,7 @@ int main(int argc, char **argv)
             if (cur_commit == last_commit &&
                 __atomic_load_n(&shm->pub_seq, __ATOMIC_ACQUIRE) == cur_pub) {
                 struct timespec ts = { 0, 40000000 }; /* 40 ms */
-                if (g_rc.wake_us) {   /* exp_race: wake at the next decide point as well */
+                if (g_race.on && g_rc.wake_us) {   /* exp_race: wake at the next decide point as well */
                     const uint64_t tn = now_us();
                     const uint64_t w = g_rc.wake_us > tn ? g_rc.wake_us - tn : 0u;
                     if (w < 40000u) ts.tv_nsec = (long)(w * 1000u);
@@ -2250,6 +2334,7 @@ int main(int argc, char **argv)
         last_commit = cur_commit;
         if (shm->magic != SDR_SHM3_MAGIC) { staged.gen = 0; staged.done_y = 0; continue; }
         last_frame_us = now_us();
+        if (sent) last_frame_us = by_beam.seen;
         uint32_t sidx = __atomic_load_n(&shm->active_slot, __ATOMIC_ACQUIRE) % SHM3_NSLOTS;
         const sdr_shm3_slot_t *sl = &shm->slot[sidx];
         uint32_t sgen = __atomic_load_n(&sl->gen, __ATOMIC_ACQUIRE);
@@ -2262,9 +2347,27 @@ int main(int argc, char **argv)
             continue;
         }
 
+        const int lcd_field = live_low_latency && shm->mode == 1 && shm->hsync_score >= 90 &&
+                              (sfmt & SHM3_FMT_FIELD) && sh == 240u;
+        if (beam_on) beam_field(&beam, sgen, lcd_field, sts, last_frame_us);
         const ui_view view = ui_now(&ic, shm, 0, now_us());
         /* The receiver's strip holds its own recording time; the HUD shows that already. */
         const uint32_t *strip = (shm->hud_meta & (1u << 10)) ? NULL : shm->ovl;
+        uint64_t start_blit = now_us(), frame_scale = 0;
+        ui_draw(&ui, &view);
+        picture_only = beam_on && !ui.areas && !strip_visible(strip);
+        if (sent) { /* on the LCD already */
+            if (lcd_field) { n3_lcd_enable(1); n3_lcd_submitted(0, sts); }
+            const uint64_t tail = by_beam.finished - by_beam.seen;
+            scale_us += tail;
+            blit_us += tail;
+            if (tail > blit_max) blit_max = tail;
+            if (tail + pre_since > work_max) work_max = tail + pre_since;
+            pre_since = 0;
+            n3_lat_add(&g_lat, sts, by_beam.finished);
+            frames++;
+            goto report;
+        }
         int slot = pending_slot;
         pending_slot = -1;
         /* the staged rows are this field's (same build slot and generation) */
@@ -2278,8 +2381,6 @@ int main(int argc, char **argv)
             slot = next_surface(surf_seq++);
         }
         g_rc.strip_on = 1;   /* exp_race: only after a YUV frame without the receiver's strip */
-        uint64_t start_blit = now_us(), frame_scale = 0;
-        ui_draw(&ui, &view);
         if (sfmt & SHM3_FMT_YUV) {
             if (sw != CANVAS_W) _exit(1);
             int staged_ok = (staged.gen != 0u && staged.gen == sgen && staged.slot == sidx &&
@@ -2290,10 +2391,7 @@ int main(int argc, char **argv)
             if (staged_ok && staged.done_y - ui_rows > RESTAGE_MAX) staged_ok = 0;
             int y_from = staged_ok ? staged.done_y : 0;
             if (!staged_ok) restage_n++;
-            uint32x4_t alpha = vdupq_n_u32(0);
-            for (unsigned i = 0; strip && i < SHM3_OVL_W * SHM3_OVL_H; i += 4)
-                alpha = vorrq_u32(alpha, vld1q_u32(strip + i));
-            if (vmaxvq_u32(alpha) >> 24) {
+            if (strip_visible(strip)) {
                 memcpy(work_canvas, strip, SHM3_OVL_W * SHM3_OVL_H * sizeof *work_canvas);
                 overlay.strip.rect[overlay.strip.count++] = (overlay_rect){0, SHM3_OVL_H, 0, SHM3_OVL_W};
             }
@@ -2349,12 +2447,14 @@ int main(int argc, char **argv)
                 pending_slot = slot;
                 continue;
             }
-            const int lcd_field = live_low_latency && shm->mode == 1 && shm->hsync_score >= 90 &&
-                                  (sfmt & SHM3_FMT_FIELD) && sh == 240u;
+            if (beam_on && beam_skip(&beam, sgen)) {
+                pending_slot = slot;   /* never pushed: the next field is drawn into the same surface */
+                continue;
+            }
             if (lcd_field) n3_lcd_enable(1);
             uint64_t lcd_submit = now_us();
             rc = disp_push(disp_inst, plane, desc[slot]);
-            if (!rc && lcd_field) n3_lcd_submitted(lcd_submit);
+            if (!rc && lcd_field) n3_lcd_submitted(lcd_submit, sts);
             if (rc) {
                 fprintf(stderr, "VIDEO0 NV12 push failed ret=%d\n", rc);
                 _exit(1);
@@ -2364,6 +2464,7 @@ int main(int argc, char **argv)
         n3_lat_add(&g_lat, sts, now_us());
         frames++;
 
+report:;
         uint64_t now = now_us();
         if (duration_sec > 0 && (now - t_start) >= (uint64_t)duration_sec * 1000000ULL) break;
         if (now - t_report >= 2000000ULL) {
@@ -2415,6 +2516,11 @@ int main(int argc, char **argv)
                     rec_min == UINT64_MAX ? 0u : (unsigned)rec_min, (unsigned)lat50, (unsigned)lat95,
                     (unsigned)restage_n, dl, vs);
             restage_n = 0;
+            if (beam_on)
+                fprintf(stderr, "beam: early=%u/%u wait=%u phase=%u margin=%u queue=%u late=%u ahead_us=%u margin_min_us=%u\n", beam.fields, nrep,
+                        beam.count[BEAM_WAIT], beam.count[BEAM_PHASE], beam.count[BEAM_MARGIN], beam.count[BEAM_QUEUE], beam.count[BEAM_LATE],
+                        beam.fields ? (unsigned)(beam.early_sum / beam.fields) : 0u, (unsigned)beam.margin_min);
+            beam_report_reset(&beam);
             exp_disp_latest_update();
             exp_vsync_update();
             t_report = now;

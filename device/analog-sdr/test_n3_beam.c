@@ -1,0 +1,240 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* n3_beam.h: when a field goes to VIDEO0 early, and what brings complete frames back. On Linux also the VSYNC
+ * grid of n3_lcd_phase.h that it relies on. Built and run by tests/test_analog_native.py (suite beam). */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "n3_beam.h"
+
+/* Always evaluated (side effects inside), also under -DNDEBUG. */
+#define CHECK(c) do { if (!(c)) { fprintf(stderr, "%s:%d: CHECK(%s) failed\n", __FILE__, __LINE__, #c); exit(1); } } while (0)
+
+/* Field n ends 11.5 ms after a VSYNC, is decoded 2.1 ms later, and its upper rows are ready 3.1 ms before its end. */
+#define T0 100000000ull
+static uint64_t vsync_at(uint32_t n) { return T0 + n * 16683ull; }
+static uint64_t field_end(uint32_t n) { return vsync_at(n) + 11500; }
+
+static void complete(beam_state *b, uint32_t n) { beam_field(b, n, 1, field_end(n), field_end(n) + 2100); }
+
+/* Field n up to the LCD; returns why it was not sent early. */
+static beam_reason step(beam_state *b, uint32_t n, uint64_t vs, int queue_free)
+{
+    uint64_t deadline;
+    const uint64_t now = field_end(n) - 3100;
+    const beam_reason r = beam_decide(b, n, now, vs, queue_free, &deadline);
+    if (r == BEAM_GO) {
+        CHECK(deadline > field_end(n) + 2100 && deadline < vs + 16683 + 8088);
+        beam_sent(b, n);
+        beam_done(b, now, field_end(n) + 2100, field_end(n) + 3300, deadline, 1);
+    }
+    complete(b, n);
+    return r;
+}
+
+/* A steady signal until Beam runs; returns the next field. */
+static uint32_t started(beam_state *b)
+{
+    memset(b, 0, sizeof *b);
+    uint32_t n = 1;
+    while (step(b, n, vsync_at(n), 1) != BEAM_GO) { CHECK(n < 20); n++; }
+    return n + 1;
+}
+
+static void test_entry(void)
+{
+    beam_state b;
+    uint32_t n = started(&b);
+    CHECK(n == 1 + 1 + BEAM_HEALTHY + BEAM_STABLE);   /* the first field starts the clock */
+    for (; n < 500; n++) CHECK(step(&b, n, vsync_at(n), 1) == BEAM_GO);
+    CHECK(b.fields == 500 - 1 - BEAM_HEALTHY - BEAM_STABLE && !b.count[BEAM_LATE] && b.margin_min > 5000);
+    CHECK(b.early_sum / b.fields == 6400);
+    beam_report_reset(&b);
+    CHECK(!b.fields && !b.count[BEAM_WAIT] && step(&b, n, vsync_at(n), 1) == BEAM_GO);
+}
+
+/* The samples of two antennas come in 1 ms steps: fields 14.8 and 18.6 ms apart keep Beam, 14.2 ms does not. */
+static void test_arrival(void)
+{
+    beam_state b;
+    uint32_t n = started(&b);
+    for (int k = 0; k < 200; k++, n++) {
+        const uint64_t end = field_end(n) + (k % 2) * 1900 - 950;
+        uint64_t deadline;
+        CHECK(beam_decide(&b, n, end - 3100, vsync_at(n), 1, &deadline) == BEAM_GO && deadline > end + 2100 + 1200);
+        beam_sent(&b, n);
+        beam_done(&b, end - 3100, end + 2100, end + 3300, deadline, 1);
+        beam_field(&b, n, 1, end, end + 2100);
+    }
+    CHECK(!b.count[BEAM_LATE]);
+    beam_field(&b, n, 1, b.end + 14200, b.end + 14200 + 2100);
+    CHECK(step(&b, n + 1, vsync_at(n + 1), 1) == BEAM_WAIT);
+}
+
+/* After any doubt: complete frames for BEAM_PAUSE fields, the last BEAM_STABLE of them good. */
+static void test_fallback(void)
+{
+    beam_state b;
+    uint32_t n = started(&b);
+    CHECK(step(&b, n, 0, 1) == BEAM_PHASE);                      /* the LCD's pace is unknown */
+    for (int i = 1; i < BEAM_PAUSE; i++) CHECK(step(&b, n + i, vsync_at(n + i), 1) == BEAM_WAIT);
+    CHECK(step(&b, n + BEAM_PAUSE, vsync_at(n + BEAM_PAUSE), 1) == BEAM_GO);
+
+    n = started(&b);                                             /* the pause is over, but the last field was bad */
+    CHECK(step(&b, n, 0, 1) == BEAM_PHASE);
+    for (int i = 1; i < BEAM_PAUSE; i++) (void)step(&b, n + i, i == BEAM_PAUSE - 1 ? 0 : vsync_at(n + i), 1);
+    n += BEAM_PAUSE;
+    for (int i = 1; i < BEAM_STABLE; i++, n++) CHECK(step(&b, n, vsync_at(n), 1) == BEAM_WAIT);
+    CHECK(step(&b, n, vsync_at(n), 1) == BEAM_GO);
+
+    n = started(&b);                                             /* late in the refresh, and decoding got slower */
+    b.ready_peak = 2600;
+    CHECK(step(&b, n, vsync_at(n) - 7000, 1) == BEAM_MARGIN);
+    n = started(&b);                                             /* a push this late can miss its VSYNC */
+    CHECK(step(&b, n, field_end(n) - 3100 - (BEAM_PERIOD_US - BEAM_LATCH_US), 1) == BEAM_PHASE);
+    n = started(&b);                                             /* drawing got slow */
+    b.draw_peak = 20000;
+    CHECK(step(&b, n, vsync_at(n), 1) == BEAM_MARGIN);
+
+    /* A field that never came, and one drawn too late: a second of complete frames. */
+    for (int drawn = 0; drawn < 2; drawn++) {
+        uint64_t deadline;
+        n = started(&b);
+        const uint64_t now = field_end(n) - 3100;
+        CHECK(beam_decide(&b, n, now, vsync_at(n), 1, &deadline) == BEAM_GO);
+        beam_sent(&b, n);
+        beam_done(&b, now, deadline - 10, deadline + 1000, deadline, drawn);
+        CHECK(b.count[BEAM_LATE] == 1);
+        complete(&b, n);
+        uint32_t k = n + 1;
+        while (step(&b, k, vsync_at(k), 1) != BEAM_GO) { CHECK(k < n + 80); k++; }
+        CHECK(k - n >= 60);
+    }
+
+    /* A weak field, a missing one, and one that came at another time each start the clock again. */
+    for (int kind = 0; kind < 3; kind++) {
+        n = started(&b);
+        if (kind == 0) beam_field(&b, n, 0, field_end(n), field_end(n) + 2100);
+        if (kind == 2) beam_field(&b, n, 1, field_end(n) + 2100, field_end(n) + 4200);
+        CHECK(step(&b, n + 1, vsync_at(n + 1), 1) == BEAM_WAIT);
+        CHECK(b.healthy <= 1);
+    }
+}
+
+/* The receiver starts again and counts its fields from 1: a pause of its last run does not hold for the new one. */
+static void test_restart(void)
+{
+    beam_state b;
+    uint32_t n = started(&b);
+    for (; n < 5000; n++) CHECK(step(&b, n, vsync_at(n), 1) == BEAM_GO);
+    CHECK(step(&b, n, 0, 1) == BEAM_PHASE);
+    uint32_t k = 1;
+    for (;; k++) {
+        const uint64_t end = field_end(n + 200 + k), vs = vsync_at(n + 200 + k);
+        uint64_t deadline;
+        if (beam_decide(&b, k, end - 3100, vs, 1, &deadline) == BEAM_GO) break;
+        beam_field(&b, k, 1, end, end + 2100);
+        CHECK(k < 20);
+    }
+    CHECK(k == 1 + BEAM_HEALTHY + BEAM_STABLE);
+}
+
+/* Complete frames one refresh late never leave room: the 8th is left out, then the 16th after it, and so on. */
+static void test_queue(void)
+{
+    beam_state b;
+    memset(&b, 0, sizeof b);
+    uint32_t n = 1, first = 0, out[4] = { 0 };
+    int k = 0;
+    for (; n < 80; n++) {
+        const beam_reason r = step(&b, n, vsync_at(n), 0);
+        CHECK(r == BEAM_WAIT || r == BEAM_QUEUE);
+        if (r == BEAM_QUEUE && !first) first = n;
+        if (beam_skip(&b, n)) out[k++] = n;
+    }
+    CHECK(k == 3 && out[0] == first + 7 && out[1] == first + 23 && out[2] == first + 55);
+
+    /* With the queue empty after the field left out, the next one goes early and the count starts again. */
+    memset(&b, 0, sizeof b);
+    for (n = 1; step(&b, n, vsync_at(n), 0), !beam_skip(&b, n); n++) CHECK(n < 40);
+    CHECK(step(&b, n + 1, vsync_at(n + 1), 1) == BEAM_GO && !b.need && !b.blocked);
+
+    /* Frames shown because of a menu or a message are never left out. */
+    CHECK(!beam_skip(&b, n + 2) && !beam_skip(&b, 0));
+    /* A Beam field that arrived one refresh late: complete frames until the queue is empty. */
+    n = started(&b);
+    CHECK(step(&b, n, vsync_at(n), 0) == BEAM_QUEUE && step(&b, n + 1, vsync_at(n + 1), 1) == BEAM_WAIT);
+}
+
+#ifdef __linux__
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/mman.h>
+#include <time.h>
+#include <unistd.h>
+static uint64_t fake_now;
+static uint64_t now_us(void) { return fake_now; }
+#include "n3_lcd_phase.h"
+
+/* The VSYNC callbacks as the N3 gives them: now and then one is stamped over 1 ms off. */
+static void test_vsync_grid(void)
+{
+    static n3_lcd_shared s;
+    CHECK(!n3_lcd_last_vsync(T0));                               /* no watcher */
+    n3_lcd = &s;
+    CHECK(!n3_lcd_last_vsync(T0));                               /* no VSYNC yet */
+    beam_state b;
+    memset(&b, 0, sizeof b);
+    uint32_t sent = 0, n = 1;
+    for (; n < 600; n++) {
+        n3_lcd_stamp(s.vsync, &s.vs_index, vsync_at(n) - (n % 4 ? 0 : 1600));   /* as injected on the N3 */
+        const uint64_t at = field_end(n) - 3100, vs = n3_lcd_last_vsync(at);
+        if (n > 40) CHECK(vs > vsync_at(n) - 700 && vs < vsync_at(n) + 300);
+        sent += step(&b, n, vs, 1) == BEAM_GO;
+        if (n == 60) sent = 0;
+    }
+    CHECK(sent == 599 - 60);
+    CHECK(!n3_lcd_last_vsync(vsync_at(n) + 700000));             /* the callbacks stopped */
+
+    /* Around a timing change: not until only VSYNCs of the new timing count, and a change withdraws it. */
+    CHECK(!n3_lcd_beam_ready(T0));
+    s.beam_since = T0;
+    CHECK(!n3_lcd_beam_ready(T0 + 600000) && n3_lcd_beam_ready(T0 + N3_LCD_SETTLE_US + 1));
+    n3_lcd_req r = { 0 };
+    fake_now = T0 + 5000000;
+    (void)n3_lcd_apply(-1, &r);
+    CHECK(!n3_lcd_beam_ready(fake_now) && n3_lcd_quiet());
+
+    /* The phase asked for changes at once at 60 Hz, and only with the menu closed at 59.94 Hz. */
+    n3_lcd_want_beam(1, 1);
+    CHECK(s.beam == 1);
+    s.owned = 1;
+    n3_lcd_want_beam(0, 1);
+    CHECK(s.beam == 1);
+    n3_lcd_want_beam(0, 0);
+    CHECK(s.beam == 0);
+    s.good = 1;
+    s.put_index = 0;
+    n3_lcd_submitted(5, 7);
+    s.beam = 1;
+    n3_lcd_submitted(5, 7);
+    CHECK(s.push[0] == 5 && s.push[1] == 7);
+}
+#endif
+
+int main(void)
+{
+    test_entry();
+    test_arrival();
+    test_fallback();
+    test_restart();
+    test_queue();
+#ifdef __linux__
+    test_vsync_grid();
+#endif
+    puts("beam: ok");
+    return 0;
+}

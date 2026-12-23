@@ -1324,6 +1324,13 @@ static void draw_help(void)
     v.value[SET_STATUS_LINE] = "Off";
     draw_checked(&v, r);
     CHECK(drew("Locked by Low Latency Mode") && drew("Status") && drew("Off"));
+    v = view(MP_MORE);
+    g_m.row = 3;
+    g_m.col = 1;
+    g_m.low_latency = LOW_LATENCY_ULTRA;
+    v.value[SET_LOW_LATENCY] = "Ultra";
+    draw_checked(&v, r);
+    CHECK(drew("Ultra") && drew("Fastest, tearing might occur"));
     CHECK(!strcmp(ui_help(SET_FORMAT, "AVI", 1), "Stop recording first"));
     CHECK(!strcmp(ui_help(SET_FORMAT, "AVI", 0), "Bigger files, simple format"));
     CHECK(!strcmp(ui_help(SET_ANTENNA, "Quad", 0), "Joins all 4 antenna inputs"));

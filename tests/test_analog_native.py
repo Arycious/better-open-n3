@@ -206,7 +206,7 @@ def test_analog_scripts_match() -> None:
         assert (ROOT.parent / "prebuilt" / "analog" / script.name).read_bytes() == data
 
 
-@pytest.mark.parametrize("suite", ["cvbs", "cvbs_quality", "gain", "agc", "dcf", "lk_load", "scale_yuv", "dvr_mjpeg", "n3_media", "n3_dvr", "ring_snap", "s2_rate", "gain_map", "scan_slot", "overlay_yuv", "video0_rx", "lat_stats", "bw5_v2", "cmd_reader", "mem_guard", "iq_pipeline", "vsync"])
+@pytest.mark.parametrize("suite", ["cvbs", "cvbs_quality", "gain", "agc", "dcf", "lk_load", "scale_yuv", "dvr_mjpeg", "n3_media", "n3_dvr", "ring_snap", "s2_rate", "gain_map", "scan_slot", "overlay_yuv", "video0_rx", "lat_stats", "beam", "bw5_v2", "cmd_reader", "mem_guard", "iq_pipeline", "vsync"])
 def test_native_replay(tmp_path: Path, suite: str) -> None:
     compiler = shutil.which("gcc") or shutil.which("cc")
     if not compiler:
@@ -247,6 +247,8 @@ def test_native_replay(tmp_path: Path, suite: str) -> None:
         sources = [ROOT.parent / "video0-rx" / "test_video0_rx.c"]
     elif suite == "lat_stats":  # lat_us= percentiles and the exp_disp_latest queue rule of the renderer
         sources = [ROOT / "test_n3_lat_stats.c"]
+    elif suite == "beam":  # which fields the renderer sends before they are complete (n3_beam.h)
+        sources = [ROOT / "test_n3_beam.c"]
     elif suite == "bw5_v2":  # opt-in 20 MHz read-loop rules of s2_ap_hook.c (s2_bw5_v2.h)
         sources = [ROOT / "test_bw5_v2.c"]
     elif suite == "cmd_reader":  # analog.cmd journal reader (sdr_command_reader.h)
