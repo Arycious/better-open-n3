@@ -290,6 +290,8 @@ static inline int n3_dji_tap_status_wants_frames(const char *buf)
 
 #if defined(N3_DJI_TAP_ENABLE_HOOK)
 
+#include "n3_o4_grap_osd.h"
+
 typedef int (*n3_push_frame_fn_t)(void *, int8_t, void *);
 typedef int (*n3_ion_map_fn_t)(void *, void **);
 
@@ -509,6 +511,26 @@ int duss_hal_display_push_frame(void *h, int8_t plane, void *desc)
 {
     n3_push_frame_fn_t next = GUARD_NEXT(stock_push_frame, "duss_hal_display_push_frame");
     if (!next) return -1;
+
+    /* Live DJI O4 Custom OSD Overlay on GRAP0 (dji_glasses only, plane 5 — never touches VIDEO0!) */
+    if (plane == 5 && desc &&
+        __atomic_load_n(&dji_tap_role, __ATOMIC_RELAXED) != 2 &&
+        __atomic_load_n(&g_n3_o4_osd.enabled, __ATOMIC_RELAXED)) {
+        if (pthread_mutex_trylock(&g_tap_lock) == 0) {
+            void *omem   = n3_tap_desc_ptr(desc, 0x20);
+            uint32_t ow  = n3_tap_desc_u32(desc, 0x38);
+            uint32_t oh  = n3_tap_desc_u32(desc, 0x3c);
+            uint32_t os  = n3_tap_desc_u32(desc, 0x40);
+            uint32_t oo  = n3_tap_desc_u32(desc, 0x44);
+            if (omem && ow == 1920u && oh == 1080u && os >= 1920u * 4u && os <= 1920u * 8u) {
+                uint64_t tnow = n3_tap_mono_us();
+                uint8_t *ova = (uint8_t *)n3_dji_tap_map_ion(omem, tnow);
+                if (ova) n3_o4_draw_grap0_overlay(ova + oo, ow, oh, os, tnow);
+            }
+            pthread_mutex_unlock(&g_tap_lock);
+        }
+    }
+
     int rc = next(h, plane, desc);
 
     /* Fast path: single relaxed load — 0.00 ms overhead when no phone is watching */

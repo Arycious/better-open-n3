@@ -363,8 +363,11 @@ static void *guard_loop(void *unused) {
         }
         int cur_active = active;
         pthread_mutex_unlock(&ui_lock);
-        if (!(tap_tick++ % 3))
-            n3_dji_tap_poll_want(!cur_active && !want && access(PATH_NO_MENU, F_OK) != 0);
+        if (!(tap_tick++ % 3)) {
+            int allow_o4 = !cur_active && !want && access(PATH_NO_MENU, F_OK) != 0;
+            n3_dji_tap_poll_want(allow_o4);
+            n3_o4_osd_bg_poll(allow_o4);
+        }
         usleep(cur_active ? 50000 : 100000);
     }
     return NULL;

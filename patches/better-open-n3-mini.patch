@@ -320,7 +320,7 @@ index cbd5cab..518ce21 100644
          avc_close(f, &wr.original);
          avc_status(0, "error:thread");
 diff --git a/device/analog-sdr/n3_guard.h b/device/analog-sdr/n3_guard.h
-index 60e42cc..1eb2b4e 100644
+index 60e42cc..4cffe5a 100644
 --- a/device/analog-sdr/n3_guard.h
 +++ b/device/analog-sdr/n3_guard.h
 @@ -289,7 +289,10 @@ static int lease_want(int lock_state, time_t age, const char *token, unsigned lo
@@ -351,15 +351,18 @@ index 60e42cc..1eb2b4e 100644
              }
          }
          if (active && !(tick++ % 10)) {
-@@ -357,8 +361,11 @@ static void *guard_loop(void *unused) {
+@@ -357,8 +361,14 @@ static void *guard_loop(void *unused) {
                      rename(ACK ".tmp", ACK);
              }
          }
 +        int cur_active = active;
          pthread_mutex_unlock(&ui_lock);
 -        usleep(active ? 50000 : 100000);
-+        if (!(tap_tick++ % 3))
-+            n3_dji_tap_poll_want(!cur_active && !want && access(PATH_NO_MENU, F_OK) != 0);
++        if (!(tap_tick++ % 3)) {
++            int allow_o4 = !cur_active && !want && access(PATH_NO_MENU, F_OK) != 0;
++            n3_dji_tap_poll_want(allow_o4);
++            n3_o4_osd_bg_poll(allow_o4);
++        }
 +        usleep(cur_active ? 50000 : 100000);
      }
      return NULL;
