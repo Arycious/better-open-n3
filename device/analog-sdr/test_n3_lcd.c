@@ -29,6 +29,12 @@ static uint64_t now_us(void) { return sim_now; }
 static int sim_usleep(useconds_t us);
 static int sim_ioctl(int fd, unsigned long what, void *arg);
 static pid_t sim_getppid(void);
+static void *sim_mmap(void *at, size_t size, int prot, int flags, int fd, long offset);
+static int sim_munmap(void *at, size_t size) { (void)at; (void)size; return 0; }
+static uint32_t sim_read(volatile uint32_t *p);
+static void sim_write(volatile uint32_t *p, uint32_t v);
+#define N3_REGS_READ(p) sim_read(p)
+#define N3_REGS_WRITE(p, v) sim_write(p, v)
 /* A /proc of our own, and what the watcher asks of the threads in it. */
 static char proc_root[64];
 static struct { pid_t tid; int policy, priority; } asked[32];
@@ -52,6 +58,8 @@ static int sim_sched(pid_t tid, int policy, const struct sched_param *param)
     return 0;
 }
 static void (*sim_signal(int sig, void (*handler)(int)))(int) { (void)sig; return handler; }
+#define mmap sim_mmap
+#define munmap sim_munmap
 #define usleep sim_usleep
 #define ioctl sim_ioctl
 #define getppid sim_getppid
@@ -61,6 +69,8 @@ static void (*sim_signal(int sig, void (*handler)(int)))(int) { (void)sig; retur
 #define signal sim_signal
 #define sched_setscheduler sim_sched
 #include "n3_lcd_phase.h"
+#undef mmap
+#undef munmap
 #undef usleep
 #undef ioctl
 #undef getppid
@@ -76,7 +86,18 @@ static void (*sim_signal(int sig, void (*handler)(int)))(int) { (void)sig; retur
 typedef struct { int mode, field; double phase; int channel; } sim_input;
 static struct {
     n3_lcd_shared shm;
-    uint32_t timing[13];
+    uint32_t timing[13], driver[13]; /* what the LCD runs with, what the driver believes */
+    uint32_t lcdc[1024], dsi[1024];  /* the controller's words, for n3_lcd_regs.h */
+    unsigned direct, resets;         /* changes made there, resets of the panel's link */
+    int failing;                     /* the link asks for pixels that are not there */
+    int slipping;                    /* it does so once in every frame */
+    double slip_seen;                /* the frame whose error was read */
+    uint64_t slip_since, slipped;    /* and how long that lasted, the longest */
+    uint64_t back_at;                /* the last change to another timing than stock */
+    uint64_t turned_on;              /* when the last change was made */
+    uint64_t fails_at, reinit_at;    /* the link fails by itself; the driver starts the display again */
+    uint64_t stale_from, stale_to;   /* the driver does not clear the status word */
+    double longest;                  /* between two VSYNCs */
     double vsync, field, last_vsync; /* the next of each, us */
     unsigned changes;
     uint64_t end, dead_at;        /* the renderer asks the watcher to stop, or is killed */
@@ -88,6 +109,7 @@ static struct {
 static double sim_period(void) { return (double)sim.timing[4] * sim.timing[9] / 148.5; }
 static const double sim_field_us = 1001000.0 / 60.0;
 
+static void reload(void);
 static void sim_run(uint64_t until)
 {
     while (sim_now < until) {
@@ -95,8 +117,11 @@ static void sim_run(uint64_t until)
         if (next > (double)until) { sim_now = until; break; }
         if (next > (double)sim_now) sim_now = (uint64_t)next;
         const int alive = !sim.dead_at || sim_now < sim.dead_at;
+        if (sim.fails_at && sim_now >= sim.fails_at) { sim.failing = 1; sim.fails_at = 0; }
+        if (sim.reinit_at && sim_now >= sim.reinit_at) { sim.reinit_at = 0; memcpy(sim.timing, sim.driver, sizeof sim.timing); reload(); }
         if (sim.vsync <= sim.field) {
             if (alive) n3_lcd_vsync(NULL, NULL, NULL);
+            if (sim.last_vsync && sim.vsync - sim.last_vsync > sim.longest) sim.longest = sim.vsync - sim.last_vsync;
             sim.last_vsync = sim.vsync;
             sim.vsync += sim_period();
         } else {
@@ -125,15 +150,98 @@ static void sim_run(uint64_t until)
         }
     }
 }
+static int with_regs;           /* the goggles let us at the controller */
+static unsigned fail_every;     /* every n-th change leaves the link failing */
+static unsigned slip_every;     /* every n-th change leaves the link with an error in every frame */
+static int stubborn, hopeless;  /* a reset of the link does not help; nor does the driver */
+static void load_words(void)
+{
+    const int k = n3_regs_known(sim.timing[4], sim.timing[9]);
+    CHECK(k >= 0);
+    sim.lcdc[0] = 1;
+    for (int i = 0; i < 5; ++i) sim.lcdc[n3_regs_lcdc_at[i] / 4] = n3_regs_timings[k].lcdc[i];
+    sim.dsi[0] = 0x3134312a;
+    sim.dsi[1] = 1;
+    sim.dsi[N3_DSI_ERROR_IRQ / 4] = 0x181fff;
+    for (int i = 0; i < 2; ++i) sim.dsi[n3_regs_dsi_at[i] / 4] = n3_regs_timings[k].dsi[i];
+}
+static void reload(void) { load_words(); }
+static void *sim_mmap(void *at, size_t size, int prot, int flags, int fd, long offset)
+{
+    (void)at; (void)size; (void)prot; (void)flags;
+    if (!with_regs || fd != 1000) return MAP_FAILED;
+    CHECK(offset == N3_REGS_LCDC || offset == N3_REGS_DSI);
+    return offset == N3_REGS_LCDC ? sim.lcdc : sim.dsi;
+}
+static int in_gap(void) { return sim.vsync - (double)sim_now <= 250; }
+static uint32_t sim_read(volatile uint32_t *p)
+{
+    if (p == &sim.lcdc[N3_LCDC_STATUS / 4]) {
+        sim_run(sim_now + 1);
+        const double left = sim.vsync - (double)sim_now;
+        if (sim_now >= sim.stale_from && sim_now < sim.stale_to) return 0x384;
+        return left <= 250 ? 0x384 : left <= 1170 ? 8 : 3;
+    }
+    if (p == &sim.dsi[N3_DSI_ERROR / 4]) {
+        if (sim.failing) return 0x80000;
+        if (!sim.slipping || sim.dsi[N3_DSI_ERROR_IRQ / 4] & N3_DSI_UNDERFLOW) return 0; /* the driver's interrupt clears it at once */
+        const int fresh = sim.slip_seen != sim.vsync;
+        sim.slip_seen = sim.vsync;
+        return fresh ? 0x80000 : 0;
+    }
+    return *p;
+}
+static void sim_write(volatile uint32_t *p, uint32_t v)
+{
+    const uint32_t was = *p;
+    *p = v;
+    if (p == &sim.dsi[N3_DSI_ERROR_IRQ / 4]) return;
+    /* nothing is touched while a picture is on its way: 31 empty lines follow the start of a frame */
+    CHECK(in_gap());
+    if (p == &sim.dsi[N3_DSI_POWER / 4] && v && !was) {
+        CHECK(!sim.turned_on || sim_now - sim.turned_on > 5000); /* in the gap of a change the panel goes black */
+        sim.resets++;
+        if (!stubborn) sim.failing = 0;
+        if (!stubborn && sim.slipping) {
+            sim.slipping = 0;
+            if (sim_now - sim.slip_since > sim.slipped) sim.slipped = sim_now - sim.slip_since;
+        }
+    }
+    if (p != sim.lcdc || !v || was) return;
+    /* turned on again: the controller takes the new timing and starts a frame */
+    CHECK(sim.lcdc[N3_LCDC_COMMIT / 4] == 1);
+    int k = -1;
+    for (int t = 0; t < N3_REGS_TIMINGS; ++t) {
+        int same = 1;
+        for (int i = 0; i < 5; ++i) same &= sim.lcdc[n3_regs_lcdc_at[i] / 4] == n3_regs_timings[t].lcdc[i];
+        for (int i = 0; i < 2; ++i) same &= sim.dsi[n3_regs_dsi_at[i] / 4] == n3_regs_timings[t].dsi[i];
+        if (same) k = t;
+    }
+    CHECK(k >= 0);                   /* a whole timing, for both circuits */
+    const uint32_t ht = n3_regs_timings[k].htotal, vt = n3_regs_timings[k].vtotal;
+    const uint32_t t[13] = {148500, 1920, ht - 90, ht - 88, ht, 0, 1080, vt - 33, vt - 31, vt, 0, 0, 0};
+    memcpy(sim.timing, t, sizeof t);
+    sim.changes++;
+    sim.direct++;
+    CHECK(!(sim.dsi[N3_DSI_ERROR_IRQ / 4] & N3_DSI_UNDERFLOW));
+    if (fail_every && sim.direct % fail_every == 0) sim.failing = 1;
+    if (slip_every && sim.direct % slip_every == 0 && !sim.slipping) { sim.slipping = 1; sim.slip_since = sim_now; } /* later changes leave it so */
+    sim.turned_on = sim_now;
+    if (k) sim.back_at = sim_now;
+    sim.vsync = (double)sim_now;
+}
 static int sim_usleep(useconds_t us) { sim_run(sim_now + us); return 0; }
 static pid_t sim_getppid(void) { return sim.dead_at && sim_now >= sim.dead_at ? 1 : OWNER; }
 static int sim_ioctl(int fd, unsigned long what, void *arg)
 {
     n3_lcd_req *r = arg;
     (void)fd;
-    if (what == 0xc4204424UL) { memcpy(r->timing, sim.timing, sizeof sim.timing); return 0; }
+    if (what == 0xc4204424UL) { memcpy(r->timing, sim.driver, sizeof sim.driver); return 0; }
     CHECK(what == 0xc4204423UL);
     memcpy(sim.timing, r->timing, sizeof sim.timing);
+    memcpy(sim.driver, r->timing, sizeof sim.driver);
+    load_words();
+    if (!hopeless) sim.failing = 0;
     sim.changes++;
     sim.vsync = sim.last_vsync + 23870;    /* the measured gap, which takes 9.5 ms off the phase */
     return 0;
@@ -144,13 +252,22 @@ static int sim_stock(void)
     n3_lcd_timings(&stock, &tuned);
     return !memcmp(sim.timing, stock.timing, sizeof sim.timing);
 }
+static struct { uint64_t fails_at, reinit_at, stale_from, stale_to; int left_tuned; } later; /* for the next session */
 /* One session of the watcher from its start to its end; the LCD must be at 60 Hz then. */
 static void session(sim_input (*input)(uint64_t), uint64_t seconds, uint64_t dead_at)
 {
     n3_lcd_req stock, tuned;
     n3_lcd_timings(&stock, &tuned);
     memset(&sim, 0, sizeof sim);
+    sim.fails_at = later.fails_at;
+    sim.reinit_at = later.reinit_at;
+    sim.stale_from = later.stale_from;
+    sim.stale_to = later.stale_to;
     memcpy(sim.timing, stock.timing, sizeof sim.timing);
+    memcpy(sim.driver, stock.timing, sizeof sim.driver);
+    if (later.left_tuned) memcpy(sim.timing, tuned.timing, sizeof sim.timing);
+    load_words();
+    n3_regs_close();
     sim_now = 100 * S;
     sim.vsync = sim.field = (double)sim_now;
     sim.end = sim_now + seconds * S;
@@ -159,6 +276,8 @@ static void session(sim_input (*input)(uint64_t), uint64_t seconds, uint64_t dea
     n3_lcd = &sim.shm;
     n3_lcd_control(OWNER);
     CHECK(sim_stock() && !sim.shm.owned);
+    CHECK(!memcmp(sim.driver, stock.timing, sizeof sim.driver) && (hopeless || !sim.failing) && (stubborn || !sim.slipping));
+    CHECK(sim.dsi[N3_DSI_ERROR_IRQ / 4] == 0x181fff);
 }
 static uint64_t t_s(uint64_t at) { return (at - 100 * S) / S; }
 
@@ -260,6 +379,78 @@ static void test_priorities(const char *receiver)
     memset(n3_lcd_driver, 0, sizeof n3_lcd_driver);
 }
 
+/* The same sessions with the changes made in the controller: no pause, a failing link repaired, else the driver. */
+static void test_direct(void)
+{
+    static sim_input (*const inputs[])(uint64_t) = { steady, steady_ultra, short_losses, weak, gone, pal_after_60 };
+    with_regs = 1;
+    for (unsigned i = 0; i < sizeof inputs / sizeof *inputs; ++i) {
+        session(inputs[i], 300, 0);
+        CHECK(sim.changes == 2 && sim.direct == 2 && !sim.resets && !sim.out_of_range);
+        CHECK(sim.longest < 17000);
+    }
+    session(battery_change, 200, 0);
+    CHECK(sim.changes == 4 && sim.direct == 4 && sim.longest < 17000 && sim.out_of_range < 10 * S);
+    session(other_channel_ultra, 200, 0);
+    CHECK(sim.changes == 4 && sim.direct == 4 && sim.longest < 17000 && sim.out_of_range < 10 * S);
+    fail_every = 1;                  /* every change leaves a failing link */
+    session(steady, 100, 0);
+    CHECK(sim.direct == 2 && sim.changes == 2 && sim.resets == 2 && sim.longest < 17000);
+    stubborn = 1;                    /* no reset helps: the driver does it, then and from there on */
+    session(steady, 200, 0);
+    CHECK(sim.direct == 1 && sim.resets == 3 && sim.changes > 2);
+    fail_every = 0;
+    hopeless = 1;                    /* nor does the driver: three tries, not one after the other for ever */
+    later.fails_at = 130 * S;
+    session(steady, 200, 0);
+    CHECK(sim.direct == 1 && sim.changes == 4 && sim.resets <= 20);
+    session(off, 200, 0);
+    CHECK(!sim.direct && sim.changes == 3 && sim.resets <= 20);
+    later.fails_at = 0;
+    hopeless = 0;
+    stubborn = 0;
+    slip_every = 1;                  /* every change leaves the link a little off: reset within half a second, and nothing else done */
+    session(steady, 100, 0);
+    CHECK(sim.direct == 2 && sim.changes == 2 && sim.resets == 2 && sim.longest < 17000 && sim.slipped < S / 2);
+    session(steady_ultra, 100, 0);
+    CHECK(sim.direct == 2 && sim.changes == 2 && sim.resets == 2 && sim.longest < 17000 && sim.slipped < S / 2);
+    slip_every = 2;                  /* the way back: seen by the watcher's last looks */
+    session(steady, 100, 0);
+    CHECK(sim.direct == 2 && sim.resets == 1 && sim.slipped < S / 5);
+    slip_every = 1;
+    stubborn = 1;                    /* and when no reset helps it is left alone, not reset for ever */
+    session(steady, 200, 0);
+    CHECK(sim.direct == 2 && sim.changes == 2 && sim.resets == 3);
+    stubborn = 0;
+    slip_every = 0;
+    later.fails_at = 160 * S;        /* the link fails long after a change */
+    session(steady, 200, 0);
+    CHECK(sim.direct == 2 && sim.changes == 2 && sim.resets == 1);
+    session(off, 100, 0);            /* and with Low Latency off */
+    CHECK(!sim.changes && sim.resets == 1);
+    later.fails_at = 0;
+    later.reinit_at = 160 * S;       /* the driver starts the display again: locked again soon, not in two minutes */
+    session(steady, 200, 0);
+    CHECK(sim.direct == 3 && sim.changes == 3);
+    CHECK(sim.back_at > 160 * S && sim.back_at < 185 * S);
+    later.reinit_at = 0;
+    later.stale_from = 100 * S;      /* the status word says "picture ended" for 40 s: nothing is written on its word */
+    later.stale_to = 140 * S;
+    session(steady, 200, 0);
+    CHECK(sim.direct && sim.direct < sim.changes); /* the driver did it meanwhile, and no longer than needed */
+    CHECK(sim.out_of_range < 15 * S);
+    later.stale_from = later.stale_to = 0;
+    later.left_tuned = 1;            /* a session was killed together with its watcher; the driver says 60 Hz */
+    session(off, 30, 0);
+    CHECK(sim.direct == 1 && sim.changes == 1);
+    later.left_tuned = 0;
+    srand(2);
+    for (int i = 0; i < 40; i++) { mode_until = 0; fail_every = (unsigned)i % 4; slip_every = (unsigned)i % 3; session(any_order, 300, 0); CHECK(sim.direct == sim.changes && sim.longest < 17000); }
+    for (int i = 0; i < 300; i++) session(i & 1 ? steady : steady_ultra, 60, 100 * S + (uint64_t)rand() % (50 * S));
+    with_regs = 0;
+    fail_every = slip_every = 0;
+}
+
 int main(int argc, char **argv)
 {
     const int only = argc > 1 ? atoi(argv[1]) : 0;   /* one part on its own */
@@ -296,6 +487,7 @@ int main(int argc, char **argv)
         session(other_channel_ultra, 200, 0);
         CHECK(sim.changes == 4 && sim.out_of_range < 10 * S);
     }
+    if (!only || only == 4) test_direct();
     puts("lcd: ok");
     return 0;
 }

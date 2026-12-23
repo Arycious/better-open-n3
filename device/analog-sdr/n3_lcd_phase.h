@@ -8,6 +8,7 @@
 #include <sys/ioctl.h>
 #include <sys/prctl.h>
 #include <sys/wait.h>
+#include "n3_lcd_regs.h"
 
 #define N3_LCD_SAMPLES 64
 #define N3_LCD_STOCK_US 16666.667
@@ -31,12 +32,15 @@ _Static_assert(sizeof(n3_lcd_req) == 0x420, "N3 display timing ioctl size");
  * before it, and 1 % of the pushes come 1 ms later than the mean. */
 #define N3_LCD_PHASE_MIN 2000.0
 #define N3_LCD_PHASE_MAX 6000.0
-#define N3_LCD_TARGET 13200.0 /* the same time before the change to 59.94 Hz, which takes about 9.5 ms off it */
+#define N3_LCD_TARGET 3700.0
 /* Beam (n3_beam.h) counts from the end of the field instead: complete frames are pushed 3.3 ms after it, and Beam
  * sends the upper rows 3.1 ms before it. Below 1 ms the lower rows run out of time in the slowest fields. */
 #define N3_LCD_BEAM_MIN 1000.0
 #define N3_LCD_BEAM_MAX 7500.0
-#define N3_LCD_BEAM_TARGET 12000.0
+#define N3_LCD_BEAM_TARGET 2500.0
+/* What the change to 59.94 Hz takes off the phase: the driver's by its pause, n3_lcd_regs.h by ending the frame early. */
+#define N3_LCD_DRIVER_SHIFT 9500.0
+#define N3_LCD_REGS_SHIFT 200.0
 #define N3_LCD_SETTLE_US 700000u /* n3_lcd_angle looks 600 ms back: only VSYNCs of the new timing */
 #define N3_LCD_FINISH_US 40000u  /* longer than Beam needs to finish the field it sent early */
 typedef struct {
@@ -185,24 +189,52 @@ static void n3_lcd_driver_priority(int raise)
         }
 }
 
-static int n3_lcd_matches(int fd, const n3_lcd_req *expected)
+static int n3_lcd_driver_has(int fd, const n3_lcd_req *expected)
 {
     n3_lcd_req current = {0};
     return ioctl(fd, 0xc4204424UL, &current) == 0 &&
            memcmp(current.timing, expected->timing, sizeof current.timing) == 0;
 }
 
+static int n3_lcd_known(const n3_lcd_req *r) { return n3_regs_known(r->timing[4], r->timing[9]); }
+
+/* The driver does not learn of a change made in the controller itself (n3_lcd_regs.h): it goes on answering with its own. */
+static int n3_lcd_matches(int fd, const n3_lcd_req *expected)
+{
+    const int now = n3_regs_now();
+    return now >= 0 ? now == n3_lcd_known(expected) : n3_lcd_driver_has(fd, expected);
+}
+
+static void n3_lcd_timings(n3_lcd_req *stock, n3_lcd_req *tuned);
+static int n3_lcd_by_driver; /* the controller is only read from now on */
+
 static int n3_lcd_apply(int fd, const n3_lcd_req *expected)
 {
     n3_lcd_req request = *expected;
     n3_lcd_find_decoder();
     if (__atomic_exchange_n(&n3_lcd->beam_since, 0, __ATOMIC_ACQ_REL)) usleep(N3_LCD_FINISH_US);
+    /* Without a pause, while the driver itself still believes in the stock timing: then its own change can always follow. */
+    n3_lcd_req stock, tuned;
+    n3_lcd_timings(&stock, &tuned);
+    if (n3_regs_lcdc && !n3_lcd_by_driver && n3_lcd_driver_has(fd, &stock)) {
+        const unsigned before = n3_regs_repairs;
+        n3_lcd_driver_priority(1); /* its work for this frame is done before the gap */
+        const int done = n3_regs_set(n3_lcd_known(expected));
+        n3_lcd_driver_priority(0);
+        if (n3_regs_repairs != before) fprintf(stderr, "LCDPHASE panel link repaired after %u us\n", n3_regs_fault_us);
+        if (done) return 1;
+        /* By the driver, and only by it once a change here went wrong. Its pause moves the phase: correct that soon. */
+        fprintf(stderr, "LCDPHASE timing change by the driver%s: %s\n", n3_regs_touched ? " from now on" : "", n3_regs_why);
+        n3_lcd_by_driver = n3_regs_touched;
+        __atomic_store_n(&n3_lcd->retuned, 1, __ATOMIC_RELEASE);
+    }
     n3_lcd_driver_priority(1);
     n3_lcd_decoder_yield();
     __atomic_store_n(&n3_lcd->quiet_until, now_us() + N3_LCD_QUIET_US, __ATOMIC_RELEASE);
     int rc = ioctl(fd, 0xc4204423UL, &request);
     usleep(60000);
     n3_lcd_driver_priority(0);
+    if (n3_regs_lcdc) n3_regs_error_irq(0); /* the driver may have turned it on again */
     return rc == 0 && n3_lcd_matches(fd, expected);
 }
 
@@ -264,6 +296,7 @@ static void n3_lcd_timings(n3_lcd_req *stock, n3_lcd_req *tuned)
     for (int i = 7; i <= 9; ++i) tuned->timing[i] += 30;
 }
 
+#define N3_LCD_RESTARTS 3 /* by the driver, in one session, for a link that no reset cures: each can blank the panel */
 static void n3_lcd_control(pid_t owner)
 {
     signal(SIGTERM, SIG_IGN);
@@ -271,17 +304,41 @@ static void n3_lcd_control(pid_t owner)
     signal(SIGHUP, SIG_IGN);
     int fd = open("/dev/dji_display", O_RDWR | O_CLOEXEC);
     if (fd < 0) return;
+    n3_lcd_by_driver = 0;
+    if (!n3_regs_open()) fprintf(stderr, "LCDPHASE timing changes by the driver, with a pause\n");
+    else n3_regs_error_irq(0); /* until the watcher ends: it looks itself */
 
     n3_lcd_req stock, tuned;
     n3_lcd_timings(&stock, &tuned);
     if (n3_lcd_matches(fd, &tuned)) /* a session that was killed left it behind */
         fprintf(stderr, "LCDPHASE %s left by an earlier session\n", n3_lcd_apply(fd, &stock) ? "restored 60 Hz" : "restore failed");
 
-    int owned = 0, hits = 0, beam = 0;
+    int owned = 0, hits = 0, beam = 0, lost = 0, restarts = 0;
     uint64_t next = now_us(), stable_since = 0, drift_since = 0, locked_at = 0;
     while (n3_lcd_live(owner)) {
         uint64_t at = now_us(), good = __atomic_load_n(&n3_lcd->good, __ATOMIC_ACQUIRE);
         const int wanted = __atomic_load_n(&n3_lcd->beam, __ATOMIC_ACQUIRE);
+        if (n3_regs_lcdc && !n3_regs_link_well()) {
+            fprintf(stderr, "LCDPHASE the panel's link failed: 60 Hz by the driver\n");
+            n3_lcd_by_driver = 1;
+            if (!n3_lcd_apply(fd, &stock)) break;
+            n3_lcd_own(owned = hits = 0);
+            next = at + 1000000u;
+            if (++restarts == N3_LCD_RESTARTS) {
+                fprintf(stderr, "LCDPHASE gave up on the panel's link: 60 Hz until Analog starts again\n");
+                break;
+            }
+        }
+        if (n3_regs_lcdc && n3_regs_link_slips(N3_REGS_SLIP_LOOKS)) fprintf(stderr, "LCDPHASE panel link reset: an error in every frame\n");
+        /* The driver may start the display again by itself: at 60 Hz, all it knows of. */
+        lost = owned && n3_regs_lcdc && n3_regs_now() == 0 ? lost + 1 : 0;
+        if (lost == 2) {
+            fprintf(stderr, "LCDPHASE the driver went back to 60 Hz\n");
+            __atomic_store_n(&n3_lcd->beam_since, 0, __ATOMIC_RELEASE);
+            n3_lcd_own(owned = hits = lost = 0);
+            drift_since = 0;
+            next = at + 1000000u;
+        }
         if (beam != wanted) {
             if (owned) {
                 if (!n3_lcd_apply(fd, &stock)) break;
@@ -326,7 +383,7 @@ static void n3_lcd_control(pid_t owner)
                         next = at + 1000000u;
                     }
                 } else {
-                    hits = fabs(phase - (beam ? N3_LCD_BEAM_TARGET : N3_LCD_TARGET)) < 400.0 ? hits + 1 : 0;
+                    hits = fabs(phase - (beam ? N3_LCD_BEAM_TARGET : N3_LCD_TARGET) - (n3_regs_lcdc && !n3_lcd_by_driver ? N3_LCD_REGS_SHIFT : N3_LCD_DRIVER_SHIFT)) < 400.0 ? hits + 1 : 0;
                     if (hits >= 2 && n3_lcd_live(owner) &&
                         __atomic_load_n(&n3_lcd->good, __ATOMIC_ACQUIRE)) {
                         if (!n3_lcd_matches(fd, &stock)) {
@@ -351,6 +408,14 @@ static void n3_lcd_control(pid_t owner)
         int restored = n3_lcd_apply(fd, &stock) || n3_lcd_apply(fd, &stock);
         if (restored) n3_lcd_own(0);
         fprintf(stderr, "LCDPHASE %s on exit\n", restored ? "restored 60 Hz" : "restore failed");
+    }
+    if (n3_regs_lcdc) { /* nobody looks at the link from now on */
+        for (int i = 0; i < 3; ++i) {
+            usleep(17000);
+            (void)n3_regs_link_well();
+            if (n3_regs_link_slips(2)) fprintf(stderr, "LCDPHASE panel link reset: an error in every frame\n");
+        }
+        n3_regs_error_irq(1);
     }
     close(fd);
 }
@@ -422,7 +487,9 @@ static void n3_lcd_stop(void)
             n3_lcd_req stock, tuned;
             n3_lcd_timings(&stock, &tuned);
             const int fd = open("/dev/dji_display", O_RDWR | O_CLOEXEC);
+            (void)n3_regs_open();
             const int restored = fd >= 0 && (n3_lcd_apply(fd, &stock) || n3_lcd_apply(fd, &stock));
+            if (n3_regs_lcdc) n3_regs_error_irq(1);
             if (fd >= 0) close(fd);
             fprintf(stderr, "LCDPHASE %s without its watcher\n", restored ? "restored 60 Hz" : "restore failed");
             return;
