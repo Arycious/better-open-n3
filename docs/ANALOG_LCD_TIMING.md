@@ -1234,6 +1234,17 @@ Dual in the menu, so there is no retune. The decoder has to lock again. In two s
 antenna 3, Low Latency Off) the reports are 11 and 8 pictures short, 0.13 to 0.19 s. A third one, at the end of a battery, did not lock again in
 20 s with the carrier present; the cause is open. The change by the Low Latency setting itself has not run on the goggles yet.
 
+#### Scaling the last strip while it is decoded (Low Latency, NTSC)
+
+With six strips the renderer still scales about 108 output rows after the commit, alone on Core 3: 585 to 610 us per field in
+Standard and Ultra on 23 December 2026. Now the decoder's threads take the rows of the last strip one at a time from the top, and each finished row goes to the renderer at once.
+The picture is byte-identical on the synthetic signals of `test_cvbs.c` and on 47 recorded fields.
+
+On the goggles (23 December 2026, two antennas) the last samples reach the submission 0.37 ms sooner in Standard and 0.35 ms in
+Ultra, and 188 comparisons of stored fields were identical. Standard sets its LCD phase
+from the submissions at the lock, within 0.4 ms, so there it becomes latency. In Ultra it is only reserve. For the bench:
+the file `no_tail_overlap` (read at start) or `set-tail-overlap 0` in `analog.cmd` turns it off.
+
 ### Changing the mode in flight
 
 Low Latency on or off used to reset the decoder in the middle of a field. In a
@@ -1405,6 +1416,32 @@ locks each, a field ended 2.2-3.1 ms before its scan (p50 per lock) instead of 4
 smallest margin was 4.1 ms. The price: complete frames in this mode (menu, message, weak signal) are ready after
 that VSYNC and wait for the next one, about 19 ms after the end of the field. While Ultra is selected the log has one more line
 every 2 s: fields sent early, the others by reason, and the smallest time left before the scan.
+
+In that session a field ended 2.1-2.6 ms before the VSYNC that showed it in Ultra. In Standard it was 5.6 ms after a lock and
+3.7 ms before the next one, because the camera's fields came 6 ppm slower than the LCD. The difference, 1-3.5 ms, is under one
+frame of a 240 fps film.
+
+Since 23 December 2026 the lock for Ultra, and its range, is 1 ms earlier (for the bench: the us written in
+`/data/local/tmp/odji/exp_beam_early`, 0 for the phase before). Both limits were read from a 90 s Ultra session of 2026-12-23, one
+antenna: the upper rows were pushed 3.4 ms before the end of the field and up to 1.8 ms later than that mean, against 1.25 ms
+that a push needs before the VSYNC, and the lower rows were ready with 5.5 ms or more to spare. So the push is the limit. In a
+PC model Ultra keeps running down to a VSYNC at the end of the field, and with two antennas falls back about 5 times a minute
+0.5 ms below that. The file is only read before a lock, so it adds no timing change.
+
+With both changes on before Analog opened (23 December 2026, two antennas, four locks each way, read 2.5 to 9 s after the lock), a field
+ended 1.78 ms before its VSYNC in Ultra instead of 2.80 (1.02 +- 0.12 less) and 5.15 ms instead of 5.58 in Standard (0.44 +- 0.18 less, from
+the last strip's rows alone). 16 minutes of Ultra had no late field, no VSYNC gap and no link fault, and two recalibrations. About once a minute Ultra
+fell back for 0.2 s because the display queue was not free, with one field lost; the usual phase does that too, 0.4 times a minute in one earlier
+10-minute session, so whether the earlier phase makes it more frequent is open. Light was not measured.
+
+A trace showed why: the display had kept a surface one refresh longer although the next one came 3 to 6 ms before the VSYNC; the reason is not
+known. Two ready surfaces come back together and the newer one is shown, so Ultra now sends the next field early all the same and it takes the late
+one's place. In 5.2 minutes on the goggles that happened 5 times: no pause (it was about 12 fields each time) and no late field. A second late
+surface in a row still causes the pause. For the bench: the file `no_beam_replace` turns it off.
+
+A 120 fps film (23 December 2026, two antennas, strong signal) compared the phase before with all three changes, two blocks
+of 30 s each, with moving bars and the field number drawn on three rows. No field was torn and no picture was black. A
+picture stayed one refresh too long twice before and three times now, once for 48 ms: that was a pause.
 
 Two fields may end up to 2 ms more or less than one period apart. With two antennas the samples arrive in 1 ms steps,
 and the first limit of 1.4 ms made Ultra fall back 23 times in one session of about a minute (four antennas: 3 times). In the logs of
