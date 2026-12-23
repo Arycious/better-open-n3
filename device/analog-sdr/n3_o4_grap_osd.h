@@ -514,23 +514,7 @@ static void n3_o4_draw_grap0_overlay(uint8_t *va, uint32_t w, uint32_t h, uint32
         }
     }
 
-    /* 4. Bottom-left: Style 3 Battery icon + clean per-cell voltage ONLY (e.g. "3.80/C")
-     * Automatically shows live connected 2S/3S/4S/6S drone per-cell voltage, else Goggles per-cell! */
-    if (f->loaded && (g_n3_o4_osd.uav_mv > 0 || g_n3_o4_osd.batt_mv > 0)) {
-        int have_uav = g_n3_o4_osd.uav_mv > 0;
-        int mv = have_uav ? g_n3_o4_osd.uav_mv : g_n3_o4_osd.batt_mv;
-        int cells = n3_o4_batt_cells(mv);
-        int cell_cv = (mv / cells + 5) / 10;
-        int low_cmv = g_n3_o4_osd.low_batt_mv > 4500 ? g_n3_o4_osd.low_batt_mv / 2 : g_n3_o4_osd.low_batt_mv;
-        int is_warn = have_uav ? ((mv / cells) <= low_cmv) : (g_n3_o4_osd.batt_pct >= 0 && g_n3_o4_osd.batt_pct <= 20);
-        uint32_t vc = is_warn ? warn : g_n3_o4_osd.batt_col;
-        char btxt[24];
-        snprintf(btxt, sizeof btxt, "%d.%02d/C", cell_cv / 100, cell_cv % 100);
-        n3_o4_rect(va, stride, 56, 962, 340, 88, 0x00000000u);
-        n3_o4_draw_nibble_icon(va, stride, 66, 987, k_n3_hicons[N3_HICON_BATT_PRI], N3_HUD_ICON_W, N3_HUD_ICON_H, vc);
-        n3_o4_draw_nibble_icon(va, stride, 66, 987, k_n3_hicons[N3_HICON_BATT_HI],  N3_HUD_ICON_W, N3_HUD_ICON_H, fg);
-        n3_o4_draw_text(va, stride, f, 2, 120, 1032, btxt, vc);
-    }
+    /* 4. Bottom-left left completely untouched so DJI's native O4 battery readout stays clean. */
 
     /* 5. Top-left: Goggles SD Remaining Time + Flight Timer (with Style 3 icons) */
     if (f->loaded) {
