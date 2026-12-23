@@ -4032,6 +4032,18 @@ static u32 iq_chunk(u64 rd, u64 wr)
     return (u32)n;
 }
 
+/* I/Q thread: when the decoder waits for a sample inside this chunk, end the chunk right behind it, so its FM bytes
+ * are published before the rest is demodulated. The loop goes on with the rest at once: nothing is held back, and a
+ * decoder that starts to wait later is woken by the chunk already running, as without the cut. IQ_FILL_RUN covers
+ * samples the stage may hold (g_iq_hold); whole filter tiles keep the click blanker's windows where they were. */
+static u32 iq_cut_at_need(u32 n)
+{
+    const u64 need = __atomic_load_n(&g_bb_wake_target, __ATOMIC_ACQUIRE), pos = g_bb_wr;
+    if (need == ~0ULL || need <= pos) return n;
+    const u64 cut = 2u * ((need - pos + IQ_FILL_RUN + N3_IQ_TILE - 1u) / N3_IQ_TILE * N3_IQ_TILE);
+    return cut < n ? (u32)cut : n;
+}
+
 static void iq_demod_main(void)
 {
     sc6(SYS_setpriority, 0, 0, (u64)(s64)-10, 0, 0, 0);   /* if SCHED_FIFO is refused or the budget runs out */
@@ -4054,7 +4066,7 @@ static void iq_demod_main(void)
         }
         if (iq_gap_at(rd)) continue;
         if (rd != wr) {
-            const u32 n = iq_chunk(rd, wr);
+            const u32 n = iq_cut_at_need(iq_chunk(rd, wr));
             iq_ring_push(g_iq_ring + (u32)(rd & (u64)IQ_SPSC_MASK), n);
             rd += n;
             __atomic_store_n(&g_iq_rd, rd, __ATOMIC_RELEASE);
