@@ -81,7 +81,7 @@ The [setup guide](docs/SETUP.md) explains every step.
 
 ### Receiver
 
-- **Four antennas (QuadFusion).** By default the goggles combine all four antennas into one cleaner picture. Under **Settings > Receiver > Antenna** in the goggles menu you can choose Dual, Auto, 2 or 3 instead.
+- **Four antennas (QuadFusion).** By default the goggles combine all four antennas into one cleaner picture. Under **Settings > Receiver > Antenna** in the goggles menu you can choose Dual, Auto, 2 or 3 instead. Low Latency Mode uses Dual when Quad is selected.
 - **10 or 20 MHz bandwidth**, chosen under **Settings > Receiver > Bandwidth** in the goggles menu. 10 MHz is the default. 20 MHz runs at 60 fps on one antenna (Auto) and takes effect at the next start (the tile shows "20 MHz next start" until then).
 - **All 40 channels** (bands A, B, E, F and R), from the app or with the joystick in flight.
 - **Find channel** (on the goggles, or **Scan channels** in the app) searches for your drone and switches to it. With one transmitter on A1, 10 of 10 searches ended on the right channel ([test](docs/ANALOG_RESEARCH.md#324-the-new-version-on-the-goggles)).
@@ -94,8 +94,8 @@ The [setup guide](docs/SETUP.md) explains every step.
 
 ### Goggles menu and HUD
 
-- **A simple HUD in the Barlow font**, drawn at the display's full 1920×1080 with its own icons. Bottom right: signal bars with dB and a trend arrow, the goggles' battery in percent, and the recording time. Bottom left: antenna, frequency and bandwidth; this corner hides itself after 6 s and comes back when the menu opens, the channel or antenna changes, or the signal gets weak. A weak signal turns the bars and dB amber; without a signal the corner reads **No signal** and a card asks whether the drone is on and on the right frequency. In 4:3 both corners stack in the black side bars.
-- **A menu of tiles** at the top left. The first page has **Channel**, **Record**, **Find channel**, **Shape**, **Colour**, **Status**, **Clips**, **Settings** and **Analog** (to leave). **Settings** opens **Picture**, **Filters**, **Receiver** (antenna, decoder, auto level, NTSC V-sign, bandwidth) and **Recording**; a helper line under these tiles says what the selected one does. **Channel** opens a grid of all 40 channels, where a dot marks the ones that stood out in the last search.
+- **A simple HUD in the Barlow font**, drawn at the display's full 1920×1080 with its own icons. Bottom right: signal bars with dB and a trend arrow, the goggles' battery in percent, and the recording time. Bottom left: a drawing of the goggles with the antennas in use lit, live, then the antenna mode, frequency and bandwidth; the texts hide after 6 s and come back when the menu opens, the channel or antenna changes, or the signal gets weak. A weak signal turns the bars and dB amber; without a signal the corner reads **No signal** and a card asks whether the drone is on and on the right frequency. In 4:3 both corners stack in the black side bars.
+- **A menu of tiles** at the top left. The first page has **Channel**, **Record**, **Find channel**, **Shape**, **Clips**, **Settings** and **Analog** (to leave). **Settings** opens **Picture**, **Filters** and **Receiver** (antenna, decoder, auto level, NTSC V-sign, bandwidth), and has **Recording**, **Colour**, **Status** and the opt-in **Low Latency Mode**, which locks Status, Decoder, Streak filter and Chroma smooth; a helper line under these tiles says what the selected one does. **Channel** opens a grid of all 40 channels, where a dot marks the ones that stood out in the last search.
 - **Controls:** OK opens the tile menu, the joystick moves between tiles, OK on a setting steps to its next value, Back goes up one page, and holding Back for 1.2 s leaves Analog. A push of the joystick while the menu is closed opens the channel grid straight away.
 
 ### Recording (DVR)
