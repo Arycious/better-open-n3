@@ -36,7 +36,10 @@ HALO_DEVICE_IDS = frozenset({"e3t_zv901", "e3t_zv900", "e3t_zv900_a"})
 HALO_ROOT = "/blackbox/halo"
 HALO_FONTS_DIR = "/blackbox/halo/fonts"
 HALO_FASTUSB_SH = "/blackbox/halo/halo_fastusb.sh"
+HALO_ANALOG_SH = "/blackbox/halo/halo_analog.sh"
+HALO_ANALOG_SH_BACKUP = "/blackbox/halo/halo_analog.sh.bn3.bak"
 HALO_FONT_SLOTS = 256  # Standard Betaflight / WTFOS / HaloOS vertical strip: 256 glyphs
+_BUF_COUNT_RE = re.compile(r'((?:\\?")bufferCount(?:\\?"):)(\d+)')
 
 
 @dataclass(frozen=True)
@@ -56,6 +59,8 @@ class IntegraInfo:
     battery_mv: int | None = None
     battery_pct: int | None = None
     fonts_installed: tuple[str, ...] = ()
+    analog_buffer_count: int | None = None
+    analog_backup_exists: bool = False
     error: str = ""
 
     @property
@@ -69,7 +74,13 @@ class IntegraInfo:
             if self.battery_mv and self.battery_pct is not None
             else (f" • {self.battery_pct}%" if self.battery_pct is not None else "")
         )
-        return f"{self.product_name} ({self.device_id}) • {halo_str} • USB: {usb_str}{bat_str}"
+        buf_str = (
+            f" • Analog-Buffer: {self.analog_buffer_count}"
+            + (" (Low-Latency)" if self.analog_buffer_count and self.analog_buffer_count < 4 else " (Stock)")
+            if self.analog_buffer_count is not None
+            else ""
+        )
+        return f"{self.product_name} ({self.device_id}) • {halo_str} • USB: {usb_str}{bat_str}{buf_str}"
 
 
 def is_integra_or_g2_device_id(dev_id: str) -> bool:
@@ -169,6 +180,8 @@ def detect_integra(
         f"echo HVER=$(cat {HALO_ROOT}/.halo_version 2>/dev/null | head -n 1); "
         f"[ -f {HALO_ROOT}/fastusb_on ] && echo FUSB=1 || echo FUSB=0; "
         f"echo FONTS=$(ls -1 {HALO_FONTS_DIR} 2>/dev/null | tr '\\n' ','); "
+        f"echo ABUF=$(grep -o 'bufferCount\\\\\"*:[0-9]*' {HALO_ANALOG_SH} 2>/dev/null | head -n 1); "
+        f"[ -f {HALO_ANALOG_SH_BACKUP} ] && echo ABAK=1 || echo ABAK=0; "
         "echo BAT=$(tail -c 2097152 /blackbox/system/system.log 2>/dev/null "
         "| grep 'IntegratedBatteryManager: voltage\\[' | tail -n 1)"
     )
@@ -203,6 +216,10 @@ def detect_integra(
         bat_pct = int(m_p.group(1))
 
     fonts = tuple(f.strip() for f in kv.get("FONTS", "").split(",") if f.strip())
+    abuf_val: int | None = None
+    m_buf = re.search(r":(\d+)", kv.get("ABUF", ""))
+    if m_buf:
+        abuf_val = int(m_buf.group(1))
     return IntegraInfo(
         connected=True,
         serial=serial,
@@ -217,6 +234,8 @@ def detect_integra(
         battery_mv=bat_mv,
         battery_pct=bat_pct,
         fonts_installed=fonts,
+        analog_buffer_count=abuf_val,
+        analog_backup_exists=kv.get("ABAK") == "1",
     )
 
 
@@ -626,3 +645,134 @@ def set_integra_fastusb(
     if r.returncode != 0:
         return False, f"halo_fastusb.sh {action} fehlgeschlagen: {(r.stderr or r.stdout).strip()}"
     return True, f"HaloOS Fast USB Video {'aktiviert' if enable else 'deaktiviert'} (bis Neustart)."
+
+
+# ---------------------------------------------------------------------------
+# Brick-Safe HaloOS Analog-Latency Live-Patch (halo_analog.sh bufferCount)
+# ---------------------------------------------------------------------------
+
+def patch_halo_analog_buffer_count_text(script_text: str, target_buffers: int) -> tuple[str, int]:
+    """Rewrite `bufferCount` inside HaloOS `halo_analog.sh` without altering any other line."""
+    val = int(target_buffers)
+    if val not in (2, 3, 4):
+        raise ValueError(f"Ungültige Pufferanzahl {val} (erlaubt: 2, 3 oder 4).")
+    normalized = script_text.replace("\r\n", "\n")
+    patched, count = _BUF_COUNT_RE.subn(rf"\g<1>{val}", normalized)
+    if count < 1:
+        raise ValueError("Kein 'bufferCount' in halo_analog.sh gefunden — Datei unverändert gelassen.")
+    return patched, count
+
+
+def apply_integra_analog_latency_patch(
+    target_buffers: int,
+    cfg: StreamConfig | None = None,
+    *,
+    adb_exe: str = "",
+    runner: Callable[..., subprocess.CompletedProcess] | None = None,
+    on_log: Callable[[str], None] | None = None,
+) -> tuple[bool, str]:
+    """Apply the reversible Analog-Latency Live-Patch (`bufferCount` 4 -> 2/3) to `/blackbox/halo/halo_analog.sh`.
+
+    Safety:
+    - Keeps an untouched original copy at `/blackbox/halo/halo_analog.sh.bn3.bak`.
+    - Validates patched shell syntax with `sh -n` on the goggles BEFORE atomically replacing `halo_analog.sh`.
+    - Never touches `/vendor`, `/system`, `/boot`, `/data/enable_uvc`, or `halo_boot.sh`.
+    """
+    val = int(target_buffers)
+    if val not in (2, 3, 4):
+        return False, "Erlaubte Werte für Analog-Buffer sind 2 (Race), 3 (Balanced) oder 4 (Stock)."
+
+    exe = adb_exe or find_adb(cfg.adb_path if cfg else "")
+    info = detect_integra(cfg, adb_exe=exe, runner=runner)
+    if not info.connected:
+        return False, "Keine DJI Goggles Integra / Goggles 2 über ADB erkannt."
+    if not info.halo_installed:
+        return False, f"{info.product_name} erkannt, aber /blackbox/halo fehlt."
+
+    r_read = _run_adb(
+        exe,
+        ["-s", info.serial, "shell", f"[ -f {HALO_ANALOG_SH} ] && cat {HALO_ANALOG_SH}"],
+        timeout=10.0,
+        runner=runner,
+    )
+    if r_read.returncode != 0 or not (r_read.stdout or "").strip():
+        return False, f"{HALO_ANALOG_SH} konnte nicht gelesen werden (HaloOS-Analog installiert?)."
+
+    try:
+        patched_text, count = patch_halo_analog_buffer_count_text(r_read.stdout, val)
+    except ValueError as exc:
+        return False, str(exc)
+
+    # Create immutable original backup once if absent
+    r_bak = _run_adb(
+        exe,
+        [
+            "-s",
+            info.serial,
+            "shell",
+            f"[ -f {HALO_ANALOG_SH_BACKUP} ] || cp -p {HALO_ANALOG_SH} {HALO_ANALOG_SH_BACKUP}",
+        ],
+        timeout=8.0,
+        runner=runner,
+    )
+    if r_bak.returncode != 0:
+        return False, f"Backup {HALO_ANALOG_SH_BACKUP} fehlgeschlagen: {(r_bak.stderr or r_bak.stdout).strip()}"
+
+    remote_tmp = f"{HALO_ROOT}/.halo_analog.sh.bn3.tmp"
+    with tempfile.TemporaryDirectory(prefix="halo_lat_") as tmp:
+        local_tmp = Path(tmp) / "halo_analog.sh"
+        local_tmp.write_bytes(patched_text.encode("utf-8"))
+        r_push = _run_adb(exe, ["-s", info.serial, "push", str(local_tmp), remote_tmp], timeout=12.0, runner=runner)
+        if r_push.returncode != 0:
+            return False, f"ADB push fehlgeschlagen: {(r_push.stderr or r_push.stdout).strip()}"
+
+    # Syntax-check on device BEFORE atomic swap!
+    commit_sh = (
+        f"if /system/bin/sh -n {remote_tmp} 2>/dev/null; then "
+        f"chmod 755 {remote_tmp} && mv -f {remote_tmp} {HALO_ANALOG_SH} && echo PATCH_OK; "
+        f"else rm -f {remote_tmp}; echo SYNTAX_ERR; exit 2; fi"
+    )
+    r_swap = _run_adb(exe, ["-s", info.serial, "shell", commit_sh], timeout=10.0, runner=runner)
+    if r_swap.returncode != 0 or "PATCH_OK" not in (r_swap.stdout or ""):
+        return False, f"Syntax-Check oder Aktivierung fehlgeschlagen — Original unverändert: {(r_swap.stderr or r_swap.stdout).strip()}"
+
+    label = "Race Low-Latency (~16-32 ms Test)" if val == 2 else ("Balanced Low-Latency (~16 ms)" if val == 3 else "HaloOS Stock")
+    msg = (
+        f"Integra Live-Patch aktiv: halo_analog.sh bufferCount={val} ({label}, {count} Stellen). "
+        "Original gesichert (.bn3.bak) — Analog in HaloOS einmal neu starten!"
+    )
+    if on_log:
+        on_log(msg)
+    return True, msg
+
+
+def restore_integra_analog_latency_patch(
+    cfg: StreamConfig | None = None,
+    *,
+    adb_exe: str = "",
+    runner: Callable[..., subprocess.CompletedProcess] | None = None,
+    on_log: Callable[[str], None] | None = None,
+) -> tuple[bool, str]:
+    """Restore the untouched original `/blackbox/halo/halo_analog.sh` from `.bn3.bak`."""
+    exe = adb_exe or find_adb(cfg.adb_path if cfg else "")
+    info = detect_integra(cfg, adb_exe=exe, runner=runner)
+    if not info.connected:
+        return False, "Keine DJI Goggles Integra / Goggles 2 über ADB erkannt."
+    if not info.halo_installed:
+        return False, f"{info.product_name} erkannt, aber /blackbox/halo fehlt."
+
+    restore_sh = (
+        f"if [ ! -f {HALO_ANALOG_SH_BACKUP} ]; then echo NO_BAK; exit 3; fi; "
+        f"/system/bin/sh -n {HALO_ANALOG_SH_BACKUP} && "
+        f"cp -f {HALO_ANALOG_SH_BACKUP} {HALO_ANALOG_SH} && "
+        f"chmod 755 {HALO_ANALOG_SH} && rm -f {HALO_ANALOG_SH_BACKUP} && echo RESTORE_OK"
+    )
+    r = _run_adb(exe, ["-s", info.serial, "shell", restore_sh], timeout=10.0, runner=runner)
+    if "NO_BAK" in (r.stdout or ""):
+        return False, "Kein Backup (.bn3.bak) gefunden — halo_analog.sh ist bereits im Originalzustand."
+    if r.returncode != 0 or "RESTORE_OK" not in (r.stdout or ""):
+        return False, f"Wiederherstellung fehlgeschlagen: {(r.stderr or r.stdout).strip()}"
+    msg = "Original halo_analog.sh (Stock bufferCount=4) wurde 1:1 wiederhergestellt."
+    if on_log:
+        on_log(msg)
+    return True, msg

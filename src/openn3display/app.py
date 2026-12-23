@@ -32,22 +32,26 @@ from .gpu_probe import detect_best_encoder
 from .hotkey import GlobalHotkey
 from .install import MIN_BATTERY, Goggles, Installer, Outcome, steps
 from .integra import (
+    apply_integra_analog_latency_patch,
     detect_integra,
     export_builtin_font_to_halo_pngs,
     export_n3font_to_halo_pngs,
     halo_font_folder_name,
+    restore_integra_analog_latency_patch,
+    set_integra_fastusb,
     sync_all_builtin_fonts_to_integra,
     sync_halo_font_bytes_to_integra,
 )
 from .state import AppState, DeviceTaskRunner, StateMachine
 from .streamer import StreamStats, StreamWorker
+from .ui.integra_page import IntegraPage
 from .ui.osd_page import OsdPage
 from .ui.pages import AnalogPage, DevicePage, LogsPage, Page, SidePanel, StreamPage
 from .ui.theme import BG, Theme, make_dpi_aware
 from .ui.widgets import Button, Text
 from .usb_state import UsbState, goggles_on_usb
 
-PAGES = ("Analog", "OSD", "Stream", "Device", "Logs")
+PAGES = ("Analog", "OSD", "Integra", "Stream", "Device", "Logs")
 WATCH_MS = 1500
 CLIPS_DIR = Path.home() / "Videos" / "OpenN3Display"
 
@@ -169,7 +173,7 @@ class OpenN3DisplayApp(tk.Tk):
         nav = tk.Frame(header, bg=BG)
         nav.pack(side="right")
         for name in PAGES:
-            b = Button(nav, t, name, lambda n=name: self._select_page(n), kind="nav", height=44, pad=18,
+            b = Button(nav, t, name, lambda n=name: self._select_page(n), kind="nav", height=44, pad=14,
                        font=t.label_bold)
             b.pack(side="left", padx=(px(2), 0))
             self._nav[name] = b
@@ -192,11 +196,28 @@ class OpenN3DisplayApp(tk.Tk):
             on_integra_sync_one=self._on_integra_sync_one,
             on_integra_sync_all=self._on_integra_sync_all,
         )
+        self._integra = IntegraPage(
+            self._holder,
+            t,
+            self._act,
+            on_scan=self._on_integra_scan,
+            on_apply_latency=self._on_integra_apply_latency,
+            on_restore_latency=self._on_integra_restore_latency,
+            on_sync_font=self._on_integra_sync_font_id,
+            on_sync_all_fonts=self._on_integra_sync_all_color,
+            on_set_fastusb=self._on_integra_set_fastusb,
+            on_open_releases=self._on_open_releases,
+            on_log=self._log,
+        )
         self._stream = StreamPage(self._holder, t, self._act, self._change_settings, self.cfg, monitor_count())
         self._logs = LogsPage(self._holder, t, self._act, self._on_read_goggles_logs)
         self._pages: dict[str, Page] = {
-            "Analog": self._analog, "OSD": self._osd, "Stream": self._stream,
-            "Device": DevicePage(self._holder, t, self._act), "Logs": self._logs,
+            "Analog": self._analog,
+            "OSD": self._osd,
+            "Integra": self._integra,
+            "Stream": self._stream,
+            "Device": DevicePage(self._holder, t, self._act),
+            "Logs": self._logs,
         }
 
     def _select_page(self, name: str) -> None:
@@ -1337,54 +1358,127 @@ class OpenN3DisplayApp(tk.Tk):
         def work() -> None:
             info = detect_integra(cfg)
             self._log(f"Integra scan: {info.summary_line}")
-            self._safe_after(0, lambda: self._osd.set_integra_feedback(info.summary_line, ok=info.connected))
+
+            def show() -> None:
+                self._integra.show_integra_info(info)
+                self._osd.set_integra_feedback(info.summary_line, ok=info.connected)
+
+            self._safe_after(0, show)
 
         self._tasks.submit_background("integra-scan", work)
 
-    def _on_integra_sync_one(self, osd_cfg: OsdConfig, font_bytes: bytes | None) -> None:
-        """Compile the selected font to HaloOS PNGs and push safely to `/blackbox/halo/fonts/`."""
+    def _on_integra_apply_latency(self, target_buffers: int) -> None:
+        """Apply reversible HaloOS halo_analog.sh bufferCount latency live-patch."""
+        cfg = self.cfg
+
+        def work() -> None:
+            ok, msg = apply_integra_analog_latency_patch(target_buffers, cfg, on_log=self._log)
+            info = detect_integra(cfg) if ok else None
+
+            def show() -> None:
+                if info is not None:
+                    self._integra.show_integra_info(info)
+                self._integra.set_latency_feedback(msg, ok=ok)
+
+            self._safe_after(0, show)
+
+        self._tasks.submit_background("integra-latency-patch", work)
+
+    def _on_integra_restore_latency(self) -> None:
+        """Restore untouched original HaloOS halo_analog.sh from .bn3.bak."""
+        cfg = self.cfg
+
+        def work() -> None:
+            ok, msg = restore_integra_analog_latency_patch(cfg, on_log=self._log)
+            info = detect_integra(cfg) if ok else None
+
+            def show() -> None:
+                if info is not None:
+                    self._integra.show_integra_info(info)
+                self._integra.set_latency_feedback(msg, ok=ok)
+
+            self._safe_after(0, show)
+
+        self._tasks.submit_background("integra-latency-restore", work)
+
+    def _on_integra_sync_font_id(self, style_or_name: str, font_bytes: bytes | None, fg_color: str) -> None:
+        """Compile one font to HaloOS PNGs and push safely to `/blackbox/halo/fonts/`."""
         cfg = self.cfg
 
         def work() -> None:
             try:
                 if font_bytes is not None:
-                    folder = halo_font_folder_name(Path(osd_cfg.font_source or "custom").stem)
-                    p24, p36 = export_n3font_to_halo_pngs(font_bytes, fg_color=osd_cfg.fg_color)
+                    folder = halo_font_folder_name(style_or_name)
+                    p24, p36 = export_n3font_to_halo_pngs(font_bytes, fg_color=fg_color)
                 else:
-                    style = osd_cfg.font_source or "monolith_rune"
-                    folder, p24, p36 = export_builtin_font_to_halo_pngs(style, fg_color=osd_cfg.fg_color)
+                    folder, p24, p36 = export_builtin_font_to_halo_pngs(style_or_name, fg_color=fg_color)
                 ok, msg = sync_halo_font_bytes_to_integra(folder, p24, p36, cfg, on_log=self._log)
             except Exception as exc:
                 ok, msg = False, f"HaloOS Font-Sync Fehler: {exc}"
-            self._safe_after(0, lambda: self._osd.set_integra_feedback(msg, ok=ok))
+
+            def show() -> None:
+                self._integra.set_font_feedback(msg, ok=ok)
+                self._osd.set_integra_feedback(msg, ok=ok)
+
+            self._safe_after(0, show)
 
         self._tasks.submit_background("integra-sync-one", work)
 
-    def _on_integra_sync_all(self, osd_cfg: OsdConfig) -> None:
+    def _on_integra_sync_all_color(self, fg_color: str) -> None:
         """Compile and push all 30 custom fonts to `/blackbox/halo/fonts/` on Integra."""
         cfg = self.cfg
 
         def on_prog(idx: int, total: int, fid: str) -> None:
-            self._safe_after(
-                0,
-                lambda i=idx, t=total, f=fid: self._osd.set_integra_feedback(
-                    f"Übertrage Font {i}/{t} ({f}) auf Integra (HaloOS)…", ok=True
-                ),
-            )
+            txt = f"Übertrage Font {idx}/{total} ({fid}) auf Integra (HaloOS)…"
+
+            def show() -> None:
+                self._integra.set_font_feedback(txt, ok=True)
+                self._osd.set_integra_feedback(txt, ok=True)
+
+            self._safe_after(0, show)
 
         def work() -> None:
             try:
                 ok, msg = sync_all_builtin_fonts_to_integra(
                     cfg,
-                    fg_color=osd_cfg.fg_color,
+                    fg_color=fg_color,
                     on_log=self._log,
                     on_progress=on_prog,
                 )
             except Exception as exc:
                 ok, msg = False, f"HaloOS Batch-Sync Fehler: {exc}"
-            self._safe_after(0, lambda: self._osd.set_integra_feedback(msg, ok=ok))
+
+            def show() -> None:
+                self._integra.set_font_feedback(msg, ok=ok)
+                self._osd.set_integra_feedback(msg, ok=ok)
+
+            self._safe_after(0, show)
 
         self._tasks.submit_background("integra-sync-all", work)
+
+    def _on_integra_set_fastusb(self, enable: bool) -> None:
+        """Toggle HaloOS Fast USB video (`halo_fastusb.sh on|off`) safely."""
+        cfg = self.cfg
+
+        def work() -> None:
+            ok, msg = set_integra_fastusb(enable, cfg)
+            info = detect_integra(cfg) if ok else None
+
+            def show() -> None:
+                if info is not None:
+                    self._integra.show_integra_info(info)
+                self._integra.set_stream_feedback(msg, ok=ok)
+
+            self._safe_after(0, show)
+
+        self._tasks.submit_background("integra-fastusb", work)
+
+    def _on_integra_sync_one(self, osd_cfg: OsdConfig, font_bytes: bytes | None) -> None:
+        style = Path(osd_cfg.font_source or "custom").stem if font_bytes is not None else (osd_cfg.font_source or "monolith_rune")
+        self._on_integra_sync_font_id(style, font_bytes, osd_cfg.fg_color)
+
+    def _on_integra_sync_all(self, osd_cfg: OsdConfig) -> None:
+        self._on_integra_sync_all_color(osd_cfg.fg_color)
 
     # ------------------------------------------------------------ Close --
 

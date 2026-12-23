@@ -180,3 +180,62 @@ def test_all_30_builtin_fonts_listed_for_halo_export() -> None:
     non_default = [fid for fid, _ in BUILTIN_FONT_STYLES if fid != "default"]
     assert len(non_default) == 30
     assert "monolith_rune" in non_default
+
+
+def test_patch_halo_analog_buffer_count_rewrites_both_pipelines_cleanly() -> None:
+    sample = (
+        '#!/system/bin/sh\n'
+        'printf \'%s\\n\' "{\\"Nodes\\":[{\\"framerate\\":3932160,\\"bufferCount\\":4}]}" > $VPIPE\n'
+        'printf \'%s\\n\' "{\\"Nodes\\":[{\\"framerate\\":3932160,\\"bufferCount\\":4}]}" > $VPIPE\n'
+    )
+    patched, count = integra.patch_halo_analog_buffer_count_text(sample, 2)
+    assert count == 2
+    assert '\\"bufferCount\\":2' in patched
+    assert '\\"bufferCount\\":4' not in patched
+
+    with pytest.raises(ValueError):
+        integra.patch_halo_analog_buffer_count_text(sample, 1)
+    with pytest.raises(ValueError):
+        integra.patch_halo_analog_buffer_count_text("#!/system/bin/sh\necho hi\n", 2)
+
+
+def test_apply_and_restore_integra_analog_latency_patch_safe_commands() -> None:
+    cmds: list[list[str]] = []
+    sample_script = (
+        '#!/system/bin/sh\n'
+        'printf \'%s\\n\' "{\\"portDef\\":[{\\"bufferCount\\":4}]}" > $VPIPE\n'
+    )
+
+    def fake_runner(cmd: list[str], timeout: float = 10.0) -> subprocess.CompletedProcess:
+        cmds.append(cmd)
+        if cmd[1:] == ["devices"]:
+            return subprocess.CompletedProcess(cmd, 0, "List of devices attached\nINT42\tdevice\n", "")
+        if cmd[1:] == ["-s", "INT42", "shell", "getprop ro.product.device"]:
+            return subprocess.CompletedProcess(cmd, 0, "e3t_zv901\n", "")
+        if len(cmd) >= 5 and "HVER=" in cmd[4]:
+            return subprocess.CompletedProcess(
+                cmd, 0, "DEV=e3t_zv901\nHALO=1\nHVER=0.9.157\nABUF=bufferCount\\\":4\nABAK=0\n", ""
+            )
+        if len(cmd) >= 5 and f"cat {integra.HALO_ANALOG_SH}" in cmd[4]:
+            return subprocess.CompletedProcess(cmd, 0, sample_script, "")
+        if len(cmd) >= 5 and "PATCH_OK" in cmd[4]:
+            return subprocess.CompletedProcess(cmd, 0, "PATCH_OK\n", "")
+        if len(cmd) >= 5 and "RESTORE_OK" in cmd[4]:
+            return subprocess.CompletedProcess(cmd, 0, "RESTORE_OK\n", "")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    ok, msg = integra.apply_integra_analog_latency_patch(2, adb_exe="adb", runner=fake_runner)
+    assert ok, msg
+    assert "bufferCount=2" in msg
+
+    ok_r, msg_r = integra.restore_integra_analog_latency_patch(adb_exe="adb", runner=fake_runner)
+    assert ok_r, msg_r
+    assert "wiederhergestellt" in msg_r
+
+    joined = "\n".join(" ".join(c) for c in cmds)
+    assert "/vendor" not in joined
+    assert "halo_boot.sh" not in joined
+    assert "enable_uvc" not in joined
+    assert "/system/bin/sh -n" in joined
+    assert integra.HALO_ANALOG_SH_BACKUP in joined
+
