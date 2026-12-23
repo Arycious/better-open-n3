@@ -97,7 +97,8 @@ static void test_fallback(void)
     CHECK(step(&b, n, field_end(n) - 3100 - (BEAM_PERIOD_US - BEAM_LATCH_US), 1) == BEAM_PHASE);
     n = started(&b);                                             /* drawing got slow */
     b.draw_peak = 20000;
-    CHECK(step(&b, n, vsync_at(n), 1) == BEAM_MARGIN);
+    CHECK(step(&b, n, vsync_at(n), 1) == BEAM_MARGIN && b.trouble == 1);
+    CHECK(step(&b, n + 1, vsync_at(n + 1), 1) != BEAM_GO && b.trouble == 1);   /* once per fallback */
 
     /* A field that never came, and one drawn too late: a second of complete frames. */
     for (int drawn = 0; drawn < 2; drawn++) {
@@ -107,7 +108,7 @@ static void test_fallback(void)
         CHECK(beam_decide(&b, n, now, vsync_at(n), 1, &deadline) == BEAM_GO);
         beam_sent(&b, n);
         beam_done(&b, now, deadline - 10, deadline + 1000, deadline, drawn);
-        CHECK(b.count[BEAM_LATE] == 1);
+        CHECK(b.count[BEAM_LATE] == 1 && b.trouble == 1);
         complete(&b, n);
         uint32_t k = n + 1;
         while (step(&b, k, vsync_at(k), 1) != BEAM_GO) { CHECK(k < n + 80); k++; }
@@ -167,6 +168,30 @@ static void test_queue(void)
     /* A Beam field that arrived one refresh late: complete frames until the queue is empty. */
     n = started(&b);
     CHECK(step(&b, n, vsync_at(n), 0) == BEAM_QUEUE && step(&b, n + 1, vsync_at(n + 1), 1) == BEAM_WAIT);
+}
+
+/* replace: one busy queue costs no pause, a second one in a row does. Off it changes nothing. */
+static void test_replace(void)
+{
+    beam_state b;
+    uint32_t n = started(&b);
+    b.replace = 1;
+    for (int k = 0; k < 5; k++) {
+        CHECK(step(&b, n, vsync_at(n), 0) == BEAM_GO && b.replaced == (uint32_t)k + 1u && !beam_skip(&b, n));
+        for (n++; n % 7; n++) CHECK(step(&b, n, vsync_at(n), 1) == BEAM_GO);
+    }
+    CHECK(step(&b, n, vsync_at(n), 0) == BEAM_GO && step(&b, n + 1, vsync_at(n + 1), 0) == BEAM_QUEUE);
+    for (int i = 2; i <= BEAM_PAUSE; i++) CHECK(step(&b, n + i, vsync_at(n + i), 1) == BEAM_WAIT);
+    CHECK(step(&b, n + 1 + BEAM_PAUSE, vsync_at(n + 1 + BEAM_PAUSE), 1) == BEAM_GO && !b.count[BEAM_LATE]);
+    beam_report_reset(&b);
+    CHECK(!b.replaced && b.replace);
+
+    n = started(&b);                                             /* no time left: replacing does not help */
+    b.replace = 1;
+    CHECK(step(&b, n, 0, 0) == BEAM_PHASE && !b.replaced);
+    memset(&b, 0, sizeof b);                                     /* and never to begin with */
+    b.replace = 1;
+    for (n = 1; n < 20; n++) CHECK(step(&b, n, vsync_at(n), 0) != BEAM_GO);
 }
 
 #ifdef __linux__
@@ -232,6 +257,7 @@ int main(void)
     test_fallback();
     test_restart();
     test_queue();
+    test_replace();
 #ifdef __linux__
     test_vsync_grid();
 #endif

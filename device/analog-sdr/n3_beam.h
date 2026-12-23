@@ -31,8 +31,11 @@ typedef struct {
     uint64_t ready_peak, draw_peak;         /* slowly falling maxima */
     uint32_t decided, sent, resume, good_gen, good;
     uint32_t blocked_gen, skip_gen, blocked, need;
+    int replace;                            /* see beam_decide */
+    uint32_t replaced_gen;
+    uint32_t trouble;                       /* fields that ended Beam for lack of time, or came late */
     /* since the last report */
-    uint32_t fields, count[BEAM_REASONS];
+    uint32_t fields, replaced, count[BEAM_REASONS];
     uint64_t early_sum, margin_min;
 } beam_state;
 
@@ -67,14 +70,25 @@ static beam_reason beam_time(const beam_state *b, uint32_t gen, uint64_t now, ui
     return (ready > now ? ready : now) + draw <= *deadline ? BEAM_GO : BEAM_MARGIN;
 }
 
-/* Once per field, with the rows above the cut drawn. queue_free: VIDEO0 holds only the frame on the LCD. */
+/* Once per field, with the rows above the cut drawn. queue_free: VIDEO0 holds only the frame on the LCD.
+ *
+ * replace: now and then the display takes a surface one refresh late although it came 4-6 ms early. When two
+ * are ready VIDEO0 shows the newer one and gives both others back (15 of 15 times on the goggles), so this field may
+ * go out early all the same and takes the late one's place: one field is never shown, and Beam goes on. If the next
+ * decision finds the queue busy again it falls back. */
 static beam_reason beam_decide(beam_state *b, uint32_t gen, uint64_t now, uint64_t vs, int queue_free, uint64_t *deadline)
 {
     const int running = b->sent && b->sent + 1u == gen;
     beam_reason r = beam_time(b, gen, now, vs, deadline);
     b->decided = gen;
     if (running) {
-        if (r == BEAM_GO && !queue_free) r = BEAM_QUEUE;
+        if (r == BEAM_GO && !queue_free) {
+            if (b->replace && b->replaced_gen + 1u != gen) {
+                b->replaced_gen = gen;
+                b->replaced++;
+            } else r = BEAM_QUEUE;
+        }
+        if (r == BEAM_PHASE || r == BEAM_MARGIN) b->trouble++;
         if (r != BEAM_GO) {
             b->resume = gen + BEAM_PAUSE;
             b->good = 0;
@@ -126,6 +140,7 @@ static void beam_done(beam_state *b, uint64_t sent, uint64_t begin, uint64_t fin
     }
     if (drawn && finish <= deadline) return;
     b->count[BEAM_LATE]++;
+    b->trouble++;
     b->hold_until = finish + BEAM_HOLD_US;
     b->healthy = 0;
     b->resume = b->sent + 1u + BEAM_PAUSE;
@@ -134,7 +149,7 @@ static void beam_done(beam_state *b, uint64_t sent, uint64_t begin, uint64_t fin
 
 static void beam_report_reset(beam_state *b)
 {
-    b->fields = 0;
+    b->fields = b->replaced = 0;
     b->early_sum = b->margin_min = 0;
     for (int i = 0; i < BEAM_REASONS; i++) b->count[i] = 0;
 }

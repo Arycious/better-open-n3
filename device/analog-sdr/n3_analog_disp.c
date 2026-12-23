@@ -842,6 +842,15 @@ static int next_surface(uint32_t frames)
 #include "n3_beam.h"
 static beam_state beam;
 
+/* beam_decide: on unless this file exists; read at start and with every report. */
+#define NO_BEAM_REPLACE_PATH "/data/local/tmp/odji/no_beam_replace"
+static void beam_replace_update(void)
+{
+    const int on = access(NO_BEAM_REPLACE_PATH, F_OK) != 0;
+    if (on != beam.replace) fprintf(stderr, "n3_analog_disp: beam replace %s\n", on ? "on" : "off");
+    beam.replace = on;
+}
+
 /* 1 while the newest surface is on the LCD and none waits behind it: every other one came back. */
 static int beam_queue_free(void)
 {
@@ -2219,6 +2228,7 @@ int main(int argc, char **argv)
     channel_set_grid(&ic, ic.band_idx, ic.ch_idx, now_us());
     ic.live = 1;
     exp_disp_latest_update();
+    beam_replace_update();
     exp_vsync_update();
     uint32_t restage_n = 0;   /* restage=: YUV frames scaled from row 0 at commit (nothing usable staged) */
     while (!g_stop) {
@@ -2574,7 +2584,9 @@ report:;
                 fprintf(stderr, "beam: early=%u/%u wait=%u phase=%u margin=%u queue=%u late=%u ahead_us=%u margin_min_us=%u\n", beam.fields, nrep,
                         beam.count[BEAM_WAIT], beam.count[BEAM_PHASE], beam.count[BEAM_MARGIN], beam.count[BEAM_QUEUE], beam.count[BEAM_LATE],
                         beam.fields ? (unsigned)(beam.early_sum / beam.fields) : 0u, (unsigned)beam.margin_min);
+            if (beam_on && beam.replace) fprintf(stderr, "beam: replaced=%u\n", beam.replaced);
             beam_report_reset(&beam);
+            beam_replace_update();
             exp_disp_latest_update();
             exp_vsync_update();
             t_report = now;
