@@ -636,22 +636,15 @@ static void suite_readings(void)
     CHECK(batt_pct_from_mv(8400) == 100 && batt_pct_from_mv(8000) == 85 && batt_pct_from_mv(7800) == 73);
     CHECK(batt_pct_from_mv(7000) == 15 && batt_pct_from_mv(6600) == 0 && batt_pct_from_mv(9000) == 100);
     CHECK(batt_pct_from_mv(6000) == 0 && batt_pct_from_mv(0) == -1 && batt_pct_from_mv(7600) == 60);
-    batt_state alarm = { .mv = 7500, .pct = 10, .changed_at = 50 * S };
-    CHECK(batt_alarm_interval_us(&alarm, 51 * S) == 0);
-    alarm.pct = 9;
-    CHECK(batt_alarm_interval_us(&alarm, 51 * S) == 30 * S);
-    alarm.pct = 6;
-    CHECK(batt_alarm_interval_us(&alarm, 51 * S) == 30 * S);
-    alarm.pct = 5;
-    CHECK(batt_alarm_interval_us(&alarm, 51 * S) == 10 * S);
-    CHECK(batt_alarm_interval_us(&alarm, 62 * S) == 0);
-    alarm.pct = 80;
-    alarm.mv = 6800;
-    CHECK(batt_alarm_interval_us(&alarm, 51 * S) == 30 * S);
-    alarm.mv = 6700;
-    CHECK(batt_alarm_interval_us(&alarm, 51 * S) == 10 * S);
-    alarm.mv = 0;
-    CHECK(batt_alarm_interval_us(&alarm, 51 * S) == 0);
+    /* the low-battery beep: DJI's percentage or the voltage curve, whichever is lower, and only a fresh reading */
+    static const struct { int pct, mv; unsigned at, every; } beep[] = {
+        { 10, 7500, 51, 0 }, { 9, 7500, 51, 30 }, { 6, 7500, 51, 30 }, { 5, 7500, 51, 10 }, { 5, 7500, 62, 0 },
+        { 80, 6800, 51, 30 }, { 80, 6700, 51, 10 }, { 80, 0, 51, 0 },
+    };
+    for (unsigned i = 0; i < sizeof beep / sizeof beep[0]; i++) {
+        const batt_state b = { .mv = beep[i].mv, .pct = beep[i].pct, .changed_at = 50 * S };
+        CHECK(batt_alarm_interval_us(&b, beep[i].at * S) == beep[i].every * S);
+    }
     CHECK(batt_pct_step(80, 70) == 79 && batt_pct_step(80, 80) == 80 && batt_pct_step(70, 80) == 71);
     CHECK(batt_pct_step(-1, 70) == 70 && batt_pct_step(70, -1) == -1);
     /* the backup moves 1 % a new log line, from the first reading on */

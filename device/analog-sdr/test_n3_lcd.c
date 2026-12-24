@@ -4,6 +4,7 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#include <dirent.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -14,7 +15,6 @@
 #include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
-#include <dirent.h>
 #include <sched.h>
 #include <sys/ioctl.h>
 #include <sys/prctl.h>
@@ -122,7 +122,7 @@ static struct {
 static double sim_period(void) { return (double)sim.timing[4] * sim.timing[9] / 148.5; }
 static const double sim_field_us = 1001000.0 / 60.0;
 
-static void reload(void);
+static void load_words(void);
 static void sim_run(uint64_t until)
 {
     while (sim_now < until) {
@@ -131,7 +131,7 @@ static void sim_run(uint64_t until)
         if (next > (double)sim_now) sim_now = (uint64_t)next;
         const int alive = !sim.dead_at || sim_now < sim.dead_at;
         if (sim.fails_at && sim_now >= sim.fails_at) { sim.failing = 1; sim.fails_at = 0; }
-        if (sim.reinit_at && sim_now >= sim.reinit_at) { sim.reinit_at = 0; memcpy(sim.timing, sim.driver, sizeof sim.timing); reload(); }
+        if (sim.reinit_at && sim_now >= sim.reinit_at) { sim.reinit_at = 0; memcpy(sim.timing, sim.driver, sizeof sim.timing); load_words(); }
         if (sim.vsync <= sim.field) {
             if (alive) n3_lcd_vsync(NULL, NULL, NULL);
             if (sim.last_vsync && sim.vsync - sim.last_vsync > sim.longest) sim.longest = sim.vsync - sim.last_vsync;
@@ -184,7 +184,6 @@ static void load_words(void)
     sim.dsi[N3_DSI_ERROR_IRQ / 4] = 0x181fff;
     for (int i = 0; i < 2; ++i) sim.dsi[n3_regs_dsi_at[i] / 4] = n3_regs_timings[k].dsi[i];
 }
-static void reload(void) { load_words(); }
 static void *sim_mmap(void *at, size_t size, int prot, int flags, int fd, long offset)
 {
     (void)at; (void)size; (void)prot; (void)flags;
@@ -229,13 +228,7 @@ static void sim_write(volatile uint32_t *p, uint32_t v)
     if (p != sim.lcdc || !v || was) return;
     /* turned on again: the controller takes the new timing and starts a frame */
     CHECK(sim.lcdc[N3_LCDC_COMMIT / 4] == 1);
-    int k = -1;
-    for (int t = 0; t < N3_REGS_TIMINGS; ++t) {
-        int same = 1;
-        for (int i = 0; i < 5; ++i) same &= sim.lcdc[n3_regs_lcdc_at[i] / 4] == n3_regs_timings[t].lcdc[i];
-        for (int i = 0; i < 2; ++i) same &= sim.dsi[n3_regs_dsi_at[i] / 4] == n3_regs_timings[t].dsi[i];
-        if (same) k = t;
-    }
+    const int k = n3_regs_now();
     CHECK(k >= 0);                   /* a whole timing, for both circuits */
     const uint32_t ht = n3_regs_timings[k].htotal, vt = n3_regs_timings[k].vtotal;
     const uint32_t t[13] = {148500, 1920, ht - 90, ht - 88, ht, 0, 1080, vt - 33, vt - 31, vt, 0, 0, 0};
@@ -465,76 +458,86 @@ static void test_priorities(const char *receiver)
     memset(n3_lcd_driver, 0, sizeof n3_lcd_driver);
 }
 
-/* The same sessions with the changes made in the controller: no pause, a failing link repaired, else the driver. */
-static void test_direct(void)
+/* Whole sessions. changes: of the timing, all of them made in the controller itself when it can be used; out: seconds with
+ * the LCD locked at a phase outside the range, 0 for never. */
+static void test_sessions(void)
 {
-    static sim_input (*const inputs[])(uint64_t) = { steady, steady_ultra, short_losses, weak, gone, pal_after_60 };
-    with_regs = 1;
-    for (unsigned i = 0; i < sizeof inputs / sizeof *inputs; ++i) {
-        session(inputs[i], 300, 0);
-        CHECK(sim.changes == 2 && sim.direct == 2 && !sim.resets && !sim.out_of_range);
-        CHECK(sim.longest < 17000);
+    static const struct { sim_input (*input)(uint64_t); unsigned seconds, changes, out; } T[] = {
+        { off, 60, 0, 0 }, { steady, 300, 2, 0 }, { steady_ultra, 300, 2, 0 }, { short_losses, 300, 2, 0 },
+        { weak, 600, 2, 0 },                     /* a signal that comes and goes keeps the timing */
+        { gone, 120, 2, 0 }, { pal_after_60, 120, 2, 0 }, { battery_change, 200, 4, 10 },
+        /* the lock on the other camera takes some seconds, not the two minutes between recalibrations */
+        { other_channel, 200, 4, 10 }, { other_channel_ultra, 200, 4, 10 },
+    };
+    for (with_regs = 0; with_regs < 2; with_regs++) {
+        for (unsigned i = 0; i < sizeof T / sizeof *T; i++) {
+            session(T[i].input, T[i].seconds, 0);
+            CHECK(sim.changes == T[i].changes && sim.direct == (with_regs ? sim.changes : 0) && !sim.resets);
+            CHECK(T[i].out ? sim.out_of_range < T[i].out * S : !sim.out_of_range);
+            CHECK(!with_regs || sim.longest < 17000);
+        }
+        srand(1 + (unsigned)with_regs);
+        for (int i = 0; i < 40; i++) {
+            mode_until = 0;
+            fail_every = (unsigned)i % 4;
+            slip_every = (unsigned)i % 3;
+            session(any_order, 300, 0);
+            CHECK(!with_regs || (sim.direct == sim.changes && sim.longest < 17000));
+        }
+        for (int i = 0; i < 300; i++) session(i & 1 ? steady : steady_ultra, 60, 100 * S + (uint64_t)rand() % (50 * S));
+        fail_every = slip_every = 0;
     }
-    session(battery_change, 200, 0);
-    CHECK(sim.changes == 4 && sim.direct == 4 && sim.longest < 17000 && sim.out_of_range < 10 * S);
-    session(other_channel_ultra, 200, 0);
-    CHECK(sim.changes == 4 && sim.direct == 4 && sim.longest < 17000 && sim.out_of_range < 10 * S);
-    fail_every = 1;                  /* every change leaves a failing link */
-    session(steady, 100, 0);
-    CHECK(sim.direct == 2 && sim.changes == 2 && sim.resets == 2 && sim.longest < 17000);
-    stubborn = 1;                    /* no reset helps: the driver does it, then and from there on */
-    session(steady, 200, 0);
-    CHECK(sim.direct == 1 && sim.resets == 3 && sim.changes > 2);
-    fail_every = 0;
-    hopeless = 1;                    /* nor does the driver: three tries, not one after the other for ever */
-    later.fails_at = 130 * S;
-    session(steady, 200, 0);
-    CHECK(sim.direct == 1 && sim.changes == 4 && sim.resets <= 20);
-    session(off, 200, 0);
-    CHECK(!sim.direct && sim.changes == 3 && sim.resets <= 20);
-    later.fails_at = 0;
-    hopeless = 0;
-    stubborn = 0;
-    slip_every = 1;                  /* every change leaves the link a little off: reset within half a second, and nothing else done */
-    session(steady, 100, 0);
-    CHECK(sim.direct == 2 && sim.changes == 2 && sim.resets == 2 && sim.longest < 17000 && sim.slipped < S / 2);
-    session(steady_ultra, 100, 0);
-    CHECK(sim.direct == 2 && sim.changes == 2 && sim.resets == 2 && sim.longest < 17000 && sim.slipped < S / 2);
-    slip_every = 2;                  /* the way back: seen by the watcher's last looks */
-    session(steady, 100, 0);
-    CHECK(sim.direct == 2 && sim.resets == 1 && sim.slipped < S / 5);
-    slip_every = 1;
-    stubborn = 1;                    /* and when no reset helps it is left alone, not reset for ever */
-    session(steady, 200, 0);
-    CHECK(sim.direct == 2 && sim.changes == 2 && sim.resets == 3);
-    stubborn = 0;
-    slip_every = 0;
-    later.fails_at = 160 * S;        /* the link fails long after a change */
-    session(steady, 200, 0);
-    CHECK(sim.direct == 2 && sim.changes == 2 && sim.resets == 1);
-    session(off, 100, 0);            /* and with Low Latency off */
-    CHECK(!sim.changes && sim.resets == 1);
+    with_regs = 0;
+}
+
+/* Changes in the controller that go wrong: a failing link is repaired, else the driver does it. */
+static void test_faults(void)
+{
+    static const struct {
+        sim_input (*input)(uint64_t);
+        unsigned seconds, fail_every, slip_every, stubborn, hopeless, fails_at; /* what goes wrong; fails_at: s from the start */
+        unsigned changes, direct, resets, slipped;          /* what comes of it; slipped: 1/s, the longest it may last */
+    } T[] = {
+        { steady, 100, 1, 0, 0, 0, 0, 2, 2, 2, 0 },         /* every change leaves a failing link */
+        { steady, 200, 1, 0, 1, 0, 0, 5, 1, 3, 0 },         /* no reset helps: the driver does it, then and from there on */
+        { steady, 200, 0, 0, 1, 1, 30, 4, 1, 20, 0 },        /* nor does the driver: three tries, not for ever */
+        { off, 200, 0, 0, 1, 1, 30, 3, 0, 20, 0 },
+        { steady, 100, 0, 1, 0, 0, 0, 2, 2, 2, 2 },         /* every change leaves the link a little off: reset soon */
+        { steady_ultra, 100, 0, 1, 0, 0, 0, 2, 2, 2, 2 },
+        { steady, 100, 0, 2, 0, 0, 0, 2, 2, 1, 5 },         /* the way back: seen by the watcher's last looks */
+        { steady, 200, 0, 1, 1, 0, 0, 2, 2, 3, 0 },         /* no reset helps: left alone, not reset for ever */
+        { steady, 200, 0, 0, 0, 0, 60, 2, 2, 1, 0 },        /* the link fails long after a change */
+        { off, 100, 0, 0, 0, 0, 60, 0, 0, 1, 0 },           /* and with Low Latency off */
+    };
+    with_regs = 1;
+    for (unsigned i = 0; i < sizeof T / sizeof *T; i++) {
+        fail_every = T[i].fail_every;
+        slip_every = T[i].slip_every;
+        stubborn = (int)T[i].stubborn;
+        hopeless = (int)T[i].hopeless;
+        later.fails_at = T[i].fails_at ? (100 + T[i].fails_at) * S : 0;
+        session(T[i].input, T[i].seconds, 0);
+        CHECK(sim.changes == T[i].changes && sim.direct == T[i].direct && sim.resets == T[i].resets);
+        CHECK(!T[i].slipped || sim.slipped < S / T[i].slipped);
+        CHECK(stubborn || sim.longest < 17000);
+    }
+    fail_every = slip_every = 0;
+    stubborn = hopeless = 0;
     later.fails_at = 0;
     later.reinit_at = 160 * S;       /* the driver starts the display again: locked again soon, not in two minutes */
     session(steady, 200, 0);
-    CHECK(sim.direct == 3 && sim.changes == 3);
-    CHECK(sim.back_at > 160 * S && sim.back_at < 185 * S);
+    CHECK(sim.direct == 3 && sim.changes == 3 && sim.back_at > 160 * S && sim.back_at < 185 * S);
     later.reinit_at = 0;
     later.stale_from = 100 * S;      /* the status word says "picture ended" for 40 s: nothing is written on its word */
     later.stale_to = 140 * S;
-    session(steady, 200, 0);
-    CHECK(sim.direct && sim.direct < sim.changes); /* the driver did it meanwhile, and no longer than needed */
-    CHECK(sim.out_of_range < 15 * S);
+    session(steady, 200, 0);         /* the driver did it meanwhile, and no longer than needed */
+    CHECK(sim.direct && sim.direct < sim.changes && sim.out_of_range < 15 * S);
     later.stale_from = later.stale_to = 0;
     later.left_tuned = 1;            /* a session was killed together with its watcher; the driver says 60 Hz */
     session(off, 30, 0);
     CHECK(sim.direct == 1 && sim.changes == 1);
     later.left_tuned = 0;
-    srand(2);
-    for (int i = 0; i < 40; i++) { mode_until = 0; fail_every = (unsigned)i % 4; slip_every = (unsigned)i % 3; session(any_order, 300, 0); CHECK(sim.direct == sim.changes && sim.longest < 17000); }
-    for (int i = 0; i < 300; i++) session(i & 1 ? steady : steady_ultra, 60, 100 * S + (uint64_t)rand() % (50 * S));
     with_regs = 0;
-    fail_every = slip_every = 0;
 }
 
 /* On a weak signal the lock for Standard is counted from the phase Ultra had, and never with another camera. */
@@ -566,45 +569,15 @@ static void test_counted(void)
     CHECK(sim.changes == 2 && !tuned_since);
 }
 
-int main(int argc, char **argv)
+int main(void)
 {
-    const int only = argc > 1 ? atoi(argv[1]) : 0;   /* one part on its own */
-    if (!only || only == 1) {
-        session(off, 60, 0);
-        CHECK(sim.changes == 0);
-        session(steady, 300, 0);
-        CHECK(sim.changes == 2 && !sim.out_of_range);
-        session(steady_ultra, 300, 0);
-        CHECK(sim.changes == 2 && !sim.out_of_range);
-        session(short_losses, 300, 0);
-        CHECK(sim.changes == 2);
-        session(weak, 600, 0);
-        CHECK(sim.changes == 2);                         /* a signal that comes and goes keeps the timing */
-        session(battery_change, 200, 0);
-        CHECK(sim.changes == 4 && sim.out_of_range < 10 * S);
-        session(gone, 120, 0);
-        CHECK(sim.changes == 2);
-        session(pal_after_60, 120, 0);
-        CHECK(sim.changes == 2);
-        srand(1);
-        for (int i = 0; i < 40; i++) { mode_until = 0; session(any_order, 300, 0); }
-        for (int i = 0; i < 300; i++) session(i & 1 ? steady : steady_ultra, 60, 100 * S + (uint64_t)rand() % (50 * S));
-        sim_now = 0;
-    }
-    if (!only || only == 2) {
-        test_priorities("s2_sdr_daemon");
-        test_priorities("odji_s2_sdr_dae");
-    }
-    if (!only || only == 3) {
-        /* The lock on the other camera takes some seconds, not the two minutes between recalibrations. */
-        session(other_channel, 200, 0);
-        CHECK(sim.changes == 4 && sim.out_of_range < 10 * S);
-        session(other_channel_ultra, 200, 0);
-        CHECK(sim.changes == 4 && sim.out_of_range < 10 * S);
-    }
-    if (!only || only == 4) test_direct();
-    if (!only || only == 5) test_early();
-    if (!only || only == 6) test_counted();
+    test_sessions();
+    sim_now = 0;
+    test_priorities("s2_sdr_daemon");
+    test_priorities("odji_s2_sdr_dae");
+    test_faults();
+    test_early();
+    test_counted();
     puts("lcd: ok");
     return 0;
 }
