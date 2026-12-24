@@ -27,6 +27,7 @@ corresponding source or a written offer for it (section 5).
 - `device/video0-rx/`
 - `device/analog-sdr/`: `n3_analog_disp.c`, `mod_n3_menu.c`, `n3_shm.h`,
   `n3_conf.h`, `n3_menu.h`, `n3_hud.h`, `n3_channel.h`, `n3_ui_draw.h`,
+  `n3_ui_cache.h`, `n3_beam.h`, `n3_lcd_phase.h`, `n3_lcd_regs.h`, `n3_buzzer.h`,
   `n3_overlay_yuv.h`, `n3_scale_yuv.h` (section 3.2), `n3_guard.h`, `n3_avc.h`,
   `n3_avc_queue.h`, `n3_mp4.h`, `n3_dvr.h`, `n3_play.h`, `make_ui_font.ps1`,
   `build_userspace.ps1`, `build_hooks.ps1`, `*.sh`, `n3_lk_load.c`,
