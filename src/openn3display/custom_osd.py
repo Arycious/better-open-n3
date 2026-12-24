@@ -98,8 +98,8 @@ HUD_FRAME_LABELS: tuple[tuple[int, str], ...] = (
 )
 
 ANALOG_BOOST_LABELS: tuple[tuple[int, str], ...] = (
-    (0, "Balanced (v0.6.1 QUAD4R + Auto-VOP)"),
-    (1, "Race Ultra-Low-Latency (-3.5 ms)"),
+    (0, "Balanced (QUAD4R + Light-Sync Fix)"),
+    (1, "Race Ultra-Low-Latency (Ultra Beam-Race ~49 ms NTSC + PAL 6-Strip)"),
     (2, "Crisp Freestyler HQ (+Schärfe & Chroma)"),
     (3, "Long-Range Weak-Signal DX (Max Sync)"),
 )

@@ -41,7 +41,12 @@ RATTR static inline void sharpen_(const CF *y, CF *Y, CF thr, CF k, CF pmax)
 /* Comb match for one chunk: 3-line where both neighbours match, else the matching 2-line, else 1-D (band-pass
  * alone). Match: the line difference with the subcarrier notched out, over 3 px. Missing neighbour: bu / bd huge.
  * Out: c (the comb's chroma estimate) and kw (0 lines match .. 1 1-D) at [-5, CH+5); s[-8 .. CH+8). */
-RATTR static inline void comb_(const CF *s, const float *uu0, const float *ww0, CF bu, CF bd, int both_lines, CF T,
+#ifdef RHALF_INPUT
+#define COMB_INPUT CF
+#else
+#define COMB_INPUT float
+#endif
+RATTR static inline void comb_(const CF *s, const COMB_INPUT *uu0, const COMB_INPUT *ww0, CF bu, CF bd, int both_lines, CF T,
                                CF iT2, CF m0, CF m1, CF m2, CF m3, CF *c, CF *kw)
 {
     const CF c0 = (CF)0, c1 = (CF)1, chalf = (CF)0.5f, cq = (CF)0.25f;
@@ -99,7 +104,12 @@ RATTR static void RNAME(const cvbs_t *d, int64_t lam, const cvbs_rowc_t *rc, cvb
      * (bbad: its chroma is turned) is missing too, on its own row (1-D) and as the neighbour of another. */
     const int cbad = color && a->bbad;
     const cvbs_aline_t *cu = up && !cbad && !(color && up->bbad) ? up : 0, *cw = dn && !cbad && !(color && dn->bbad) ? dn : 0;
+#ifdef RHALF_INPUT
+    const CF *u = (cu ? cu->half_px : a->half_px) + PXO;
+    const CF *w = (cw ? cw->half_px : a->half_px) + PXO;
+#else
     const float *u = cu ? cu->px + PXO : a->px + PXO, *w = cw ? cw->px + PXO : a->px + PXO;
+#endif
     const CF huge = (CF)60000.0f;
     const CF bu = cu ? (CF)0 : huge, bd = cw ? (CF)0 : huge;
     const int both_lines = cu && cw;
@@ -120,9 +130,17 @@ RATTR static void RNAME(const cvbs_t *d, int64_t lam, const cvbs_rowc_t *rc, cvb
     CF dprev = c0;                                          /* TNR change at x0 - 1 (before yh[x0 - 1] was updated) */
 
     for (int x0 = 0; x0 < CVBS_W; x0 += CH) {
-        const float *sf = line + PXO + x0, *uu0 = u + x0, *ww0 = w + x0;    /* index i = x - x0 */
-        CF sb[CH + 16], *s = sb + 8;                        /* this line, s[-8 .. CH+8) */
-        for (int i = -8; i < CH + 8; i++) s[i] = (CF)sf[i];
+        const float *sf = line + PXO + x0;
+        const COMB_INPUT *uu0 = u + x0, *ww0 = w + x0;
+        CF sb[CH + 16]; const CF *s = sb + 8;
+#ifdef RHALF_INPUT
+        if (line == a->px) {
+            s = a->half_px + PXO + x0;
+        } else
+#endif
+        {
+            for (int i = -8; i < CH + 8; i++) sb[i + 8] = (CF)sf[i];
+        }
         CF Yb[CH + 4], U[CH], V[CH], *Y = Yb + 2;           /* Y[-2 .. CH+1] */
         if (color) {
             CF cbuf[CH + 10], kwb[CH + 10], wrb[CH + 6], wib[CH + 6], yrb[CH + 6];
@@ -260,6 +278,7 @@ RATTR static void RNAME(const cvbs_t *d, int64_t lam, const cvbs_rowc_t *rc, cvb
     }
 }
 
+#undef COMB_INPUT
 #undef LUMA_
 #undef soften_
 #undef sharpen_

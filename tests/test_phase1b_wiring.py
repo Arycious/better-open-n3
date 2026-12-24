@@ -40,8 +40,9 @@ def test_decoder_config_carries_the_tuning_fields_with_the_magic() -> None:
     for field, source in (("despike", "g_despike"), ("mono_comb", "g_mono_comb"), ("contrast", "g_contrast"),
                           ("brightness", "g_brightness"), ("gamma", "g_gamma"), ("sharpness", "g_sharpness")):
         assert re.search(rf"c\.{field}\s*= .*{source}", cfg), field
-    # L4 was rejected: always the decoder's default 4-strip grid
-    assert re.search(r"c\.n_strips\s*= CVBS_STRIPS;", cfg)
+    # L4 was rejected on the bench (W3/W4): the decoder's default 4-strip grid (NTSC in Low Latency Mode: 6), 8 strips only with the
+    # exp_strips8 bench file since the parfor row-threshold fix (ANALOG_RESEARCH §40.2, tests/test_parfor_plan.py)
+    assert re.search(r"c\.n_strips\s*= g_strips8 \? CVBS_STRIPS_MAX : low_latency \? CVBS_STRIPS_LOW : CVBS_STRIPS;", cfg)
     # The magic and the fields are set before either decoder call reads c.
     assert cfg.index("c.ext_magic") < cfg.index("cvbs_init(g_cv, &c)") < cfg.index("cvbs_config(g_cv, &c)")
 
@@ -137,7 +138,8 @@ def test_l2_pipelines_the_sync_path_and_falls_back() -> None:
     assert read.count("spec_submit(fd, next)") == 3
 
 
-PERF_FIELDS = ["mode", "fp16", "std", "il", "clr", "di", "ant", "fps", "dec_us", "steps", "par", "ren_us", "di_us",
+PERF_FIELDS = ["mode", "fp16", "std", "il", "clr", "di", "ant", "fps", "dec_us", "steps", "par", "par3", "ren_us",
+               "di_us",
                "arr2buf_us", "q_us", "late", "conc%", "err", "clk", "burst%", "L", "reacq", "slips", "holes", "ovr",
                "dup", "txw", "m7lag_us", "pf", "cp", "dcfit", "bw5v2", "usb_ms", "rtdrop", "freezes", "freeze_max_ms",
                "restarts", "poll_ms", "majflt", "l2", "iqdrop", "iqpk_kb"]   # bw5v2 only while the opt-in 20 MHz rules are sent
@@ -156,8 +158,9 @@ def test_di_us_times_every_native_render() -> None:
     timed = _function(DAEMON, "render_native_timed")
     assert "cvbs_render_native_rows(g_cv, dst, (int)SHM3_MAX_W, r0, r1);" in timed and "g_di_us_acc +=" in timed
     assert DAEMON.count("cvbs_render_native_rows(") == 1            # only there
-    assert DAEMON.count("render_native_timed(") == 3                # its definition and the two callers
+    assert DAEMON.count("render_native_timed(") == 4                # its definition and the three callers
     assert "render_native_timed(" in _function(DAEMON, "video_stage_rows")
+    assert "render_native_timed(" in _function(DAEMON, "video_tail_rows")
     assert "render_native_timed(" in _function(DAEMON, "render_live_video_band")
 
 
@@ -279,6 +282,7 @@ typedef struct {
     int band_idx, ch_idx, std_mode, fast_bw, preset, auto_level, ant_mode, vsign_pos, aspect_16_9, show_osd;
     int saturation, brightness, contrast, gamma, sharpness, despike, mono_comb;
     int chroma_smooth, weak_adapt, rf_bw;
+    struct { int low_latency; } menu;
     const char *cmd_path;
 } input_ctl_t;
 static char sent[4096];
@@ -414,6 +418,24 @@ int main(void)
     CHECK(f && fread(text, 1, sizeof text - 1, f) > 0);
     if (f) fclose(f);
     CHECK(strncmp(text, "conf_v=3\n", 9) == 0);
+    /* Low Latency: Off for a conf without the key (v0.6.3 and older), each mode saved and read back, a value from a
+     * later version is Standard. The receiver only hears on or off. */
+    ic = fresh();
+    put("conf_v=3\nrf_bw=4\n");
+    load_and_apply_analog_conf(&ic, 0, 0);
+    CHECK(ic.menu.low_latency == LOW_LATENCY_OFF && strstr(sent, "set-low-latency 0\n"));
+    for (int mode = 0; mode < LOW_LATENCY_MODES; mode++) {
+        ic = fresh();
+        ic.menu.low_latency = mode;
+        save_analog_conf(&ic);
+        back = fresh();
+        load_and_apply_analog_conf(&back, 0, 0);
+        CHECK(back.menu.low_latency == mode && strstr(sent, mode ? "set-low-latency 1\n" : "set-low-latency 0\n"));
+    }
+    ic = fresh();
+    put("conf_v=3\nlow_latency=9\n");
+    load_and_apply_analog_conf(&ic, 0, 0);
+    CHECK(ic.menu.low_latency == LOW_LATENCY_STANDARD);
     /* A failed write, close or rename leaves the last good analog.conf and no .tmp behind. */
     for (int how = 0; how < 3; how++) {
         put("conf_v=3\nbrightness=5\n");
@@ -462,6 +484,7 @@ def conf_harness(tmp_path_factory: pytest.TempPathFactory) -> Path:
     defines += "\n" + "\n".join(re.search(rf"^#define {n} .*$", MENU, re.M)[0]
                                 for n in ("MENU_DESPIKE_DEFAULT", "MENU_MONO_COMB_DEFAULT", "MENU_CHROMA_SMOOTH_DEFAULT",
                                           "MENU_WEAK_ADAPT_DEFAULT", "MENU_RF_BW_DEFAULT"))
+    defines += "\n" + re.search(r"^enum \{ LOW_LATENCY_OFF.*$", MENU, re.M)[0]
     functions = "\n\n".join(_function(DISP, n) for n in (
         "picture_adj_load", "picture_adj_step", "picture_adj_text", "send_picture_tuning", "save_analog_conf",
         "load_and_apply_analog_conf"))

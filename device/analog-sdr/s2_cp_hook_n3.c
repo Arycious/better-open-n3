@@ -393,7 +393,7 @@ static __attribute__((noinline)) uint32_t cp_update_dc(
  *           so the odd samples drop out and no I/Q average or IF filter runs (djAI, MIT, has the same
  *           idea on the AP core). Equals mode 0 without the IF filter on every second sample
  *           (tests/test_batch2_rate30.py).
- *       7 = 4-ant i8x4 QuadFusion (16 B/s, 4 x int8 I/Q in bytes 0..7; one output byte per sample;
+ *       7 = 4-ant i8x4 QuadFusion (8 B/s, 4 x int8 I/Q; one output byte per sample;
  *           n_groups4 = outputs / 2, even).
  *       8 = 1-ant 30.72M -> 15.36M int8 I/Q (CP_OP_IQ_30M_PAIR, 16 B per output, 2 output bytes;
  *           n_groups4 = outputs / 2): ((z[2k] + z[2k+1]) / 2 - dc_a) / 2 per lane, >> sh, saturated to
@@ -623,15 +623,14 @@ static __attribute__((naked, noinline)) uint8_t *cp_demod_asm(
         "bne.n   86b\n\t"
         "b.n     90f\n\t"
 
-        /* ==== MODE 7: 4-ANT i8x4 QUADFUSION (RX0+RX1+ANT2+ANT3, 4 x int8 I/Q in bytes 0..7 of each 16 B) ==== */
+        /* ==== MODE 7: 4-ANT i8x4 QUADFUSION (RX0+RX1+ANT2+ANT3, 4 x int8 I/Q, 8 B a sample) ==== */
         "70:\n\t"
-        "adds    r0,  r0,  #8\n\t"              /* bytes 8..15 of each 16 B slot: all 4 chains at lag=0 */
         "subs    r2,  r2,  #1\n\t"
         "str     r2,  [sp, #32]\n\t"
         ".p2align 3\n\t"
         "71:\n\t"
         "pld     [r0, #256]\n\t"
-        "ldrd    r4,  r10, [r0], #16\n\t"       /* A: raw words */
+        "ldrd    r4,  r10, [r0], #8\n\t"        /* A: raw words */
         "ldrd    r2,  r12, [sp, #16]\n\t"
         "sxtab16 r3,  r2,  r4\n\t"              /* A: I01 */
         "sxtab16 r4,  r12, r4, ror #8\n\t"      /* A: Q01 */
@@ -647,7 +646,7 @@ static __attribute__((naked, noinline)) uint8_t *cp_demod_asm(
         "smlad   r2,  r9,  r7,  r2\n\t"
         "sub     r12, r12, r14\n\t"             /* A: im */
         "smlad   r2,  r10, r8,  r2\n\t"         /* A: re; r5..r8 are free */
-        "ldrd    r6,  r8,  [r0], #16\n\t"       /* B: raw words */
+        "ldrd    r6,  r8,  [r0], #8\n\t"        /* B: raw words */
         "ldr     r5,  [sp, #16]\n\t"
         "eor.w   r7,  r12, r12, asr #31\n\t"
         "eor.w   r14, r2,  r2,  asr #31\n\t"
@@ -706,7 +705,7 @@ static __attribute__((naked, noinline)) uint8_t *cp_demod_asm(
 }
 
 /* Coherent 4-antenna MRC -> interleaved int8 (I, Q) Thumb-2 inner loop, 10 MHz QUAD4R (CP_OP_MRC4_IQ_15M):
- * 15.36 MSPS, 16 B IQ8X4 slot -> 2 B I/Q, ~21 cyc/samp. QUAD does not run at 20 MHz (491.52 MB/s does not fit
+ * 15.36 MSPS, 8 B IQ8X4 slot -> 2 B I/Q, ~21 cyc/samp. QUAD does not run at 20 MHz (491.52 MB/s does not fit
  * the 2.3 ms short ring); op 9 is the 1-antenna pair average in cp_demod_asm mode 8.
  * r0=src, r1=dst_iq, r2=n_out, r3=params[8] ({dc_w[0..3], w_ri[0..3]}). */
 static __attribute__((naked, noinline)) void cp_mrc4_iq_asm(
@@ -716,14 +715,13 @@ static __attribute__((naked, noinline)) void cp_mrc4_iq_asm(
     __asm__ volatile(
         "push    {r4-r11, lr}\n\t"
         "sub     sp, sp, #16\n\t"               /* 36 + 16 = 52; leaf fn (no calls) */
-        "adds    r0, r0, #8\n\t"                /* bytes 8..15 of each 16 B slot */
         "add.w   r11, r1, r2, lsl #1\n\t"       /* r11 = dst_end (2 B per output) */
         "ldmia   r3!, {r4, r5, r6, r7}\n\t"     /* dc_w[0..3] -> [sp, #0..#12] */
         "stmia   sp,  {r4, r5, r6, r7}\n\t"
         "ldmia   r3,  {r5, r6, r7, r8}\n\t"     /* w_ri = {Wr01, Wi01, Wr23, Wi23} */
         "1:\n\t"
         "pld     [r0, #256]\n\t"
-        "ldrd    r4,  r10, [r0], #16\n\t"
+        "ldrd    r4,  r10, [r0], #8\n\t"
         "ldrd    r2,  r12, [sp, #0]\n\t"
         "sxtab16 r3,  r2,  r4\n\t"
         "sxtab16 r4,  r12, r4, ror #8\n\t"
@@ -761,7 +759,7 @@ static __attribute__((noinline)) uint32_t cp_demod_block(
     if (op == CP_OP_MRC4_IQ_15M) {
         g_st.ma_a = g_st.ma_b = seg->seg_ma;
         cp_mpu_r10_set(1);
-        cp_dcache_op((uintptr_t)src, n_samps * 16u, SCB_DCIMVAC);
+        cp_dcache_op((uintptr_t)src, n_samps * 8u, SCB_DCIMVAC);
         cp_mrc4_iq_asm(src, dst, n_samps, (const uint32_t *)&seg->seg[0][0]);
         out_n = n_samps * 2u;
         goto done_clean;
@@ -780,7 +778,7 @@ static __attribute__((noinline)) uint32_t cp_demod_block(
     const int cold_seed = ((flags & CP_FLG_SEED_DC) || !g_st.seeded) ? 1 : 0;
 
     /* Written as arithmetic to keep ITCM free (dup2 implies dual_mrc): */
-    const uint32_t word_stride = 2u << (dup2 | in30 | is_quad);   /* 4 words for QUAD */
+    const uint32_t word_stride = 2u << (dup2 | in30);   /* 2 words for QUAD (op 6) */
     const uint32_t grp_shift   = 2u - (uint32_t)(in30 | is_quad);
     const uint32_t mode        = is_quad ? 7u : (in30 ? (op + 7u) >> 1 : (uint32_t)(dual_mrc + dup2 + 3 * bw_decim2));
     const uint32_t b_off       = 1u + 2u * (uint32_t)dup2;

@@ -27,6 +27,7 @@ static void apply_cfg(cvbs_t *d, const cvbs_cfg_t *c)
         k->despike = k->mono_comb = k->sharpness = k->n_strips = 0;
         k->contrast = k->brightness = k->gamma = 0;
         k->weak_adapt = k->chroma_smooth = 0;
+        k->rows_done = 0;
     }
     k->despike = k->despike != 0;
     k->mono_comb = k->mono_comb != 0;
@@ -160,13 +161,20 @@ void cvbs_config(cvbs_t *d, const cvbs_cfg_t *cfg)
 {
     int restart = cfg->fs != d->cfg.fs || cfg->std != d->cfg.std || cfg->invert != d->cfg.invert;
     int fmt = (cfg->preset == CVBS_PRESET_HYBRID) != d->yuv;
+    /* Half a field cannot change its frame geometry, pixel format or line format (half_px): it is dropped with the
+     * lock. Between two fields nothing of the signal is lost, so callers change these there (cvbs_field_open). */
+    int cut = (fmt || cfg->fp16 != d->cfg.fp16 || cfg->deint != d->cfg.deint) && cvbs_field_open(d);
     if ((cfg->auto_level != 0) != (d->cfg.auto_level != 0)) ae_reset(d);
     apply_cfg(d, cfg);
-    if (fmt) {                       /* the field buffers change pixel format: no history, rebuild the field */
+    if (fmt) {                       /* the fields held are in the other pixel format */
         d->hist_n = 0;
-        cvbs_reset(d);
+        d->yh_ok[0] = d->yh_ok[1] = 0;
+        d->cs_lam = INT64_MIN;
     }
-    if (!restart) return;
+    if (!restart) {
+        if (cut) cvbs_reset(d);
+        return;
+    }
     if (cfg->std) cvbs_set_std(d, cfg->std == CVBS_PAL ? &CVBS_STD_PAL_BG : &CVBS_STD_NTSC_M);
     cvbs_line_init(d);
     cvbs_reset(d);
@@ -216,8 +224,25 @@ int cvbs_carrier_khz(const cvbs_t *d)
 /* strip k of d->n_str (fixed within a field: a cfg change waits for field_advance) */
 static void strip_rows(const cvbs_t *d, int k, int *r0, int *r1)
 {
-    *r0 = k * d->rows / d->n_str;
-    *r1 = (k + 1) * d->rows / d->n_str;
+    if (d->rows == 240 && d->n_str == 4) {     /* NTSC: 64 + 64 + 64 + 48, the field ends on the shortest strip */
+        *r0 = k * 64;
+        *r1 = k == 3 ? 240 : *r0 + 64;
+    } else if (d->rows == 240 && d->n_str == CVBS_STRIPS_LOW) {
+        /* Low Latency Mode. Two of 64: the rows Ultra sends early (n3_beam.h) are out as soon as with 4 strips.
+         * Two of 24 at the end: the least that three threads share (n3_parfor_plan.h). */
+        static const uint8_t edge[CVBS_STRIPS_LOW + 1] = { 0, 64, 128, 160, 192, 216, 240 };
+        *r0 = edge[k];
+        *r1 = edge[k + 1];
+    } else if (d->rows == 288 && d->n_str == CVBS_STRIPS_LOW) {
+        /* PAL Low Latency Mode: 72 + 72 + 48 + 48 + 24 + 24 = 288 lines.
+         * Cuts the closing PAL strip 3x (72 -> 24 lines) and pairs with tail_follow live scaling. */
+        static const uint16_t edge[CVBS_STRIPS_LOW + 1] = { 0, 72, 144, 192, 240, 264, 288 };
+        *r0 = edge[k];
+        *r1 = edge[k + 1];
+    } else {
+        *r0 = k * d->rows / d->n_str;
+        *r1 = (k + 1) * d->rows / d->n_str;
+    }
 }
 
 static int64_t row_lam(const cvbs_t *d, int r) { return d->lam0 + d->std->first_active + r; }
@@ -232,6 +257,7 @@ static uint64_t strip_need(const cvbs_t *d, int k)
 }
 
 int cvbs_has_grid(const cvbs_t *d) { return d->have_grid; }
+int cvbs_field_open(const cvbs_t *d) { return d->strip > 0 && !d->adv_pending; }
 
 uint64_t cvbs_need(const cvbs_t *d)
 {
@@ -265,7 +291,8 @@ static void field_advance(cvbs_t *d)
 
 static void close_field(cvbs_t *d, cvbs_out_t *o)
 {
-    int r0 = d->strip * d->rows / d->n_str;
+    int r0 = d->rows, r1;
+    if (d->strip < d->n_str) strip_rows(d, d->strip, &r0, &r1);
     if (r0 < d->rows) {
         hold_lost_lines(d, r0, d->rows);
         o->rows_from = r0;
@@ -440,6 +467,9 @@ typedef struct {
     cvbs_t *d; const cvbs_view_t *v; int64_t lam_first; int r0;
     int gqy, gqc;                    /* weak_adapt grain filter scale (cvbs_grain_q), fixed per field: once per strip */
     const cvbs_cs_job_t *cs;         /* chroma_smooth of this strip, run in the render slices, 0 = off */
+    /* render_live_slice: rows not taken yet, rows handed over, one hands over at a time, rows drawn */
+    int rows, next, given, busy;
+    uint8_t drawn[CVBS_H_MAX / CVBS_STRIPS];
 } strip_job_t;
 
 static void load_slice(int i0, int i1, int sl, void *ctx)
@@ -453,11 +483,14 @@ static void load_slice(int i0, int i1, int sl, void *ctx)
  * (average over ~BLACK_LINES), and its contrast from many fields (~DEPTH_LINES), fixed within a field. */
 #define BLACK_LINES 16
 #define DEPTH_LINES 1024
+#ifndef SHIFT_LINES
+#define SHIFT_LINES 8                 /* lines in a row before a new level is taken for a change of light */
+#endif
 #define MEAS_MAX 128                 /* lines measured per strip (a strip + comb look-ahead + 10) */
 typedef struct {
     cvbs_t *d; const cvbs_view_t *v; int64_t lo;
     double win;
-    double e[MEAS_MAX]; float tp[MEAS_MAX], bl[MEAS_MAX]; signed char st[MEAS_MAX];   /* -1 in a hole, 0, 1 found */
+    double e[MEAS_MAX]; float tp[MEAS_MAX], bl[MEAS_MAX]; signed char st[MEAS_MAX];   /* -1 in a hole, 0, 1 found, 2 at its own level */
 } meas_job_t;
 
 static void meas_slice(int i0, int i1, int sl, void *ctx)
@@ -470,6 +503,21 @@ static void meas_slice(int i0, int i1, int sl, void *ctx)
         j->st[i] = (signed char)cvbs_measure(d, j->v, pred, j->win, &j->e[i], &j->tp[i], &j->bl[i],
                                              d->scr[sl & (NSL - 1)].raw);
     }
+}
+
+/* Lines found only at their own level count when most lines that the tracked level missed agree with the one before. */
+static void meas_shifted(meas_job_t *j, int n, int allow)
+{
+    int missed = 0, agree = 0, prev = -1;
+    for (int i = 0; i < n; i++) {
+        missed += j->st[i] == 0 || j->st[i] == 2;
+        if (j->st[i] != 2) continue;
+        const double off = j->e[i] - cvbs_gt(j->d, j->lo + i);
+        agree += m_fabs(off) < 0.3 * j->d->spu && prev >= 0 && m_fabsf(j->tp[i] - j->tp[prev]) < 0.15f * j->d->sync_h;
+        prev = i;
+    }
+    const signed char found = allow && agree >= 4 && agree * 2 >= missed;
+    for (int i = 0; i < n; i++) if (j->st[i] == 2) j->st[i] = found;
 }
 
 static void render_slice(int i0, int i1, int sl, void *ctx)
@@ -500,6 +548,37 @@ static void render_slice(int i0, int i1, int sl, void *ctx)
         if (j->cs && i > i0) cvbs_cs_stage(d, j->cs, j->r0 + i0, j->r0 + i1, r - 1);   /* row r - 1's neighbours final */
     }
     if (j->cs && i1 > i0) cvbs_cs_stage(d, j->cs, j->r0 + i0, j->r0 + i1, j->r0 + i1 - 1);
+}
+
+/* Rows [r0 + given ..) that are drawn without a gap go to cfg.rows_done. A thread that finds another one here leaves
+ * its row to it: that one looks again after it has let go. A lost row stays undrawn, so nothing after it goes out. */
+static void hand_over(strip_job_t *j)
+{
+    for (;;) {
+        const int given = __atomic_load_n(&j->given, __ATOMIC_SEQ_CST);
+        int n = given;
+        while (n < j->rows && __atomic_load_n(&j->drawn[n], __ATOMIC_SEQ_CST)) n++;
+        if (n == given || __atomic_exchange_n(&j->busy, 1, __ATOMIC_SEQ_CST)) return;
+        if (n > j->given) {
+            j->d->cfg.rows_done(j->r0 + n);
+            __atomic_store_n(&j->given, n, __ATOMIC_SEQ_CST);
+        }
+        __atomic_store_n(&j->busy, 0, __ATOMIC_SEQ_CST);
+    }
+}
+
+/* The last strip with cfg.rows_done: the threads take its rows in order, one at a time, instead of a third each, so the
+ * rows are finished from the top down and the display can scale them meanwhile. The bytes are those of render_slice. */
+static void render_live_slice(int i0, int i1, int sl, void *ctx)
+{
+    strip_job_t *j = (strip_job_t *)ctx;
+    (void)i0; (void)i1;
+    for (int i; (i = __atomic_fetch_add(&j->next, 1, __ATOMIC_RELAXED)) < j->rows;) {
+        render_slice(i, i + 1, sl, ctx);
+        if (j->d->row_ok[j->r0 + i] != 1) continue;
+        __atomic_store_n(&j->drawn[i], 1, __ATOMIC_SEQ_CST);
+        hand_over(j);
+    }
 }
 
 static void run_slices(cvbs_t *d, int n, cvbs_slice_fn fn, void *ctx)
@@ -707,7 +786,7 @@ void cvbs_vsync_check(cvbs_t *d, const cvbs_view_t *v)
 static void render_tracked_strip(cvbs_t *d, const cvbs_view_t *v, int r0, int r1, int cd)
 {
     /* render: load the strip's lines (parallel), burst PLL per row (sequential), rows (parallel) */
-    strip_job_t job = { d, v, row_lam(d, r0) - cd, r0, 256, 256, 0 };
+    strip_job_t job = { d, v, row_lam(d, r0) - cd, r0, 256, 256, 0, r1 - r0, 0, 0, 0, { 0 } };
     cvbs_cs_job_t csj;
     PROF_T(tl);
     cvbs_line_grid(d);
@@ -741,7 +820,8 @@ static void render_tracked_strip(cvbs_t *d, const cvbs_view_t *v, int r0, int r1
     }
     if (d->grain_prev && (d->wa & WA_GRAIN)) cvbs_grain_q(d, &job.gqy, &job.gqc);
     if (d->cs && d->yuv) { cvbs_cs_begin(d, r0, r1, &csj); job.cs = &csj; }   /* chroma_smooth in the render slices */
-    run_slices(d, r1 - r0, render_slice, &job);
+    const int live = d->cfg.rows_done && d->yuv && !job.cs && r1 == d->rows && r1 - r0 <= (int)sizeof job.drawn;
+    run_slices(d, r1 - r0, live ? render_live_slice : render_slice, &job);
     if (job.cs) cvbs_cs_finish(d, &csj);
     PROF_ADD(4, tr);
 }
@@ -811,6 +891,7 @@ void cvbs_step(cvbs_t *d, const cvbs_view_t *v, cvbs_out_t *o)
     mj.d = d; mj.v = v; mj.lo = lo;
     mj.win = (recovering ? 3.0 : 1.0) * d->spu;
     run_slices(d, (int)(hi - lo + 1), meas_slice, &mj);    /* measure in parallel, feed the grid in order */
+    meas_shifted(&mj, (int)(hi - lo + 1), !recovering);
     /* A few false pulses must not steer the flywheel or extend its timeout. */
     float errors[MEAS_MAX];
     for (int i = 0; i <= hi - lo; i++) {
@@ -865,11 +946,18 @@ void cvbs_step(cvbs_t *d, const cvbs_view_t *v, cvbs_out_t *o)
         cvbs_grid_add(d, lam, mj.e[i]);
         last = lam;
         /* The porch and tip are already medians. Reject large, isolated
-         * shifts and slew the black reference from the first valid line. */
+         * shifts and slew the black reference from the first valid line.
+         * Many lines in a row at one new level are a change of light: follow them faster. */
         const float delta = mj.bl[i] - d->blank;
-        if (m_fabsf(delta) <= 0.30f * d->sync_h) {
-            d->blank += delta * (1.0f / 64);
-            d->tip += (mj.tp[i] - d->tip) * (1.0f / 64);
+        const int shifted = m_fabsf(delta) > 0.30f * d->sync_h;
+        if (!shifted) d->shift_run = 0;
+        else if (d->shift_run && m_fabsf(mj.bl[i] - d->shift_at) < 0.15f * d->sync_h) d->shift_run++;
+        else d->shift_run = 1;
+        d->shift_at = mj.bl[i];
+        if (!shifted || d->shift_run >= SHIFT_LINES) {
+            const float rate = shifted ? 1.0f / BLACK_LINES : 1.0f / 64;
+            d->blank += delta * rate;
+            d->tip += (mj.tp[i] - d->tip) * rate;
             d->sync_h = d->blank - d->tip;
             d->black += (mj.bl[i] - d->black) * (1.0f / BLACK_LINES);
             d->black_at[lam & (NAL - 1)] = d->black;

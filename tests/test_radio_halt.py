@@ -51,7 +51,9 @@ RADIO = r'''
 typedef uint8_t u8; typedef uint16_t u16; typedef int16_t s16; typedef uint32_t u32; typedef int32_t s32;
 typedef unsigned long long u64; typedef long long s64;
 #include "n3_path_align.h"
-static void quad_path_align(int fd) { (void)fd; }
+/* quad_path_align() answers from a script: its result before the tune, then after it (issue 62). */
+static int pa_rc[2], pa_calls;
+static int quad_path_align(int fd) { (void)fd; return pa_calls < 2 ? pa_rc[pa_calls++] : (pa_calls++, 0); }
 #define CMD_PING 1u
 #define CMD_R32 2u
 #define CMD_W32 3u
@@ -70,8 +72,11 @@ static u32 hold = 0x7320e040u, cur_nf = 0x0a00u, slot0 = 0x0a000000u, slot1 = 0x
 /* Issue 15 model (off unless slot_phase >= 0): L1C2 changes slots on its own 480 ms schedule
  * (boundaries at slot_phase + k*480), a tune returns 35 ms after the next boundary, a tune to
  * the channel in use returns at once with ms = 0, and L1C stops 18 ms after a DJI phy_arg_1
- * that falls while the hold is released. rel_at/held_at: when the hold was opened and closed. */
-static s64 slot_phase = -1, rel_at = -1, held_at = -1;
+ * that falls while the hold is released. rel_at/held_at: when the hold was first opened and last
+ * closed; open_at: when the current window opened; win_rel/win_held: every window, in order. */
+static s64 slot_phase = -1, rel_at = -1, held_at = -1, open_at = -1;
+static s64 win_rel[8], win_held[8];
+static int nwin;
 static u32 oversleep;
 static const u64 PHY_ARG1[] = { 2032, 2672, 3312, 3966, 4593, 5233, 5873, 6513, 7153 };
 static s64 phy_arg1_between(u64 a, u64 b)
@@ -122,9 +127,16 @@ static int s2_cmd(int fd, u32 cmd, u32 a0, u32 a1, u32 a2, u32 a3,
         rsp->len = 4u * a1; break;
     case CMD_W32:
         if (a0 == 0x73029db0u) {
+            if (a1 == 0x7320d040u && hold != a1) {
+                open_at = (s64)t_ms;
+                if (rel_at < 0) rel_at = open_at;
+                if (nwin < 8) win_rel[nwin] = open_at;
+            }
+            if (a1 == 0x7320e040u) {
+                held_at = (s64)t_ms;
+                if (hold != a1 && nwin < 8) win_held[nwin++] = held_at;
+            }
             hold = a1;
-            if (a1 == 0x7320d040u && rel_at < 0) rel_at = (s64)t_ms;
-            if (a1 == 0x7320e040u) held_at = (s64)t_ms;
         }
         w[0] = a1; rsp->len = 4u; break;
     case CMD_SET_BW:
@@ -134,7 +146,7 @@ static int s2_cmd(int fd, u32 cmd, u32 a0, u32 a1, u32 a2, u32 a3,
         if (slot_phase >= 0 && !stopped()) {
             if (a0 == cur_nf) { w[0] = cur_nf; w[1] = 0u; rsp->len = 8u; break; }
             u64 b = t_ms + 480u - (t_ms - (u64)slot_phase) % 480u;
-            s64 p = hold == 0x7320d040u ? phy_arg1_between((u64)rel_at, b + 35u) : -1;
+            s64 p = hold == 0x7320d040u ? phy_arg1_between((u64)open_at, b + 35u) : -1;
             if (p >= 0) halt_at = p + 18;
             if (p >= 0 && (u64)halt_at <= b) { t_ms += 800; w[0] = cur_nf; w[1] = 0u; }
             else { w[1] = (u32)(b - t_ms); t_ms = b + 35u; cur_nf = a0; w[0] = a0; }
@@ -186,12 +198,12 @@ def _tune(tmp_path: Path, setup: str, trace: int = 1) -> tuple[int, str, dict[st
     out = _run(tmp_path, _receiver() + "int main(void)\n{\n" + setup + "\n"
                f"    g_start_trace = {trace};\n"
                "    int rc = n3_tune_and_clock(3, 0x0a3cu);\n"
-               "    printf(\"rc=%d tunes=%d hold=%08x bw=%d\\n\", rc, tunes, hold, bw_writes);\n"
+               "    printf(\"rc=%d tunes=%d hold=%08x bw=%d pa=%d\\n\", rc, tunes, hold, bw_writes, pa_calls);\n"
                "    return 0;\n}\n")
     last = out.strip().splitlines()[-1]
-    m = re.search(r"rc=(-?\d+) tunes=(\d+) hold=(\w+) bw=(\d+)", last)
+    m = re.search(r"rc=(-?\d+) tunes=(\d+) hold=(\w+) bw=(\d+) pa=(\d+)", last)
     assert m, out
-    return int(m[1]), out, {"tunes": int(m[2]), "hold": int(m[3], 16), "bw": int(m[4])}
+    return int(m[1]), out, {"tunes": int(m[2]), "hold": int(m[3], 16), "bw": int(m[4]), "pa": int(m[5])}
 
 
 def test_good_tune_holds_and_traces_on_the_radio_clock(tmp_path: Path) -> None:
@@ -352,6 +364,93 @@ def test_first_tune_logs_its_wait_on_the_radio_clock(tmp_path: Path) -> None:
 def test_ordinary_retunes_do_not_wait_and_keep_both_hops(tmp_path: Path) -> None:
     rc, out, st = _tune(tmp_path, "t_ms = 1990;", trace=0)
     assert rc == 0 and st["tunes"] == 2 and "first tune after setup" not in out
+
+
+# ---- issue 62: QUAD path modes set only by the first tune, aligned after it, then one more retune ----
+
+def _tuned(out: str) -> list[str]:
+    """The channels tuned, in order, from the start trace ("tune 0x0a3d -> 0x0a3d in 40 ms")."""
+    return re.findall(r"^\[sdr\] start tune 0x(\w{4}) ->", out, re.M)
+
+
+@pytest.mark.parametrize("pa, tunes, calls", [
+    ("", 2, 0),                                    # not QUAD: never read
+    ("pa_rc[0] = 1;", 2, 1),                       # moved before the tune (3,2,3,3): no extra hop
+    ("pa_rc[0] = 0;", 2, 1),                       # already aligned before the tune
+    ("pa_rc[0] = -1; pa_rc[1] = 0;", 2, 2),        # 4,4,4,4 -> 2,2,2,2: checked after, nothing to move
+    ("pa_rc[0] = -1; pa_rc[1] = -1;", 2, 2),       # still 4,4,4,4 after the tune: no loop
+    ("pa_rc[0] = -1; pa_rc[1] = 1;", 4, 2),        # 4,4,4,4 -> 3,3,2,3: moved, one ordinary retune
+])
+def test_quad_post_tune_alignment_retunes_at_most_once(tmp_path: Path, pa: str, tunes: int, calls: int) -> None:
+    quad = "quad4r = 1; " if pa else ""
+    rc, out, st = _tune(tmp_path, quad + pa)
+    assert rc == 0 and st["tunes"] == tunes and st["pa"] == calls and st["hold"] == 0x7320E040
+    assert _tuned(out) == ["0a3d", "0a3c", "0a3d", "0a3c"][:tunes]
+    assert ("one more retune" in out) == (tunes == 4)
+    # every hop pair re-holds only after its own confirmed switch, and ends held
+    names = re.findall(r"^\[sdr\] start (.+?): radio_ms=", out, re.M)
+    assert names.count("hold released") == names.count("held") == tunes // 2
+    assert names[-1] == "held"
+
+
+def test_first_tune_post_tune_alignment_is_two_single_hops(tmp_path: Path) -> None:
+    """After a setup L1C sits on nf, so the follow-up goes nf -> aux -> nf as two single hops, each
+    re-held after its own switch (a neighbour hop pair would keep the hold open for two slot changes)."""
+    rc, out, st = _tune(tmp_path, "t_ms = 9000; g_first_tune = 1; quad4r = 1; pa_rc[0] = -1; pa_rc[1] = 1;")
+    assert rc == 0 and st["tunes"] == 3 and st["pa"] == 2 and st["hold"] == 0x7320E040
+    assert _tuned(out) == ["0a3c", "0a3d", "0a3c"]
+    names = re.findall(r"^\[sdr\] start (.+?): radio_ms=", out, re.M)
+    assert names.count("hold released") == names.count("held") == 3
+    assert "one more hop pair (nf -> aux -> nf)" in out
+    for pa, tunes in (("pa_rc[0] = 1;", 1), ("pa_rc[0] = -1; pa_rc[1] = 0;", 1), ("pa_rc[0] = -1; pa_rc[1] = -1;", 1)):
+        rc, out, st = _tune(tmp_path, "t_ms = 9000; g_first_tune = 1; quad4r = 1; " + pa)
+        assert rc == 0 and st["tunes"] == tunes and "hop pair" not in out, pa
+
+
+def test_first_tune_post_tune_hops_keep_every_phy_arg_1_out_of_each_open_hold(tmp_path: Path) -> None:
+    """The issue-15 sweep with the issue-62 follow-up: three windows (the tune, nf -> aux, aux -> nf), each
+    opened 40-80 ms after a phy_arg_1 and closed >= 15 ms before the next. Only while DJI's schedule is known
+    (PHY_ARG1_KNOWN_MS, 5.3 s): past it the gate does not wait, as for any first tune that late."""
+    out = _run(tmp_path, _receiver() + r'''
+int main(void)
+{
+    g_start_trace = 1;
+    for (u32 tr = 1; tr <= 3; tr++)
+    for (s64 ph = 0; ph < 480; ph += 37)
+    for (u64 r = 1609; r <= 4300; r += 7) {
+        t_ms = r; slot_phase = ph; rel_at = held_at = halt_at = open_at = -1; tunes = 0; nwin = 0;
+        hold = 0x7320e040u; cur_nf = 0x0a00u;
+        quad4r = 1; pa_rc[0] = -1; pa_rc[1] = 1; pa_calls = 0;
+        g_first_tune = tr;
+        quiet = 1;
+        int rc = n3_tune_and_clock(3, 0x0a3cu);
+        quiet = 0;
+        printf("R %u %lld %llu %d %d %d %d", tr, ph, r, rc, tunes, pa_calls, nwin);
+        for (int i = 0; i < nwin; i++) printf(" %lld %lld", win_rel[i], win_held[i]);
+        printf("\n");
+    }
+    return 0;
+}''')
+    runs = [[int(x) for x in ln.split()[1:]] for ln in out.splitlines() if ln.startswith("R ")]
+    assert len(runs) == 3 * 13 * 385
+    known = 0
+    for tr, ph, r, rc, tunes, calls, nwin, *wins in runs:
+        where = (tr, ph, r, rc, tunes, wins)
+        windows = list(zip(wins[0::2], wins[1::2]))
+        assert nwin >= 1 and calls == 2, where
+        # the follow-up hops take the next two windows after the tune's own one
+        at = max(i for i, p in enumerate(PHY_ARG1) if p <= windows[0][0])
+        if at + 2 < len(PHY_ARG1) and PHY_ARG1[at + 2] <= 5300:
+            known += 1
+            assert rc == 0 and tunes == 3 and nwin == 3, where
+        else:
+            windows = windows[:1]       # the schedule runs out before the last hop: only the tune is held to it
+        for rel, held in windows:
+            before = max(p for p in PHY_ARG1 if p <= rel)
+            after = min(p for p in PHY_ARG1 if p > rel)
+            assert 40 <= rel - before <= 80, where
+            assert held - rel <= 530 and after - held >= 15, where
+    assert known >= len(runs) // 2, known
 
 
 # ---- the stream loop: what it does with a stopped L1C (source contracts) ----

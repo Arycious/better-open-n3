@@ -27,6 +27,7 @@ typedef struct {
     unsigned           drain_pct;     /* bucket drain, percent of real time */
     unsigned           drops;         /* times real time was given up */
     int                rt;            /* 1 = real-time class */
+    unsigned long long lowered;       /* since when another program has it at normal scheduling, 0 = it has not */
 } n3_rt_budget;
 
 /* drain_pct * 10 + full_us / 1000 + N3_RT_CHECK_US / 1000 must stay under 900 (ms of real-time CPU per second). */
@@ -40,6 +41,7 @@ static inline void n3_rt_budget_start_cap(n3_rt_budget *b, unsigned long long wa
     b->drain_pct = drain_pct;
     b->drops = 0;
     b->rt = 1;
+    b->lowered = 0;
 }
 
 static inline void n3_rt_budget_start(n3_rt_budget *b, unsigned long long wall, unsigned long long cpu)
@@ -71,6 +73,23 @@ static inline int n3_rt_budget_tick(n3_rt_budget *b, unsigned long long wall, un
         }
     } else if (!b->rt && b->fill == 0) {
         b->rt = 1;
+        return 1;
+    }
+    return 0;
+}
+
+/* The renderer puts these threads at normal scheduling when it changes the LCD timing (n3_lcd_phase.h) and never puts
+ * them back: they do it themselves, so a renderer that dies meanwhile leaves nothing behind. At every check, with
+ * fifo = the thread still has the real-time class. Returns 1: take it again. */
+#define N3_RT_LOWERED_US 60000ull
+static inline int n3_rt_budget_lowered(n3_rt_budget *b, unsigned long long wall, int fifo)
+{
+    if (!b->rt || fifo) {
+        b->lowered = 0;
+    } else if (!b->lowered) {
+        b->lowered = wall;
+    } else if (wall - b->lowered >= N3_RT_LOWERED_US) {
+        b->lowered = 0;
         return 1;
     }
     return 0;

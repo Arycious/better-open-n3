@@ -168,8 +168,10 @@ def test_daemon_sends_the_flag_only_with_the_first_tune() -> None:
     tune = _function(DAEMON, "n3_tune_and_clock")
     assert ("const u32 ta1 = (g_tune_prearm ? ODJI_TUNE_PA_PREARM : 0u) | (quad4r_wanted() ? ODJI_TUNE_QUAD4R : 0u);"
             in tune)
+    # the neighbour hop and the channel of each pass (nf, or aux and back after a QUAD post-tune alignment, issue 62)
     sends = re.findall(r"s2_cmd\(fd, CMD_TUNE_5G, (\w+), (\w+), 0, 0,", tune)
-    assert sends == [("aux", "ta1"), ("nf", "ta1")]
+    assert sends == [("via", "ta1"), ("to", "ta1")]
+    assert "const u32 via = (to == nf) ? aux : nf;" in tune and "u32 to = nf, passes_left = 0u;" in tune
     # every other CMD_TUNE_5G keeps a1 = 0 (scan mode, older paths)
     assert len(re.findall(r"CMD_TUNE_5G, \w+, ta1,", DAEMON)) == 2
     assert len(re.findall(r"CMD_TUNE_5G, \w+, 0, 0, 0,", DAEMON)) == 1

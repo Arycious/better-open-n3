@@ -5,6 +5,7 @@
  *   cc -O2 test_cvbs.c cvbs.c cvbs_sync.c cvbs_line.c cvbs_field.c cvbs_yuv.c -lm -o test_cvbs && ./test_cvbs
  * On x86 the AArch64 kernels of cvbs_yuv.c also run here, on test_neon_shim.h, against their scalar references. */
 #include <math.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -211,6 +212,8 @@ static unsigned g_seed = 12345;
 static double (*g_cnr_at)(double);
 static double g_tilt;                    /* drift of all levels along a field (AC-coupled transmitter), +- codes */
 static double g_detune;                  /* raw steps of 60 kHz that the transmitter is above the tuning */
+/* A change of light on an AC-coupled transmitter: all levels jump by g_step codes at g_step_at s, and come back with g_step_tau */
+static double g_step, g_step_at, g_step_tau;
 static double g_gap;                     /* lines missing from the stream after 0.15 s, without a mark */
 /* one-line timing glitch (the Sparrow2 RFIC DC update landing on a line's H sync and burst): every g_glitch_every
  * lines, line n with n % g_glitch_every == 7 arrives g_glitch_dt seconds late, sync, burst and picture alike. 0 = off. */
@@ -228,7 +231,7 @@ static void (*g_cfg_fix)(cvbs_cfg_t *);
  * cp_update_dc), 0 below ma 24. click_shift 0: no blank. */
 static struct { int on, if_lpf, click_shift; } g_cpm;
 /* strip bookkeeping of the last run: rows of each cvbs_step in order, contiguous from 0 to the field's end */
-static struct { int field, next, fbad, steps, bad, smin, smax, max_rows, direct_swaps; } g_cov;
+static struct { int field, next, fbad, steps, bad, smin, smax, max_rows, last_rows, tail_rows, cut_128, direct_swaps; } g_cov;
 
 /* The same signal is generated once for back-to-back runs that differ only in the decoder settings. The key is
  * everything the generator reads (a time-varying CNR, g_cnr_at, may depend on more: never cached). */
@@ -287,6 +290,7 @@ static run_t run(const gen_t *g, long n, void (*cb)(const cvbs_t *, int, void *)
         if (g_glitch_every > 0 && (long)floor(tk * g->S->fh) % g_glitch_every == 7) tk -= g_glitch_dt;
         double code = blank + gain * level(g, tk);
         code += g_tilt * sin(2 * M_PI * g->S->fh * 2.0 / (g->S->id == CVBS_PAL ? 625 : 525) * k / g->fs);
+        if (g_step != 0.0 && tk >= g_step_at) code += g_step * exp(-(tk - g_step_at) / g_step_tau);
         if (g_cnr_at && k % 1024 == 0) sig_n = pow(10.0, -g_cnr_at(k / g->fs) / 20.0) / sqrt(2.0);
         if (sig_n > 0.0) {
             phase += M_PI * code / 127.0;
@@ -302,7 +306,7 @@ static run_t run(const gen_t *g, long n, void (*cb)(const cvbs_t *, int, void *)
         long c = lround(code);
         sig[k] = (int8_t)(c < -127 ? -127 : (c > 127 ? 127 : c));
     }
-    if (!g_cnr_at) {
+    if (!g_cnr_at && g_step == 0.0) {
         g_sig_key.S = g->S; g_sig_key.fs = g->fs; g_sig_key.cnr = g->cnr_db; g_sig_key.att = g->chroma_att;
         g_sig_key.picture = g->picture; g_sig_key.n = n; g_sig_key.seed = g_seed; g_sig_key.bars = bars;
         g_sig_key.tilt = g_tilt; g_sig_key.detune = g_detune; g_sig_key.gap = g_gap; g_sig_key.ok = 1;
@@ -363,6 +367,9 @@ static run_t run(const gen_t *g, long n, void (*cb)(const cvbs_t *, int, void *)
                 g_cov.fbad |= o.rows_from != g_cov.next;
                 g_cov.next = o.rows_to;
                 g_cov.steps++;
+                g_cov.last_rows = o.rows_to - o.rows_from;
+                if (o.field_done) g_cov.tail_rows = o.rows_to - o.rows_from;
+                g_cov.cut_128 += o.rows_to == 128;
                 if (g_cov.field >= 2 && o.rows_to - o.rows_from > g_cov.max_rows) g_cov.max_rows = o.rows_to - o.rows_from;
             }
             if (o.field_done) {
@@ -769,6 +776,14 @@ static void test_cfg_sanitize(void)
     d->strip = 0;
     cvbs_reset(d);
     CHECK(d->n_str == 6, "strip count not taken at the field boundary");
+    d->strip = 2;                                            /* Low Latency on or off: no field in two geometries */
+    c.deint = CVBS_DEINT_ADAPTIVE;
+    cvbs_config(d, &c);
+    CHECK(d->strip == 0, "deinterlacer changed inside a field");
+    d->strip = 2;
+    cvbs_config(d, &c);
+    CHECK(d->strip == 2, "the same cfg restarted the field");
+    d->strip = 0;
     c.ext_magic = 0;                                         /* no magic: every tuning field off / neutral */
     cvbs_config(d, &c);
     CHECK(!d->cfg.despike && !d->cfg.mono_comb && !d->cfg.contrast && !d->cfg.brightness && !d->cfg.gamma &&
@@ -1394,9 +1409,16 @@ static void test_strips(void)
             g_tune.n_strips = (uint8_t)ns;
             const run_t r = capture_run(&g, 0.25, si ? 1 : 0);
             const int rows = g_cap_rows[si ? 1 : 0];
-            CHECK(g_cov.field > 4 && !g_cov.bad && g_cov.smin == ns && g_cov.smax == ns && g_cov.max_rows == (rows + ns - 1) / ns,
+            /* NTSC in 4: 64 64 64 48, in CVBS_STRIPS_LOW: 64 64 32 32 24 24; PAL in CVBS_STRIPS_LOW: 72 72 48 48 24 24 */
+            const int most = (ns == 4 || ns == CVBS_STRIPS_LOW) ? (pal ? 72 : 64) : (rows + ns - 1) / ns;
+            CHECK(g_cov.field > 4 && !g_cov.bad && g_cov.smin == ns && g_cov.smax == ns && g_cov.max_rows == most,
                   "%s %d strips: %d bad fields, %d..%d steps per field, %d rows per strip", pal ? "PAL" : "NTSC", ns,
                   g_cov.bad, g_cov.smin, g_cov.smax, g_cov.max_rows);
+            if (ns == CVBS_STRIPS_LOW && !pal)
+                CHECK(g_cov.last_rows == 24 && g_cov.cut_128 >= g_cov.field, "low latency strips: the last has %d rows, %d of %d fields stop at row 128",
+                      g_cov.last_rows, g_cov.cut_128, g_cov.field);
+            if (ns == CVBS_STRIPS_LOW && pal)
+                CHECK(g_cov.tail_rows == 24, "PAL low latency strips: expected 24-line tail, got %d", g_cov.tail_rows);
             if (!si) { fields0 = r.fields; continue; }
             CHECK(r.fields == fields0 && r.par_ok == r.par_seen, "%s %d strips: field cadence", pal ? "PAL" : "NTSC", ns);
             const int n = g_cap_cnt[0] < g_cap_cnt[1] ? g_cap_cnt[0] : g_cap_cnt[1];
@@ -1422,9 +1444,142 @@ static void test_strips(void)
     g_tune_on = 0;
 }
 
+/* --- cfg.rows_done: the last strip's rows, given out while three threads draw it, are the finished ones, and the field's
+ * bytes do not change */
+static struct { const cvbs_t *d; int n_strips, on, rows, calls, back, fields, bad; uint8_t row[CVBS_H_MAX][CVBS_YUV_ROW]; } g_rd;
+typedef struct { cvbs_slice_fn fn; void *ctx; int i0, i1, sl; } rd_part_t;
+static void *rd_thread(void *p) { rd_part_t *t = p; t->fn(t->i0, t->i1, t->sl, t->ctx); return NULL; }
+static void rd_parfor(int n, cvbs_slice_fn fn, void *ctx)
+{
+    rd_part_t part[3];
+    pthread_t t[2];
+    for (int i = 0; i < 3; i++) part[i] = (rd_part_t){ fn, ctx, n * i / 3, n * (i + 1) / 3, i };
+    for (int i = 0; i < 2; i++) pthread_create(&t[i], NULL, rd_thread, &part[i + 1]);
+    rd_thread(&part[0]);
+    for (int i = 0; i < 2; i++) pthread_join(t[i], NULL);
+}
+static void rd_rows(int rows)
+{
+    g_rd.calls++;
+    if (rows <= g_rd.rows) g_rd.back++;
+    for (int y = g_rd.rows; g_rd.d && y < rows; y++)
+        memcpy(g_rd.row[y], (const uint8_t *)g_rd.d->fb + y * CVBS_YUV_ROW, CVBS_YUV_ROW);
+    g_rd.rows = rows;
+}
+static void rd_cfg(cvbs_cfg_t *c)
+{
+    c->ext_magic = CVBS_CFG_EXT_MAGIC;
+    c->n_strips = (uint8_t)g_rd.n_strips;
+    c->parfor = rd_parfor;
+    c->rows_done = g_rd.on ? rd_rows : NULL;
+}
+static void rd_field(const cvbs_t *d, int idx, void *ctx)
+{
+    hash_fields(d, idx, ctx);
+    const int from = g_rd.n_strips == CVBS_STRIPS_LOW && d->rows == 240 ? 216 : d->rows == 240 ? 192 : 216;
+    for (int y = from; g_rd.d && y < g_rd.rows; y++)
+        g_rd.bad += d->row_ok[y] != 1 || memcmp(g_rd.row[y], (const uint8_t *)d->fb + y * CVBS_YUV_ROW, CVBS_YUV_ROW) != 0;
+    g_rd.fields += g_rd.rows == d->rows;
+    g_rd.d = d;
+    g_rd.rows = 0;
+}
+static void test_rows_done(void)
+{
+    static const struct { int pal, strips; double cnr, holes; } C[] = {
+        { 0, 6, 18, 0 }, { 0, 6, 20, 21 }, { 0, 4, 20, 0 }, { 1, 6, 20, 0 }, { 1, 4, 20, 0 } };
+    bars = BARS;
+    g_cfg_fix = rd_cfg;
+    for (unsigned i = 0; i < sizeof C / sizeof *C; i++) {
+        gen_t g = { std_of(C[i].pal), 15.36e6, C[i].cnr, 0.6, C[i].holes, 0 };
+        fhash_t h[2] = { { 0, 0 }, { 0, 0 } };
+        for (int on = 0; on < 2; on++) {
+            tune_base(CVBS_PRESET_HYBRID, CVBS_DEINT_BOB, CVBS_MODE_COLOR);
+            memset(&g_rd, 0, sizeof g_rd);
+            g_rd.n_strips = C[i].strips;
+            g_rd.on = on;
+            run(&g, (long)(0.25 * g.fs), rd_field, &h[on]);
+        }
+        printf("rows_done %s, %d strips, %.0f dB: %d calls, %d of %d fields whole\n", C[i].pal ? "PAL" : "NTSC", C[i].strips,
+               C[i].cnr, g_rd.calls, g_rd.fields, h[1].fields);
+        CHECK(h[0].fields > 7 && h[0].fields == h[1].fields && h[0].h == h[1].h, "rows_done changes the picture (case %u)", i);
+        CHECK(!g_rd.bad && !g_rd.back, "rows_done case %u: %d rows changed after they were given, %d calls without a new row", i, g_rd.bad, g_rd.back);
+        CHECK(C[i].holes > 0 ? g_rd.fields > 0 && g_rd.fields < h[1].fields : g_rd.fields >= h[1].fields - 1, "rows_done case %u: %d of %d fields whole",
+              i, g_rd.fields, h[1].fields);
+    }
+    g_cfg_fix = NULL;
+    g_tune_on = 0;
+}
+
+/* --- Low Latency on / off between two fields: no field lost, no new lock, colour and levels kept */
+#define SWAP_AT 9
+typedef struct { cvbs_cfg_t to; int at, n, unlocked, grey; uint32_t resets; uint64_t h[24];
+                 uint8_t first[CVBS_H_MAX * CVBS_W * 4]; } swap_t;
+static void swap_field(const cvbs_t *d, int idx, void *ctx)
+{
+    swap_t *s = (swap_t *)ctx;
+    int rows;
+    const uint8_t *f = (const uint8_t *)cvbs_field(d, &rows, NULL);
+    if (idx > 24) return;
+    s->h[idx - 1] = fnv(1469598103934665603ull, f, (size_t)rows * (cvbs_is_yuv(d) ? YR : CVBS_W * 4));
+    s->n = idx;
+    if (idx == SWAP_AT + 1) memcpy(s->first, f, (size_t)rows * (cvbs_is_yuv(d) ? YR : CVBS_W * 4));
+    if (idx >= 4) { s->unlocked += !d->locked; s->grey += !d->color_on; }
+    if (idx == s->at) {
+        s->resets = d->resets;
+        cvbs_config((cvbs_t *)d, &s->to);
+    }
+    if (idx > s->at) s->resets += d->resets - s->resets ? 1000u : 0u;
+}
+
+static void test_mode_swap(void)
+{
+    static const struct { int pal, preset, deint, preset2, deint2; } C[] = {
+        { 0, CVBS_PRESET_HYBRID, CVBS_DEINT_ADAPTIVE, CVBS_PRESET_HYBRID, CVBS_DEINT_BOB },
+        { 0, CVBS_PRESET_HYBRID, CVBS_DEINT_BOB, CVBS_PRESET_HYBRID, CVBS_DEINT_ADAPTIVE },
+        { 1, CVBS_PRESET_HYBRID, CVBS_DEINT_ADAPTIVE, CVBS_PRESET_HYBRID, CVBS_DEINT_BOB },
+        { 0, CVBS_PRESET_QUALITY, CVBS_DEINT_ADAPTIVE, CVBS_PRESET_HYBRID, CVBS_DEINT_BOB },
+        { 0, CVBS_PRESET_HYBRID, CVBS_DEINT_BOB, CVBS_PRESET_QUALITY, CVBS_DEINT_ADAPTIVE },
+        { 1, CVBS_PRESET_QUALITY, CVBS_DEINT_ADAPTIVE, CVBS_PRESET_HYBRID, CVBS_DEINT_BOB },
+    };
+    static swap_t ref, sw, want;
+    bars = BARS;
+    for (unsigned i = 0; i < sizeof C / sizeof *C; i++) {
+        gen_t g = { std_of(C[i].pal), 15.36e6, 34, 0.6, 0, 0 };
+        const long n = (long)(0.34 * g.fs);
+        memset(&ref, 0, sizeof ref); memset(&sw, 0, sizeof sw); memset(&want, 0, sizeof want);
+        tune_base(C[i].preset, C[i].deint, CVBS_MODE_COLOR);
+        const run_t a = run(&g, n, swap_field, &ref);
+        sw.at = SWAP_AT;
+        sw.to = (cvbs_cfg_t){ .fs = (uint32_t)g.fs, .std = CVBS_AUTO, .mode = CVBS_MODE_COLOR, .deint = C[i].deint2,
+                              .ntsc_vsign = 1, .sat_pct = 100, .preset = C[i].preset2 };
+        const run_t b = run(&g, n, swap_field, &sw);
+        tune_base(C[i].preset2, C[i].deint2, CVBS_MODE_COLOR);
+        run(&g, n, swap_field, &want);                      /* in the second mode from the start */
+        int same = 0, settled = 0;
+        for (int f = SWAP_AT; f < sw.n; f++) {
+            same += sw.h[f] == ref.h[f];
+            settled += sw.h[f] == want.h[f];
+        }
+        const size_t nb = (size_t)g.S->active_rows * (C[i].preset2 == CVBS_PRESET_HYBRID ? YR : CVBS_W * 4);
+        double diff = 0;                                    /* first field after the change, against that mode all along */
+        for (size_t k = 0; k < nb; k++) diff += abs(sw.first[k] - want.first[k]);
+        diff /= (double)nb;
+        printf("mode swap %u: %d fields of %d, resets %u, unlocked %d, grey %d, as before %d, as the new mode %d of %d, "
+               "first field off by %.2f\n", i, b.fields, a.fields, sw.resets, sw.unlocked, sw.grey, same, settled,
+               sw.n - SWAP_AT, diff);
+        CHECK(diff < 3.0, "mode swap %u: first field off by %.2f codes", i, diff);
+        CHECK(a.fields >= 14 && b.fields == a.fields && b.par_ok == b.par_seen, "mode swap %u: %d fields, %d without it",
+              i, b.fields, a.fields);
+        CHECK(sw.resets < 1000u && !sw.unlocked && !sw.grey, "mode swap %u: lock or colour lost", i);
+        if (C[i].preset == C[i].preset2) CHECK(same == sw.n - SWAP_AT, "mode swap %u: the field itself changed", i);
+    }
+    g_tune_on = 0;
+}
+
 static void test_phase1a(void)
 {
     test_cfg_sanitize();
+    test_mode_swap();
     test_deint_kernels();
     test_gamma_lut();
 #ifdef CVBS_CS_KERNELS
@@ -1444,6 +1599,7 @@ static void test_phase1a(void)
     test_sharpness();
     test_gamma_pipeline();
     test_strips();
+    test_rows_done();
     bars = BARS;
 }
 
@@ -1673,6 +1829,41 @@ static void test_raw_grid(int second, const char *path, int intervals)
     free(data);
 }
 
+/* No field may lose its sync when the light changes, and the picture comes back to its brightness. */
+static struct { int n, poor; double before, worst; } g_sc;
+static void step_field(const cvbs_t *d, int idx, void *ctx)
+{
+    (void)ctx;
+    if (idx < 6) return;
+    double y = 0;
+    for (int r = 40; r < 200; r += 4)
+        for (int x = 200; x < 440; x += 8) {
+            float R, G, B;
+            px(((const uint32_t *)d->fb)[r * CVBS_W + x], &R, &G, &B);
+            y += (0.3 * R + 0.59 * G + 0.11 * B) / 1200;
+        }
+    g_sc.n++;
+    g_sc.poor += d->active_h_edges * 2 < d->rows;
+    if (idx < 9) g_sc.before = y;
+    if (idx >= 12 && fabs(y - g_sc.before) > g_sc.worst) g_sc.worst = fabs(y - g_sc.before);
+}
+
+static void test_light_step(void)
+{
+    const double jump[] = { -1.4, -1.0, 1.0, 1.4 };
+    for (int i = 0; i < 4; i++) {
+        gen_t g = { &CVBS_STD_NTSC_M, 15.36e6, 20, 0.6, 0, 0 };
+        memset(&g_sc, 0, sizeof g_sc);
+        g_step = 22 * jump[i]; g_step_at = 0.205; g_step_tau = 0.1;
+        run(&g, (long)(0.33 * g.fs), step_field, 0);
+        g_step = 0.0;
+        printf("light step %+.1f sync: %d fields, %d without sync, brightness off by %.3f\n", jump[i], g_sc.n, g_sc.poor,
+               g_sc.worst);
+        CHECK(g_sc.n >= 8 && g_sc.poor == 0, "a change of light loses no field");
+        CHECK(g_sc.worst < 0.3, "the picture follows the new level");
+    }
+}
+
 int main(int argc, char **argv)
 {
     for (int i = 0; i < 2; i++) {
@@ -1818,6 +2009,7 @@ int main(int argc, char **argv)
     test_gaps();
     test_h_return();
     test_level_drift();
+    test_light_step();
     test_carrier();
     test_phase1a();
     printf(fails ? "cvbs: %d FAILED\n" : "cvbs: ALL PASS\n", fails);

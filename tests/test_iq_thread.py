@@ -84,6 +84,7 @@ typedef long long s64;
 #include "n3_iq_demod.h"
 #include "n3_rt_budget.h"
 static u8 *g_out; static volatile u32 g_out_n;
+static volatile u64 g_bb_wr, g_bb_wake_target = ~0ULL;   /* no decoder waits: the thread cuts no chunk (test_iq_need_cut.py) */
 static void bb_ring_put(const u8 *src, u32 n) { for (u32 k = 0; k < n; k++) g_out[g_out_n++] = src[k]; }
 static void out_str(const char *s) { (void)s; }
 /* futex stand-ins: a wait returns once the word moved (the real one may also return early) */
@@ -179,7 +180,7 @@ def _run(tmp_path: Path, code: str) -> str:
     src, exe = tmp_path / "t.c", tmp_path / "t.exe"
     src.write_text(code, encoding="utf-8")
     subprocess.run([gcc, "-std=gnu11", "-O2", "-pthread", "-Wall", "-Wextra", "-Wno-unused-function", "-Wno-unused-variable", "-Werror",
-                    "-I", ROOT / "sdr", src, "-o", exe], check=True, timeout=90)
+                    "-I", ROOT / "sdr", src, "-lm", "-o", exe], check=True, timeout=90)
     return subprocess.run([exe], check=True, timeout=60, capture_output=True, text=True).stdout
 
 

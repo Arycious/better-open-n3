@@ -454,7 +454,10 @@ def test_overlay_compose_is_cached_and_prepared_before_dispatch() -> None:
     assert '#include "n3_overlay_yuv.h"' in disp
     assert "static void compose_yuv_row(" not in disp
     finish = disp[disp.index("static void render_yuv_finish("):]
-    assert finish.index("overlay_yuv_prepare(&overlay->strip)") < finish.index("pthread_cond_signal") < finish.index("cubic_render_rows")
+    # the helpers are started by render_yuv_split (shared with exp_prestage_par pre-staging, ANALOG_RESEARCH §40.3)
+    assert finish.index("overlay_yuv_prepare(&overlay->strip)") < finish.index("render_yuv_split(") < finish.index("cubic_render_rows")
+    split = disp[disp.index("static void render_yuv_split(const cubic_geometry *g, int par, const uint32_t *src, int pitch, uint8_t *dst,\n                             int y0, int y1, cubic_overlay ov_fn, const live_overlay *overlay, int share)\n{"):]
+    assert split.index("pthread_cond_signal") < split.index("cubic_render_rows")
     header = _read("n3_overlay_yuv.h")
     assert header.startswith("/* SPDX-License-Identifier: GPL-3.0-or-later */")
     assert "47 * red + 157 * green + 16 * blue" in header

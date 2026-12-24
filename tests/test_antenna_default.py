@@ -240,11 +240,39 @@ int main(void)
     assert out == "9 00 0 4"
 
 
+def test_low_latency_runs_quad_as_dual_without_a_retune(tmp_path: Path) -> None:
+    """Only the stream request changes. The radio's 4 chains, the setting and every other antenna stay as they are."""
+    defines = "\n".join(re.findall(r"^#define ANT_\w+.*$", DAEMON, re.M))
+    pick = _between(DAEMON, "const u32 run_ant = ant_in_use(cur_ant);", "ANT_DUAL : run_ant;")
+    out = _run(tmp_path, STATE + defines + "\nstatic u32 g_ant_set, g_tune_quad4r;\nstatic int g_low_latency;\n"
+               + _between(DAEMON, "static u32 ant_in_use(u32 ant)", "\n}\n") + "\n"
+               + _between(DAEMON, "static u32 quad4r_wanted(void)\n{", "\n}\n") + r'''
+static u32 stream(u32 cur_ant) { ''' + pick + r''' return sel_ant; }
+int main(void)
+{
+    for (int first = 0; first <= 1; first++) {          /* the mode off, then on, at the first tune */
+        g_low_latency = first; g_ant_set = ANT_QUAD; g_tune_quad4r = 0u;
+        g_tune_quad4r = quad4r_wanted();
+        int retunes = 0;
+        for (int low = 0; low <= 2; low++) {
+            g_low_latency = low & 1;
+            retunes += quad4r_wanted() != g_tune_quad4r;
+            printf("%u ", stream(ANT_QUAD));
+        }
+        printf("4r=%u retunes=%d\n", g_tune_quad4r, retunes);
+    }
+    for (u32 a = 0; a <= ANT_DUAL; a++) { g_low_latency = 0; u32 off = stream(a); g_low_latency = 1; if (stream(a) != off) printf("ant %u changed\n", a); }
+    g_rf_bw = 5u; printf("20 MHz %u\n", stream(ANT_QUAD));
+    return 0;
+}''')
+    assert out.splitlines() == ["6 5 6 4r=1 retunes=0"] * 2 + ["20 MHz 0"]
+
+
 def test_auto_is_probed_whenever_one_antenna_is_used() -> None:
     """A start or a channel change that cannot use DUAL has to look for the better antenna, as AUTO does."""
     assert DAEMON.count("g_ant_probe_rem = (ant_in_use(cur_ant) == 0u) ? 1u : 0u;") == 3  # start, failed start, search
     assert "(cur_ant == 0u) ? 1u : 0u" not in DAEMON
-    assert "const u32 sel_ant = ant_in_use(cur_ant);" in DAEMON
+    assert "const u32 run_ant = ant_in_use(cur_ant);" in DAEMON
     # The fallback to one antenna survives a new channel only if DUAL took the radio down.
     assert DAEMON.count("g_dual_fallback = g_dual_crashed;") == 4
 
@@ -301,8 +329,8 @@ def test_every_tune_carries_the_4r_request_of_the_moment() -> None:
     assert ("const u32 ta1 = (g_tune_prearm ? ODJI_TUNE_PA_PREARM : 0u) | (quad4r_wanted() ? ODJI_TUNE_QUAD4R : 0u);"
             in tune)
     assert "g_tune_quad4r = (ta1 & ODJI_TUNE_QUAD4R) ? 1u : 0u;" in tune
-    # both tunes of the hop carry it: the neighbour and the channel
-    assert re.findall(r"s2_cmd\(fd, CMD_TUNE_5G, (\w+), (\w+), 0, 0,", tune) == [("aux", "ta1"), ("nf", "ta1")]
+    # both tunes of the hop carry it: the neighbour and the channel (every pass, issue 62)
+    assert re.findall(r"s2_cmd\(fd, CMD_TUNE_5G, (\w+), (\w+), 0, 0,", tune) == [("via", "ta1"), ("to", "ta1")]
     # g_ant_set follows the setting from the start
     assert re.search(r"^    u32 cur_ant  = ANT_DEFAULT;\n    g_ant_set = cur_ant;$", DAEMON, re.M)
 

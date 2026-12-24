@@ -591,6 +591,15 @@ line, no radio-side or renderer line moved, and every moved line keeps its field
 field mostly lower (scene 11 CNR 20 shipped 1.80 -> 1.27, WA CNR 8 13.47 -> 8.87), a few slightly higher (scene 11
 CNR 14 shipped 28.40 -> 28.73). Offline only; not yet run on the goggles.
 
+### 11.3 NTSC strips of 64/64/64/48 lines (2026-12-23)
+
+NTSC fields are decoded in strips of 64/64/64/48 lines instead of four of 60. The line grid is refitted after each
+strip, so its rounding moves. `expected_sdr.txt` rewritten from the full matrix: 1,280 of 3,273 lines moved, 320 each of
+`dec.field`, `dec.native`, `dec.canvas` and `dec.stats` (it holds the rows per strip), all `ntsc/` cases. Every moved
+line keeps its field count. No `pal/` line, no eight-strip case and no radio-side line moved. Made with GCC on x86-64
+Linux, where the decoder before this change (`9f0dbc8`) gives all 3,273 lines of the Windows table. `scale.geom` leaves
+out the new `hlinear` field, so `expected_disp.txt` did not change.
+
 ## 12. Commits
 
 `git log --oneline origin/main..HEAD` before this report's own commit (the report is the next commit on the branch):

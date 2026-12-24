@@ -644,24 +644,23 @@ def test_capability_bit_matches_in_hook_and_daemon() -> None:
     assert "send_rsp(opened, CMD_PING, hook_caps(), info" in hook
 
 
-# ---- QUAD (mode 7): 4 chains of int8 I/Q in bytes 0..7 of a 16 B slot per sample (RXDFE_CFG_I8X4) ----
+# ---- QUAD (mode 7): 4 chains of int8 I/Q, 8 B per sample (RXDFE_CFG_I8X4, all chains in one path mode) ----
 
 def s8(v: int) -> int:
     v &= 0xFF
     return v - 0x100 if v & 0x80 else v
 
 
-QW = 4   # ring words per QUAD sample: 16 B, the lag-0 aligned 4 x int8 I/Q in bytes 8..15
+QW = 2   # ring words per QUAD sample: 8 B, 4 x int8 I/Q
 
 
-def i8x4_words(samples: list[list[tuple[int, int]]], junk: int = 0x5A) -> list[int]:
-    """samples[n][c] = (I, Q) of chain c (RX0, RX1, ANT2, ANT3) -> the ring, 16 B a sample: words 0 and 1 = bytes
-    0..7 (junk that changes, never read), word 2 = [I0 Q0 I1 Q1], word 3 = [I2 Q2 I3 Q3] (bytes 8..15)."""
+def i8x4_words(samples: list[list[tuple[int, int]]]) -> list[int]:
+    """samples[n][c] = (I, Q) of chain c (RX0, RX1, ANT2, ANT3) -> the ring, 8 B a sample with nothing between:
+    word 0 = [I0 Q0 I1 Q1], word 1 = [I2 Q2 I3 Q3]."""
     out = []
-    for n, chains in enumerate(samples):
+    for chains in samples:
         b = [x & 0xFF for i, q in chains for x in (i, q)]
-        j = (junk * 0x01010101 ^ n * 0x9E3779B1) & M32
-        out += [j, ~j & M32, b[0] | b[1] << 8 | b[2] << 16 | b[3] << 24, b[4] | b[5] << 8 | b[6] << 16 | b[7] << 24]
+        out += [b[0] | b[1] << 8 | b[2] << 16 | b[3] << 24, b[4] | b[5] << 8 | b[6] << 16 | b[7] << 24]
     return out
 
 
@@ -680,7 +679,7 @@ def quad_reference(words: list[int], ndc: list[int], prev: list[int]) -> tuple[b
     pz = [complex(pi01[0], pq01[0]), complex(pi01[1], pq01[1]), complex(pi23[0], pq23[0]), complex(pi23[1], pq23[1])]
     out = bytearray()
     for n in range(len(words) // QW):
-        b = [s8(words[QW * n + 2 + (k >> 2)] >> (8 * (k & 3))) for k in range(8)]
+        b = [s8(words[QW * n + (k >> 2)] >> (8 * (k & 3))) for k in range(8)]
         z = [complex(b[2 * c] - dci[c], b[2 * c + 1] - dcq[c]) for c in range(4)]
         y = sum((zc * pc.conjugate() for zc, pc in zip(z, pz)), 0j)
         re_v, im_v = int(y.real), int(y.imag)
@@ -732,8 +731,6 @@ def test_quad_mode7_is_the_4_chain_differential_detector(case: str) -> None:
     assert len(got) == 256 and got == want
     assert got_st[:4] == want_prev and got_st[4:] == ndc     # prev carried over, DC words untouched
     assert steps / 256 < 31.5                                 # 62 instructions per two samples, all four chains
-    # bytes 8..15 of each slot are never used
-    assert run_kernel(i8x4_words(quad_signal(256, amps, dc, len(case)), junk=0xC3), 256 // 2, st, 7)[0] == got
 
 
 def test_quad_mode7_dc_subtraction_is_exact_where_int8_would_wrap() -> None:
@@ -783,13 +780,15 @@ def test_quad_mode7_state_is_continuous_across_jobs() -> None:
     assert run_kernel(words[QW * 4:QW * 8], 2, st4, 7)[0] == whole[4:8]
 
 
-def test_quad_mode7_loop_reads_bytes_0_to_7_of_each_16() -> None:
-    """Two samples a turn: one ldrd of bytes 0..7 per 16 B slot, one PLD per 32 B line, no register copies."""
+def test_quad_mode7_loop_reads_every_8_byte_slot() -> None:
+    """Two samples a turn: one ldrd per 8 B slot, one PLD a turn, no register copies."""
     loop = _loop("71")
     ops = [op for op, _ in loop]
-    assert [a for op, a in loop if op == "pld"] == [["[r0, #256]"]]             # 16 samples ahead
+    assert [a for op, a in loop if op == "pld"] == [["[r0, #256]"]]             # 32 samples ahead
     raw = [a for op, a in loop if op == "ldrd" and a[2] == "[r0]"]
-    assert len(raw) == 2 and all(a[3] == "#16" for a in raw)                    # bytes 0..7, then the next slot
+    assert len(raw) == 2 and all(a[3] == "#8" for a in raw)                     # one slot, then the next
+    code, labels = KERNEL                                                       # and it starts at byte 0
+    assert not [a for op, a in code[labels["70"][0]:labels["71"][0]] if a and a[0] == "r0"]
     assert not any(op in ("ldr", "ldrb") and "[r0" in " ".join(a) for op, a in loop)   # the ring only via ldrd
     assert ops.count("sxtab16") == 8 and "sxtb16" not in ops and "shsub16" not in ops
     assert sum(op in ("smuad", "smlad") for op in ops) == 16 and ops.count("sub") == 2
@@ -798,9 +797,9 @@ def test_quad_mode7_loop_reads_bytes_0_to_7_of_each_16() -> None:
     assert ops[-1] == "bne.n" and ops.count("cmp") == 1
 
 
-def test_cp_block_reads_quad_at_16_bytes_a_sample() -> None:
+def test_cp_block_reads_quad_at_8_bytes_a_sample() -> None:
     blk = _c_func(_read("s2_cp_hook_n3.c"), "static __attribute__((noinline)) uint32_t cp_demod_block(")
-    assert "const uint32_t word_stride = 2u << (dup2 | in30 | is_quad);" in blk   # 4 words for QUAD
+    assert "const uint32_t word_stride = 2u << (dup2 | in30);" in blk             # 2 words for QUAD (op 6)
     assert "const int dup2      = (dual_mrc && (flags & CP_FLG_DUP2)) ? 1 : 0;" in blk   # no MRC pairing for QUAD
     assert "const uint32_t grp_shift   = 2u - (uint32_t)(in30 | is_quad);" in blk      # one output byte per sample
     assert ("const uint32_t mode        = is_quad ? 7u : (in30 ? (op + 7u) >> 1 : "
@@ -851,7 +850,7 @@ def test_cp_block_maps_every_op_to_its_stride_and_mode(tmp_path: Path) -> None:
         assert got[(2, fl)] == (0, dual, 2 << dup, 2, dual + dup)        # 15.36 MSPS, modes 0..2
         assert got[(3, fl)] == (0, dual, 2 << dup, 2, 3 + dual + dup)    # 7.68 MSPS B/W, modes 3..5
         assert got[(5, fl)] == (1, 0, 4, 1, 6)                           # 30.72 MSPS lag-2 FM (no_iq_mrc)
-        assert got[(6, fl)] == (0, 0, 4, 1, 7)                           # 10 MHz QUAD FM
+        assert got[(6, fl)] == (0, 0, 2, 1, 7)                           # 10 MHz QUAD FM, 8 B a sample
         assert got[(7, fl)] == (1, 0, 4, 1, 7)                           # reserved, as before
         assert got[(9, fl)] == (1, 0, 4, 1, 8)                           # 20 MHz 1-antenna I/Q
 
@@ -859,14 +858,14 @@ def test_cp_block_maps_every_op_to_its_stride_and_mode(tmp_path: Path) -> None:
 QPROBE_MAIN = r"""
 int main(int argc, char **argv)
 {
-    /* argv: n_samps, then cold (0/1) per call; (n_samps * 4) words per call on stdin */
+    /* argv: n_samps, then cold (0/1) per call; (n_samps * 2) words per call on stdin */
     static uint32_t w[1 << 18];
     unsigned n = 0;
     while (n < (1u << 18) && scanf("%x", &w[n]) == 1) n++;
     const uint32_t ns = (uint32_t)strtoul(argv[1], 0, 0);
     for (int i = 2; i < argc; i++) {
         uint32_t dc[4], ma;
-        quad_dc_probe(w + (uint32_t)(i - 2) * (ns * 4u), ns, atoi(argv[i]), dc, &ma);
+        quad_dc_probe(w + (uint32_t)(i - 2) * (ns * 2u), ns, atoi(argv[i]), dc, &ma);
         printf("%08x %08x %08x %08x %u\n", dc[0], dc[1], dc[2], dc[3], ma);
     }
     return 0;
@@ -895,7 +894,7 @@ def quad_probe_reference(calls: list[tuple[list[int], int]], n_samps: int) -> li
     q10, gma, res = [0] * 8, 0, []
     for words, cold in calls:
         step = (n_samps >> 4) * QW or QW
-        buf = [words[(k >> 1) * step + 2 + (k & 1)] for k in range(32)]
+        buf = [words[(k >> 1) * step + (k & 1)] for k in range(32)]
         v = [s8(buf[k >> 2] >> (8 * (k & 3))) for k in range(128)]
         dc = []
         ma = 0
@@ -921,7 +920,7 @@ def _probe(exe: Path, calls: list[tuple[list[int], int]], n_samps: int) -> list[
 
 
 def test_ap_quad_dc_probe_reads_i8x4_and_scales_the_level_by_16(tmp_path: Path) -> None:
-    """quad_dc_probe (s2_ap_hook.c, compiled for the host with s2_dcf.h): reads lag-0 bytes 8..15, fits all 4
+    """quad_dc_probe (s2_ap_hook.c, compiled for the host with s2_dcf.h): reads 8 B a sample, fits all 4
     chains' circle DC (including RX1 -73), packs negated DC in mode 7's lane order, and reports max-chain
     mean_abs on the 16x i16x2 scale."""
     exe = _quad_probe_harness(tmp_path)
@@ -957,10 +956,11 @@ def test_ap_hook_streams_quad_as_i8x4_on_the_high_ring() -> None:
     fn = hook[hook.rindex("void run_iq_field_fm("):]
     fn = fn[:fn.index("\n}\n")]
     assert "rxdfe_arm_dma_wait(base, ring_base, ring_len, quad_mrc ? RXDFE_CFG_I8X4 : 0x00103100u," in fn
-    # 16 B a sample (bytes 0..7 used): dup2 = 1 sets the ring stride, the DC probe follows the quad branch
-    quad = fn[fn.index("if (quad_mrc) {"):fn.index("} else if (dual_mrc) {")]
-    assert quad.index("dup2 = 1;") < quad.index("quad_dc_probe(psrc, 256u, 1, qdc, &qma);")
-    # QUAD runs at 15.36 MSPS only: one 16 B slot per output sample
+    # 8 B a sample: QUAD never sets dup2, so the ring stride is that of AUTO and a clean DUAL
+    quad = fn[fn.index("if (quad_mrc) {\n#if"):fn.index("} else if (dual_mrc) {")]
+    assert "quad_dc_probe(psrc, 256u, 1, qdc, &qma);" in quad and "dup2" not in quad
+    assert "dup2 = 1;" not in fn and "const uint32_t seed_bytes = dual_mrc ? 4096u : 2048u;" in fn   # 256 x 8 B
+    # QUAD runs at 15.36 MSPS only: one 8 B slot per output sample
     assert "quad_dc_probe(chunk_src, take, (int)g_cp_need_reseed, qdc, &qma);" in fn
     assert "take << x2" not in fn
     # QUAD is refused at bw=5, FM and I/Q alike (491.52 MB/s laps the 2.3 ms short ring)
@@ -970,8 +970,41 @@ def test_ap_hook_streams_quad_as_i8x4_on_the_high_ring() -> None:
     # The ring follows L1C's buffer footprint: high at 20 MHz and while L1C may run 4 chains.
     assert "static __attribute__((noinline)) int iq_ring_hi(void) { return iq_bw5() || g_l1c_4r; }" in hook
     assert "const uint32_t ring_base = iq_ring_base();" in fn
-    # 16 B ring bytes per QUAD sample through the same wide stride as DUAL dup2
+    # 16 ring bytes per sample only for DUAL dup2 and 30.72 MSPS, never for QUAD
     assert "const int      wide           = dup2 | x2;" in fn
+
+
+def test_ap_hook_quad_uses_the_8_byte_snap_on_the_high_ring(tmp_path: Path) -> None:
+    """Stride, short_ring and the snap threshold as compiled from run_iq_field_fm. QUAD (dup2 = x2 = 0) on the high
+    ring holds 4.6 ms, so it takes the normal 2.1 ms lap margin and not the 20 MHz short-ring rules."""
+    compiler = shutil.which("gcc") or shutil.which("cc")
+    if not compiler:
+        pytest.skip("no host C compiler")
+    hook = _read("s2_ap_hook.c")
+    fn = hook[hook.rindex("void run_iq_field_fm("):]
+    a, b = fn.index("    const int      wide           ="), fn.index("    const int      short_ring =")
+    stride = fn[a:fn.index("\n#if", a)]
+    snap = fn[b:fn.index("    int            v2_due", b)]
+    ring_max = re.search(r"#define IQ_BW5_MAX\s+\w+", hook)[0]
+    src = tmp_path / "snap.c"
+    src.write_text('#include <stdio.h>\n#include <stdint.h>\n#include "s2_bw5_v2.h"\n' + ring_max + r'''
+static void run(int dup2, int x2, int v2_req)
+{
+    const uint32_t ring_len = IQ_BW5_MAX;
+''' + stride + "\n" + snap + r'''
+    printf("%u %d %d %u\n", samp_shift, short_ring, bw5v2, snap_at);
+}
+int main(void) { run(0, 0, 1); run(0, 1, 1); run(0, 1, 0); return 0; }
+''', encoding="utf-8")
+    exe = tmp_path / "snap.exe"
+    subprocess.run([compiler, "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-I", str(ROOT), str(src),
+                    "-o", str(exe)], check=True, timeout=90)
+    rows = [list(map(int, ln.split())) for ln in
+            subprocess.run([str(exe)], capture_output=True, text=True, check=True, timeout=30).stdout.splitlines()]
+    ring = 0x8A000
+    assert rows[0] == [3, 0, 0, ring - (32768 << 3)]                  # QUAD: 8 B a sample, 2.1 ms left to a lap
+    assert rows[1] == [4, 1, 1, ring - 2 * 65536 - 122880]            # 20 MHz with the v2 rules, as before
+    assert rows[2] == [4, 1, 0, ring - 65536 - 245760]                # 20 MHz without them, as before
 
 
 def test_ap_hook_writes_the_4r_request_before_the_tune() -> None:
@@ -1137,7 +1170,7 @@ def run_mrc4(words: list[int], n_out: int, params: list[int]) -> tuple[bytes, in
 
 
 def mrc4_reference(words: list[int], n_out: int, params: list[int]) -> bytes:
-    """What the kernel means: per chain z = (I + ndI) + j(Q + ndQ) from bytes 8..15 (16-bit lanes),
+    """What the kernel means: per chain z = (I + ndI) + j(Q + ndQ) from each 8 B slot (16-bit lanes),
     y = sum W_c z_c with W_c = Wr_c + j Wi_c (Q8), each part >> 8 and saturated to int8."""
     nd_i = [*lanes(params[0]), *lanes(params[2])]
     nd_q = [*lanes(params[1]), *lanes(params[3])]
@@ -1146,7 +1179,7 @@ def mrc4_reference(words: list[int], n_out: int, params: list[int]) -> bytes:
     res = bytearray()
     for n in range(n_out):
         zi, zq = list(nd_i), list(nd_q)
-        b = [s8(words[QW * n + 2 + (k >> 2)] >> (8 * (k & 3))) for k in range(8)]
+        b = [s8(words[QW * n + (k >> 2)] >> (8 * (k & 3))) for k in range(8)]
         for c in range(4):
             zi[c] += b[2 * c]
             zq[c] += b[2 * c + 1]
@@ -1176,8 +1209,6 @@ def test_mrc4_iq_kernel_is_the_coherent_combiner(case: str) -> None:
         got, steps = run_mrc4(words, n_out, params)
         assert got == mrc4_reference(words, n_out, params), (case, wmax)
         assert steps / n_out <= 27                               # one sample a turn, no calls, no 30M branch
-    # bytes 0..7 of each slot are never read
-    assert run_mrc4(i8x4_words(quad_signal(n_out, amps, dc, len(case)), junk=0xC3), n_out, params)[0] == got
 
 
 def test_mrc4_iq_kernel_reads_exactly_its_slots_and_writes_2_bytes_a_sample() -> None:
@@ -1191,7 +1222,7 @@ def test_mrc4_iq_kernel_reads_exactly_its_slots_and_writes_2_bytes_a_sample() ->
     words = i8x4_words(quad_signal(16, amps, dc, 5))
     got, _ = run_mrc4(words, 16, params)
     for n in range(16):
-        b = [s8(words[QW * n + 2] >> (8 * k)) for k in range(2)]
+        b = [s8(words[QW * n] >> (8 * k)) for k in range(2)]
         want = [max(-128, min(127, b[0] - dc[0][0])), max(-128, min(127, b[1] - dc[0][1]))]
         assert [s8(got[2 * n]), s8(got[2 * n + 1])] == want
 
@@ -1200,7 +1231,7 @@ def test_cp_block_dispatches_mrc4_with_the_params_at_seg0() -> None:
     blk = _c_func(_read("s2_cp_hook_n3.c"), "static __attribute__((noinline)) uint32_t cp_demod_block(")
     mrc = blk[blk.index("    if (op == CP_OP_MRC4_IQ_15M) {"):blk.index("goto done_clean;")]
     assert "cp_mrc4_iq_asm(src, dst, n_samps, (const uint32_t *)&seg->seg[0][0]);" in mrc
-    assert "cp_dcache_op((uintptr_t)src, n_samps * 16u, SCB_DCIMVAC);" in mrc
+    assert "cp_dcache_op((uintptr_t)src, n_samps * 8u, SCB_DCIMVAC);" in mrc
     assert "out_n = n_samps * 2u;" in mrc
     assert "in30" not in mrc
     hdr = _read("sdr/s2_cp_offload.h")
@@ -1225,7 +1256,7 @@ MRC_MAIN = r"""
 static cp_ctrl_t g_cpc;
 int main(int argc, char **argv)
 {
-    /* argv: n_slots; n_slots * 4 words on stdin. Prints params[0..7], then the header's reference I/Q. */
+    /* argv: n_slots; n_slots * 2 words on stdin. Prints params[0..7], then the header's reference I/Q. */
     (void)argc;
     static uint32_t w[1 << 16];
     static int8_t iq[1 << 15];
@@ -1310,12 +1341,12 @@ def test_ap_hook_streams_iq_through_the_cp_ops() -> None:
     for t in ("use_cp ? (total_out_bytes >> osh)", "use_cp ? (rem_out >> osh)", "use_cp ? (slot_rem_out >> osh)",
               "use_cp ? (take << osh)", "use_cp ? (miss_s << osh)", "use_cp ? (92160u << osh)"):
         assert t in fn, t
-    # 16 ring bytes per output at most (dup2, QUAD and 30.72 MSPS): two gap-filler rate classes
+    # 16 ring bytes per output at most (DUAL dup2 and 30.72 MSPS): two gap-filler rate classes
     assert "const uint32_t rsh            = (uint32_t)wide;" in fn
     assert "const uint32_t samp_shift     = 3u + rsh;" in fn
     assert "static uint32_t g_rate_q20[2];" in hook
-    # QUAD i8x4: 16 B a slot, halved onto the 8 B classes (1 = 15.36 MSPS, 2 = 30.72 MSPS)
-    assert "cls  = rate_class(meas >> quad_mrc);" in fn
+    # QUAD i8x4 is 8 B a sample like one chain, so its rate is classified as measured
+    assert "cls  = rate_class(meas);" in fn and "meas >> quad_mrc" not in fn
     assert "if (bw5 && !dual_mrc && !rate_in_band(meas, rate_nom_q20)) rate_changed = 1;" in fn
     # the 20 MHz DC fit probes the even 30.72 MSPS slots: 4 words per output, as dup2
     assert "const uint32_t ws = wide ? 4u : 2u, b_off = dup2 ? 3u : 1u;" in fn

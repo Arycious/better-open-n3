@@ -125,10 +125,18 @@ static void n3_ext_apply_boost_to_ic(input_ctl_t *ic, int profile, int send_now)
     ic->despike = rec.despike;
     ic->mono_comb = rec.mono_comb;
 
-    char cmd[224];
+    /* Race Low-Lat profile engages full Ultra Low-Latency Mode (59.94 Hz LCD lock + Beam-Racing + 6-Strip NTSC/PAL). */
+    if (profile == ANALOG_BOOST_RACE_LOWLAT) {
+        ic->menu.low_latency = LOW_LATENCY_ULTRA;
+    } else if (ic->menu.low_latency == LOW_LATENCY_ULTRA) {
+        ic->menu.low_latency = LOW_LATENCY_OFF;
+    }
+
+    char cmd[256];
     snprintf(cmd, sizeof cmd,
-             "set-sharpness %d\nset-contrast %d\nset-chroma-smooth %d\n"
+             "set-low-latency %d\nset-sharpness %d\nset-contrast %d\nset-chroma-smooth %d\n"
              "set-weak-adapt %d\nset-auto-level %d\nset-despike %d\nset-mono-comb %d\n",
+             ic->menu.low_latency ? 1 : 0,
              ic->sharpness, ic->contrast, ic->chroma_smooth,
              ic->weak_adapt, ic->auto_level, ic->despike, ic->mono_comb);
     send_analog_cmd(ic->cmd_path, cmd);
@@ -345,7 +353,8 @@ static void n3_ext_augment_view(input_ctl_t *ic, ui_view *v, uint64_t now)
         g_n3_ext.prev_clients = g_n3_ext.phone_clients;
     }
 
-    const int eff_mode = ic->show_osd ? (g_n3_ext.osd_mode ? g_n3_ext.osd_mode : OSD_MODE_STOCK) : OSD_MODE_OFF;
+    const int eff_mode = ic->menu.low_latency ? OSD_MODE_OFF
+                       : (ic->show_osd ? (g_n3_ext.osd_mode ? g_n3_ext.osd_mode : OSD_MODE_STOCK) : OSD_MODE_OFF);
     if (!g_n3_ext.field_stream) snprintf(ph_lbl, sizeof ph_lbl, "Off");
     else if (g_n3_ext.phone_clients > 0) snprintf(ph_lbl, sizeof ph_lbl, "Live (%d)", g_n3_ext.phone_clients);
     else snprintf(ph_lbl, sizeof ph_lbl, "On :%d", g_n3_ext.field_port);
@@ -357,7 +366,7 @@ static void n3_ext_augment_view(input_ctl_t *ic, ui_view *v, uint64_t now)
     v->stream_kbps = g_n3_ext.stream_kbps;
     v->sd_free_min_p1 = g_n3_ext.sd_free_p1;
     v->osd_cfg = &g_n3_ext.osd_snap;
-    v->value[SET_STATUS_LINE] = k_osd_mode_names[eff_mode];
+    v->value[SET_STATUS_LINE] = ic->menu.low_latency ? "Off" : k_osd_mode_names[eff_mode];
     v->value[SET_PHONE_STREAM] = ph_lbl;
     v->value[SET_ANALOG_BOOST] = k_analog_boost_names[g_n3_ext.analog_boost % ANALOG_BOOST_COUNT];
 }

@@ -35,6 +35,9 @@ static inline double prof_now(void) { struct timespec t; clock_gettime(CLOCK_THR
 
 typedef struct {
     float   px[PX_N];                /* composite on the line-locked pixel grid (same offset from the H edge on all lines) */
+#if defined(__aarch64__)
+    _Float16 half_px[PX_N];         /* px as interpolated: HYBRID comb inputs */
+#endif
     float   bre, bim;                /* burst phasor (absolute carrier phase) */
     float   porch_amp;               /* post-burst subcarrier amplitude */
     float   nre, nim;                /* post-burst phasor, like bre / bim */
@@ -87,6 +90,7 @@ struct cvbs {
 
     /* levels (codes, polarity applied) */
     float   tip, blank, sync_h;     /* slow averages: slicing, clip limits, telemetry */
+    float   shift_at; int shift_run; /* lines in a row at one level far from `blank`, and that level */
     float   black, black_at[NAL];   /* picture black: follows the level drift along a field, one value per line */
     float   depth, depth_f;         /* picture contrast: sync depth averaged over fields / used for this field */
     float   ae_black, ae_gain;      /* OpenGoggles 32-bin p2/p98 auto-level black offset & gain */

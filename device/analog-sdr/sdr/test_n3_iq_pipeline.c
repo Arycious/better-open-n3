@@ -45,10 +45,8 @@ static void gen_iq8x4(uint32_t *ring, uint32_t n_slots, const double amps[4],
             b[2 * c]     = (uint8_t)clip8(vi);
             b[2 * c + 1] = (uint8_t)clip8(vq);
         }
-        ring[4 * k + 0] = 0x5a5a5a5au;
-        ring[4 * k + 1] = 0xa5a5a5a5u;
-        ring[4 * k + 2] = (uint32_t)b[0] | ((uint32_t)b[1] << 8) | ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24);
-        ring[4 * k + 3] = (uint32_t)b[4] | ((uint32_t)b[5] << 8) | ((uint32_t)b[6] << 16) | ((uint32_t)b[7] << 24);
+        ring[2 * k + 0] = (uint32_t)b[0] | ((uint32_t)b[1] << 8) | ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24);
+        ring[2 * k + 1] = (uint32_t)b[4] | ((uint32_t)b[5] << 8) | ((uint32_t)b[6] << 16) | ((uint32_t)b[7] << 24);
     }
 }
 
@@ -58,7 +56,7 @@ static int diff_quad_demod(const uint32_t *ring, const int dc_i[4], const int dc
     int32_t pi[4] = {1, 1, 1, 1}, pq[4] = {0, 0, 0, 0};
     int8_t pang = 0;
     for (uint32_t k = 0; k < n; k++) {
-        uint32_t w0 = ring[4 * k + 2], w1 = ring[4 * k + 3];
+        uint32_t w0 = ring[2 * k], w1 = ring[2 * k + 1];
         int32_t ci[4] = { (int8_t)w0 - dc_i[0], (int8_t)(w0 >> 16) - dc_i[1],
                           (int8_t)w1 - dc_i[2], (int8_t)(w1 >> 16) - dc_i[3] };
         int32_t cq[4] = { (int8_t)(w0 >> 8) - dc_q[0], (int8_t)(w0 >> 24) - dc_q[1],
@@ -79,7 +77,7 @@ int main(void)
 {
     int fail = 0;
     const uint32_t N = 4096;
-    uint32_t *ring = (uint32_t *)calloc(N * 4u * 2u, sizeof(uint32_t));
+    uint32_t *ring = (uint32_t *)calloc(N * 2u * 2u, sizeof(uint32_t));   /* 8 B a slot, 2 N slots for 30M */
     int8_t   *iq   = (int8_t *)calloc(N * 2u, 1);
     int8_t   *fm_a = (int8_t *)calloc(N, 1);
     int8_t   *fm_b = (int8_t *)calloc(N, 1);
@@ -207,6 +205,42 @@ int main(void)
         dem.use_lpf = 1; dem.use_click = 1;
         free(raw);
         printf("digest=%08x\n", h);
+    }
+
+    /* 5b. Step 5 kernel (n3_iq_lut_hold) against the serial per-sample reference (n3_iq_lut_step's hold rule):
+     *     tiles without a blanked sample (the dependency-free fast path, also forced onto the serial loop by
+     *     passing the blank bit), tiles with blanks at the start, the end and in runs, every length 0 .. 256. */
+    {
+        uint16_t ix[N3_IQ_TILE];
+        int8_t got[N3_IQ_TILE], ref[N3_IQ_TILE], slow[N3_IQ_TILE];
+        int bad = 0, fast_tiles = 0, slow_tiles = 0;
+        for (uint32_t t = 0; t < 2000u; t++) {
+            const uint32_t len = t % (N3_IQ_TILE + 1u);
+            const uint32_t blank_mode = (t / 257u) % 4u;   /* 0: none, 1: sparse, 2: runs, 3: first and last */
+            uint32_t any = 0u;
+            for (uint32_t j = 0; j < len; j++) {
+                uint32_t x = (uint32_t)(randu() * 4096.0) & 4095u;
+                if ((blank_mode == 1u && randu() < 0.05) || (blank_mode == 2u && (j / 9u) % 3u == 1u) ||
+                    (blank_mode == 3u && (j == 0u || j + 1u == len)))
+                    x |= N3_IQ_BLANK;
+                ix[j] = (uint16_t)x;
+                any |= x;
+            }
+            const int8_t p0 = (int8_t)(int32_t)(randu() * 256.0 - 128.0);
+            int8_t pr = p0;
+            for (uint32_t j = 0; j < len; j++) {
+                const uint32_t x = ix[j];
+                if (!(x & N3_IQ_BLANK)) pr = dem.lut64[x];
+                ref[j] = pr;
+            }
+            const int8_t pg = n3_iq_lut_hold(dem.lut64, ix, len, any, p0, got);
+            const int8_t ps = n3_iq_lut_hold(dem.lut64, ix, len, N3_IQ_BLANK, p0, slow);
+            if (any & N3_IQ_BLANK) slow_tiles++; else fast_tiles++;
+            if (pg != pr || ps != pr) bad++;
+            for (uint32_t j = 0; j < len; j++) bad += (got[j] != ref[j]) + (slow[j] != ref[j]);
+        }
+        printf("LUT hold kernel: %d mismatches over %d fast and %d blanked tiles (expect 0)\n", bad, fast_tiles, slow_tiles);
+        if (bad != 0 || fast_tiles < 400 || slow_tiles < 400) { fprintf(stderr, "FAIL: LUT hold kernel\n"); fail++; }
     }
 
     /* 6. Weight phase stability over 400 updates (~213 ms) of a weak, near-equal-power 4-chain signal:

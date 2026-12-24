@@ -9,7 +9,7 @@
 ![Firmware](https://img.shields.io/badge/firmware-01.00.0900-f0b64a)
 ![Live Stream](https://img.shields.io/badge/live%20stream-iPhone%20%7C%20Android%20%7C%20PC-6aa9ff)
 ![Custom OSD](https://img.shields.io/badge/custom%20OSD-30%20Fonts%20%7C%2033%20Reticles-ff802a)
-![Analog](https://img.shields.io/badge/analog-40--50%20ms%20%7C%2060%20fps-4cc38a)
+![Analog](https://img.shields.io/badge/analog-Ultra%20Beam--Race%20~49%20ms%20%7C%2060%20fps-4cc38a)
 [![License](https://img.shields.io/badge/license-GPL--3.0--or--later-8b909a)](#license)
 
 **[What's New](#whats-new-in-better-open-n3)** · **[Screenshots](#screenshots)** · **[Hardware Compatibility](#hardware-compatibility-app-free-live-stream)** · **[Complete Installation Guide](#complete-installation-guide)** · **[Upstream Updates](#keeping-up-to-date-with-upstream-openn3display-updates)** · **[Uninstall](#uninstall)**
@@ -43,7 +43,7 @@ Everything added on top of upstream **`OpenN3Display v0.6.3`**:
 | **30 Built-in Custom FPV Fonts + `.ttf`/`.otf`/`.mcm`** | Stock font only | **30 compiled `.n3font` packs** (`custom-fonts/01..30`, including 10 abstract/cyberpunk/PCB/Monolith designs) + compile your own `.ttf`, `.otf`, or Betaflight `.mcm` fonts directly in the app. |
 | **33 Custom Reticles / Crosshairs** | None | **33 crisp 1:1 native 1920×1080 reticles** (`0 = Off`, `1–33`), including tapered optical needles, horizon bars, lightning spikes, and `T-Blade Horizon PRO` with upper-outer HUD bars. |
 | **Per-Cell Battery Voltage & Dedicated Battery Color** | Pack % / total V | Shows **total + per-cell voltage** (e.g. `BAT 7.9V 3.95V/C`, auto `2S–6S` cell count) in a custom highlight color (e.g. orange `#FF802A`, auto-switching to red on low battery). |
-| **Analog Boost Profiles & In-Goggles Controls** | Standard profile | 4 selectable profiles (*Balanced*, *Race Ultra-Low-Latency*, *Crisp HQ*, *Long-Range DX*) + live `Stream screen` & `Boost profile` tiles right inside **Settings › More** on the goggles. |
+| **Analog Low-Latency Engine (`Off` / `Standard` / `Ultra`) + PAL 6-Strip** | `v0.6.3` baseline (`~71 ms` G2G) | Synced with upstream **PR #57 + PR #73** AND upgraded for PAL: **59.94 Hz NTSC LCD Phase-Lock** (`Standard`: `~53.5 ms` G2G, **−17.5 ms**), **560-row Ultra Beam-Racing** (`Ultra`: `~49 ms` G2G, **−22 ms**, on par with native analog receivers!), **6-Strip Decode + Live Tail-Scaling for BOTH NTSC (`64/64/32/32/24/24`) & PAL (`72/72/48/48/24/24`)**, **PR #73 Light-Step Sync Fix** (0/18 drops on sudden bright/dark transitions), **−0.54 ms Cached HUD Blends** (including Custom Fonts & Style-3 Icons), **Battery < 10 % Beep**, and **1-Click Race Low-Lat → Ultra**! |
 | **Upstream Update Compatibility** | — | Modular header architecture + **`tools/sync_upstream.ps1`** + **`patches/better-open-n3-mini.patch`** so you keep receiving every future `OpenN3Display` release! |
 
 ---

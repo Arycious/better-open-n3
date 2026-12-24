@@ -80,6 +80,14 @@ int main(void)
     n3_rt_budget_start(&b, 1000 * MS, 10 * MS);
     CHECK(n3_rt_budget_tick(&b, 61000 * MS, 11 * MS) == 0 && b.rt, "idle time counted");
     CHECK(n3_rt_budget_tick(&b, 60000 * MS, 5 * MS) == 0 && b.rt, "clock step");
+
+    /* put at normal scheduling by the renderer: real time again 60 ms after it was seen, never while over the budget */
+    n3_rt_budget_start(&b, 1000 * MS, 10 * MS);
+    CHECK(!n3_rt_budget_lowered(&b, 1000 * MS, 1) && !n3_rt_budget_lowered(&b, 1020 * MS, 0) &&
+          !n3_rt_budget_lowered(&b, 1060 * MS, 0) && n3_rt_budget_lowered(&b, 1080 * MS, 0), "not back after 60 ms");
+    CHECK(!n3_rt_budget_lowered(&b, 1080 * MS, 1) && !n3_rt_budget_lowered(&b, 5000 * MS, 0), "back at once the second time");
+    b.rt = 0;
+    CHECK(!n3_rt_budget_lowered(&b, 6000 * MS, 0) && !n3_rt_budget_lowered(&b, 7000 * MS, 0), "real time while over the budget");
     printf(fails ? "rt budget: %d FAILED\n" : "rt budget: ALL PASS\n", fails);
     return fails != 0;
 }
