@@ -100,8 +100,9 @@ What can go wrong, and what the watcher does about it at every pass (45 ms):
   driver starts the display again.
 - **Never reset the link in the gap of the change.** It prevents the failure but blackens the panel every time (table).
   VSYNCs stay regular meanwhile, so a steady VSYNC does not prove that the panel is lit.
-- **The link can be a little off instead:** one error in every frame, often until a reset. In 3 of 14 such periods the
-  whole picture jumped sideways, in none of the 154 others. Four passes in a row with an error reset it too.
+- **The link can be a little off instead:** one error in every frame, often until a reset. In 3 of 14 such periods on
+  film, all three at a bench-only timing, the whole picture jumped sideways, in none of the 154 others. The app jumped alike
+  in one Ultra period, but without a log of the link. Four passes in a row with an error reset it too.
 - **The driver may start the display by itself**, at 60 Hz, all it knows of. The watcher notices and locks again. For the
   same reason `/proc/display/timing` goes on answering 60 Hz.
 
