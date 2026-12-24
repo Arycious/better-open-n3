@@ -5,6 +5,11 @@ How Low Latency Mode works, why, its limits, and what was measured. One Goggles 
 NTSC cameras, 20 to 24 December 2026, unless a line says otherwise. **Live PAL video was never tested.** The full bench
 diary is in the history of this file (pull request 57, commit `8c9f919`).
 
+Labels as in [ENGINEERING_PLAYBOOK §1](ENGINEERING_PLAYBOOK.md): `[LIVE]` seen on the goggles, `[OFFLINE]` tested on a PC, `[MODEL]`
+simulated or calculated, `[ASSUMPTION]` not checked. Unless a line says otherwise, `[LIVE]` here means started from the PC over
+USB, with one or two antennas and a strong signal, mostly on F1 (5740 MHz), the first sessions on A1 (5865 MHz). It covers what the
+line says, not the whole list of PLAYBOOK §5.2.
+
 Read the numbers with these boundaries in mind:
 
 - Only the camera counts include the whole path from light to light. Every other number ends at the submission to
@@ -27,20 +32,22 @@ Settings > **Low Latency Mode**, saved as `low_latency=0/1/2` in `analog.conf`. 
 | Locked in the menu | – | Status, Decoder, Streak filter, Chroma smooth | as Standard |
 
 - The user's own settings are kept and return with Off. The mode changes between two fields, so the decoder keeps its
-  lock, colour and levels: 16 new locks in a test of 21 changes before, 0 now. One of five changes from Ultra to Off
+  lock, colour and levels `[LIVE, R1, -47 dB]`: 16 new locks in a test of 21 changes before, 0 now. One of five changes from Ultra to Off
   still skipped two fields (55 ms), the return of the LCD to 60 Hz.
-- **Quad** takes about 3 ms more to decode. Only the stream request changes, the radio stays tuned for four chains, so
+- **Quad** takes about 3 ms more to decode `[LIVE]`. Only the stream request changes, the radio stays tuned for four chains, so
   neither way needs a retune. Two such changes left out 0.13 to 0.19 s of pictures. A third, at the end of a battery,
   did not lock again in 20 s with the carrier present; the cause is open.
-- **Filters**, in the closing decode / USB to `VIDEO0`, median, strong signal: Streak filter +532 / +938 µs, Mono comb
+- **Filters** `[LIVE]`, in the closing decode / USB to `VIDEO0`, median, strong signal: Streak filter +532 / +938 µs, Mono comb
   in monochrome +346 / +316 µs, Weak-signal adapt +8 / +8 µs, Chroma smooth within the variation. Chroma smooth
   finishes strip borders after the render, so the mode skips it. Fades were not compared.
-- PAL gets the decoder and scaler settings of the mode but keeps four strips of 72 lines and the stock LCD timing.
+- PAL gets the decoder and scaler settings of the mode but keeps four strips of 72 lines and the stock LCD timing `[OFFLINE]`.
 
 Previews: [main menu](screenshots/analog-low-latency-1.png), [Settings, Off](screenshots/analog-low-latency-2.png),
 [Standard](screenshots/analog-low-latency-3.png), [Ultra](screenshots/analog-low-latency-4.png).
 
 ## Changes that are on in every mode
+
+Times are `[LIVE]`. "Same bytes" is `[OFFLINE]`.
 
 | Change | Effect | Where |
 | --- | --- | --- |
@@ -50,7 +57,7 @@ Previews: [main menu](screenshots/analog-low-latency-1.png), [Settings, Off](scr
 | The interpolated FP16 samples are used again in the comb | USB to `VIDEO0`: median -56 µs, p95 -121 µs. Same bytes; 183,296 B more decoder state | `half_px` |
 | The status line's blends are kept between pictures | decoded field to `VIDEO0`, normal mode: p50 -0.54 ms, p95 -0.80 ms. Single slow pictures remain (17.9 ms cached, 13.5 ms uncached). About 700 KB | `n3_ui_cache.h` |
 
-Strips and shared rows together, Off, one 50 s run, old and new in turn every second: p50 4.07 to 3.76 ms and p95 4.86 to
+`[LIVE]` Strips and shared rows together, Off, one 50 s run, old and new in turn every second: p50 4.07 to 3.76 ms and p95 4.86 to
 4.41 ms from the signal's field clock to `VIDEO0`.
 
 ## Standard: the LCD in step with the camera
@@ -59,7 +66,7 @@ The camera sends 59.94 fields/s and the stock LCD runs at 60 Hz, so a finished f
 refresh, and every 16.5 s a picture is shown twice or left out. With 2145 x 1155 total pixels instead of 2200 x 1125, at the
 same 148.5 MHz pixel clock, the LCD runs at exactly 60000/1001 Hz and the wait stays the same.
 
-| LCD | `VIDEO0` to the display's buffer change, median / p95 |
+| LCD `[LIVE]` | `VIDEO0` to the display's buffer change, median / p95 |
 | --- | ---: |
 | 60 Hz | 7.81 / 15.66 ms |
 | 59.940059 Hz, phase chosen | 2.86 / 4.79 ms |
@@ -69,21 +76,21 @@ The rate alone is not enough: a first test at 59.939 Hz without a chosen phase h
 3.7 ms before its VSYNC.
 
 A separate process (`n3_lcd_watch`) owns the timing. It only starts from the known stock timing, checks what it wrote,
-and gives 60 Hz back when the mode ends, the signal is gone for 45 s, or the renderer ends or is killed. That was seen on
-the goggles for a normal exit, a `SIGKILL` and forced PAL. Phase limits are 2 to 6 ms (Ultra 0 to 7.5 ms). Outside them for 6 s it
+and gives 60 Hz back when the mode ends, the signal is gone for 45 s, or the renderer ends or is killed. `[LIVE]` for a
+normal exit, a `SIGKILL` and forced PAL. Phase limits are 2 to 6 ms (Ultra 0 to 7.5 ms). Outside them for 6 s it
 recalibrates, at most every 120 s, or about 9 s after a channel change or more than 3 s without a picture.
 
 ## Blackouts at a timing change
 
 The driver's own change (`ioctl 0xc4204423`) turns the output off, sleeps and turns it on: about 24 ms without a VSYNC.
-The longer that gap, the more often the panel goes black for about 70 ms: 3 % of changes under 25.5 ms, 54 % at 28 to 29 ms.
+`[LIVE]` The longer that gap, the more often the panel goes black for about 70 ms: 3 % of changes under 25.5 ms, 54 % at 28 to 29 ms.
 
 **So the renderer changes the timing without that pause** (`n3_lcd_regs.h`). The controller takes new timing words only
 when its output is turned on. The watcher turns it off and on at once through `/dev/mem`, 37 µs after the end of a picture,
 when the panel gets no picture anyway. It writes only words that the driver itself writes for these timings, and only if the DSI
 host has the version found on the N3. Nothing is stored: a power cycle removes it.
 
-| Films of one N3, 30 fps | Changes | Panel black |
+| Films of one N3, 30 fps `[LIVE]` | Changes | Panel black |
 | --- | ---: | ---: |
 | Driver's change, renderer drawing | 450 | 38 |
 | Driver's change, renderer quiet | 450 | 6 |
@@ -95,12 +102,12 @@ in 440 of those. Most changes show a glitch of about one film frame. Rates are f
 
 What can go wrong, and what the watcher does about it at every pass (45 ms):
 
-- **About 1 change in 100 leaves the panel's link failing** (DSI `INT_ST1` bit 19, some 220,000 interrupts a second). Left
+- `[LIVE]` **About 1 change in 100 leaves the panel's link failing** (DSI `INT_ST1` bit 19, some 220,000 interrupts a second). Left
   alone, that hung the goggles after about three minutes. The link is reset in a *later* gap, up to three times, and else the
   driver starts the display again.
 - **Never reset the link in the gap of the change.** It prevents the failure but blackens the panel every time (table).
   VSYNCs stay regular meanwhile, so a steady VSYNC does not prove that the panel is lit.
-- **The link can be a little off instead:** one error in every frame, often until a reset. In 3 of 14 such periods on
+- `[LIVE]` **The link can be a little off instead:** one error in every frame, often until a reset. In 3 of 14 such periods on
   film, all three at a bench-only timing, the whole picture jumped sideways, in none of the 154 others. The app jumped alike
   in one Ultra period, but without a log of the link. Four passes in a row with an error reset it too.
 - **The driver may start the display by itself**, at 60 Hz, all it knows of. The watcher notices and locks again. For the
@@ -108,8 +115,8 @@ What can go wrong, and what the watcher does about it at every pass (45 ms):
 
 If the controller cannot be used, the driver makes the change. Then the renderer draws nothing meanwhile (the picture stands
 still for 41 ms, median), the driver's two kernel threads go above the decoder, and the decoder's threads go to normal
-scheduling and take their priority back by themselves after 60 to 100 ms. In 198 changes each, gaps over 24.5 ms fell from 24 to 2. This
-part was not filmed.
+scheduling and take their priority back by themselves after 60 to 100 ms. `[LIVE]` In 198 changes each, gaps over 24.5 ms fell from 24
+to 2. That it blanks less often is `[ASSUMPTION]`: this part was not filmed.
 
 ## Ultra
 
@@ -121,46 +128,46 @@ surface goes to `VIDEO0` with its upper 560 rows drawn, about 3 ms before the fi
   before the scan, or a frame still waiting in `VIDEO0`. Ultra comes back after four complete fields, the last three of them good.
 - **A field that does not end in time** is replaced by the newest complete one, and Ultra stays off for a second. Until then
   the lower rows show the field before: the tearing the menu warns of.
-- **A surface the display keeps one refresh too long** no longer stops Ultra: the next field goes out early and takes its
+- `[LIVE]` **A surface the display keeps one refresh too long** no longer stops Ultra: the next field goes out early and takes its
   place, so one field is not shown. It happened 5 times in 5.2 minutes, each without a pause. Why the display does it is not known.
-- **One field with poor sync**, as after a sudden change of light, is accepted if it ends on time. Before, each cost about
+- `[LIVE]` **One field with poor sync**, as after a sudden change of light, is accepted if it ends on time. Before, each cost about
   20 fields (0.33 s) one refresh late; with one forced every 300 fields, none in 9 events now. With a real torch one of 11 light changes
   still caused a pause of 12 fields, when the receiver lost two fields.
-- **Two fields may end up to 2 ms more or less than one period apart**, since two antennas deliver in 1 ms steps. With
+- `[LIVE]` **Two fields may end up to 2 ms more or less than one period apart**, since two antennas deliver in 1 ms steps. With
   1.4 ms Ultra fell back 23 times in about a minute, with 2 ms 2 times.
-- **Phase:** the VSYNC comes about 1.5 ms after the end of the field, 1 ms earlier than in the first version. In four locks each way
+- `[LIVE]` **Phase:** the VSYNC comes about 1.5 ms after the end of the field, 1 ms earlier than in the first version. In four locks each way
   a field ended 1.78 ms before its VSYNC instead of 2.80 (Standard: 5.15 instead of 5.58, from the last strip's rows).
   16 minutes had no late field and no VSYNC gap. After three fields without enough time, later locks use the first phase.
 - **The price:** a complete frame in this phase misses the VSYNC and waits for the next, 17 to 19 ms after the end of the field.
-- **Recording** does not end Ultra: both formats copy the receiver's complete field, never the surface on the LCD. An MP4 + HUD
-  clip of 161 s on an SD card lost no picture in Standard or Ultra (about 20 s of it in Ultra). AVI with Ultra was not measured. With the
+- `[LIVE]` **Recording** does not end Ultra: both formats copy the receiver's complete field, never the surface on the LCD. An MP4 + HUD
+  clip of 161 s on an SD card (untethered, opened from the goggles' menu) lost no picture in Standard or Ultra (about 20 s of it in Ultra). AVI with Ultra was not measured. With the
   mode off, recording to the SD card loses pictures, on `dev` too (issue 68).
 
-**Weak signal.** Below -62 dB the HUD shows its left corner, and anything drawn stops the early rows. In 18 minutes 95 % of the
+**Weak signal** `[LIVE]`. Below -62 dB the HUD shows its left corner, and anything drawn stops the early rows. In 18 minutes 95 % of the
 fields went early at -60 dB, 80 % at -62, 54 % at -63 and 15 % at -64. So Ultra runs as Standard when the mean of the last
 2 s is below -62 dB, or at the first loss of sync below that. It returns after 30 s at the earliest, once the signal has had sync at -61 dB or
 better for 3 s. The menu goes on saying Ultra. Each way moves the LCD to the other phase: about 12 s at 60 Hz to
 Standard, 2 s back. If the signal is too weak to measure a phase, the lock is counted from the phase just left. That count
-is shown on the simulated display only, and a camera that restarts in under 3 s can make it wrong until the phase is measured.
+is `[MODEL]`, shown on the simulated display only, and a camera that restarts in under 3 s can make it wrong until the phase is measured.
 
 ## The end of the field
 
 The last strip can only start when the field has ended, so a shorter one is ready sooner. 24 lines is the least that three
 threads still share, and Ultra's 560 rows need exactly 128 lines, so the first two strips stay at 64.
 
-| Strips, Dual, µs | Standard: last samples to `VIDEO0` p50 / p95 | Ultra: last samples to lower rows drawn p50 / p95 | Decoding per field |
+| Strips, Dual, µs `[LIVE]` | Standard: last samples to `VIDEO0` p50 / p95 | Ultra: last samples to lower rows drawn p50 / p95 | Decoding per field |
 | --- | ---: | ---: | ---: |
 | 64/64/64/48 | 2202 / 2432 | 2890 / 3082 | 7163-7302 |
 | **64/64/32/32/24/24** | **1503 / 1707** | **1498 / 1778** | 7380-7484 |
 | 8 of 30 (`exp_strips8`) | 1568 / 1826 | 1860 / 2124 | 7542-7688 |
 
-In both modes the rows of the last strip also go to the renderer while the strip is decoded (`cfg.rows_done`, `tail_follow`): 0.37 ms
+In both modes the rows of the last strip also go to the renderer while the strip is decoded (`cfg.rows_done`, `tail_follow`) `[LIVE]`: 0.37 ms
 sooner at the submission in Standard, 0.35 ms in Ultra, with the same bytes. In Standard the LCD phase follows, so this
 becomes latency. In Ultra the phase counts from the end of the field, so there it is only reserve.
 
 ## Glass to glass
 
-Light to screen, counted in 240 fps frames (4.17 ms each) from a torch, two antennas, strong signal, 24 December 2026:
+`[LIVE]` Light to screen, counted in 240 fps frames (4.17 ms each) from a torch, NTSC on F1, two antennas, tethered, 24 December 2026:
 
 | Mode | Frames | Mean |
 | --- | --- | ---: |
@@ -172,8 +179,8 @@ Off.
 
 ## Not tested, or open
 
-- Live PAL. Its strips, mode changes and I/Q cut points ran on synthetic signals only.
-- Sessions opened from the goggles' own menu: [AGENT_KT §7.2](AGENT_KT.md), item 7.
+- `[OFFLINE]` Live PAL. Its strips, mode changes and I/Q cut points ran on synthetic signals only.
+- Opened from the goggles' own menu, only part of the list was seen: [AGENT_KT §7.2](AGENT_KT.md), item 7.
 - More than one N3. The register words and the DSI version are from a single unit.
 - About once a minute Ultra fell back for 0.2 s because the display queue was busy, before the rule that replaces a late surface.
   Whether the earlier phase makes that more frequent is open.
@@ -195,6 +202,8 @@ counts the fields sent early, the others by reason (`wait`, `phase`, `margin`, `
 
 ## Tried and dropped
 
+All `[LIVE]` on the bench.
+
 | Idea | Result |
 | --- | --- |
 | Wait until 1.5 or 3.5 ms before the predicted VSYNC | more drops and repeats |
@@ -213,7 +222,8 @@ counts the fields sent early, the others by reason (`wait`, `phase`, `margin`, `
 
 ## LCD facts for further work
 
-From `/proc/display`, the device tree and static reading of the stock libraries on this firmware.
+From `/proc/display`, the device tree and static reading of the stock libraries on this firmware. The porch change itself is
+`[LIVE]`.
 
 - `VOP0` drives the panel: 148.5 MHz, 1920 x 1080 active; horizontal front/back/sync 190/88/2 and vertical 12/31/2, total
   2200 x 1125. The mode changes only the front porches, to 135 and 42.
