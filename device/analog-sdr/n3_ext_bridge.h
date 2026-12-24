@@ -125,18 +125,25 @@ static void n3_ext_apply_boost_to_ic(input_ctl_t *ic, int profile, int send_now)
     ic->despike = rec.despike;
     ic->mono_comb = rec.mono_comb;
 
-    /* Race Low-Lat profile engages full Ultra Low-Latency Mode (59.94 Hz LCD lock + Beam-Racing + 6-Strip NTSC/PAL). */
-    if (profile == ANALOG_BOOST_RACE_LOWLAT) {
+    /* CRT Race engages Zero-Flip CRT Mode + fast single-antenna Auto lock (< 0.5 ms arrival jitter);
+     * Race Low-Lat engages Ultra Beam-Racing Mode. */
+    const char *ant_override = "";
+    if (profile == ANALOG_BOOST_CRT_RACE) {
+        ic->menu.low_latency = LOW_LATENCY_CRT;
+        ic->ant_mode = ANT_AUTO;
+        ant_override = "set-antenna auto\n";
+    } else if (profile == ANALOG_BOOST_RACE_LOWLAT) {
         ic->menu.low_latency = LOW_LATENCY_ULTRA;
-    } else if (ic->menu.low_latency == LOW_LATENCY_ULTRA) {
+    } else if (ic->menu.low_latency == LOW_LATENCY_ULTRA || ic->menu.low_latency == LOW_LATENCY_CRT) {
         ic->menu.low_latency = LOW_LATENCY_OFF;
     }
 
-    char cmd[256];
+    char cmd[288];
     snprintf(cmd, sizeof cmd,
-             "set-low-latency %d\nset-sharpness %d\nset-contrast %d\nset-chroma-smooth %d\n"
+             "%sset-low-latency %d\nset-sharpness %d\nset-contrast %d\nset-chroma-smooth %d\n"
              "set-weak-adapt %d\nset-auto-level %d\nset-despike %d\nset-mono-comb %d\n",
-             ic->menu.low_latency ? 1 : 0,
+             ant_override,
+             ic->menu.low_latency == LOW_LATENCY_CRT ? 3 : !!ic->menu.low_latency,
              ic->sharpness, ic->contrast, ic->chroma_smooth,
              ic->weak_adapt, ic->auto_level, ic->despike, ic->mono_comb);
     send_analog_cmd(ic->cmd_path, cmd);

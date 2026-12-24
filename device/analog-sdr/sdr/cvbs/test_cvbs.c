@@ -231,7 +231,7 @@ static void (*g_cfg_fix)(cvbs_cfg_t *);
  * cp_update_dc), 0 below ma 24. click_shift 0: no blank. */
 static struct { int on, if_lpf, click_shift; } g_cpm;
 /* strip bookkeeping of the last run: rows of each cvbs_step in order, contiguous from 0 to the field's end */
-static struct { int field, next, fbad, steps, bad, smin, smax, max_rows, last_rows, tail_rows, cut_128, direct_swaps; } g_cov;
+static struct { int field, next, fbad, steps, bad, smin, smax, min_rows, max_rows, first_rows, last_rows, tail_rows, cut_128, direct_swaps; } g_cov;
 
 /* The same signal is generated once for back-to-back runs that differ only in the decoder settings. The key is
  * everything the generator reads (a time-varying CNR, g_cnr_at, may depend on more: never cached). */
@@ -327,12 +327,14 @@ static run_t run(const gen_t *g, long n, void (*cb)(const cvbs_t *, int, void *)
         cfg.auto_level = g_tune.auto_level; cfg.no_tnr = g_tune.no_tnr;
         cfg.ext_magic = g_tune.ext_magic; cfg.despike = g_tune.despike; cfg.mono_comb = g_tune.mono_comb;
         cfg.contrast = g_tune.contrast; cfg.brightness = g_tune.brightness; cfg.gamma = g_tune.gamma;
-        cfg.sharpness = g_tune.sharpness; cfg.n_strips = g_tune.n_strips;
+        cfg.sharpness = g_tune.sharpness; cfg.n_strips = g_tune.n_strips; cfg.zero_comb = g_tune.zero_comb;
+        cfg.rows_done = g_tune.rows_done;
     }
     if (g_cfg_fix) g_cfg_fix(&cfg);
     cvbs_init(d, &cfg);
     memset(&g_cov, 0, sizeof g_cov);
     g_cov.smin = 1 << 30;
+    g_cov.min_rows = 1 << 30;
     cvbs_span_t holes[64];
     int nh = 0;
     if (g->hole_every_ms > 0) {
@@ -364,13 +366,16 @@ static run_t run(const gen_t *g, long n, void (*cb)(const cvbs_t *, int, void *)
                 g_cov.direct_swaps++;
             }
             if (o.rows_to > o.rows_from) {
+                const int sr = o.rows_to - o.rows_from;
+                if (o.rows_from == 0 && g_cov.field >= 2) g_cov.first_rows = sr;
                 g_cov.fbad |= o.rows_from != g_cov.next;
                 g_cov.next = o.rows_to;
                 g_cov.steps++;
-                g_cov.last_rows = o.rows_to - o.rows_from;
-                if (o.field_done) g_cov.tail_rows = o.rows_to - o.rows_from;
+                g_cov.last_rows = sr;
+                if (o.field_done) g_cov.tail_rows = sr;
                 g_cov.cut_128 += o.rows_to == 128;
-                if (g_cov.field >= 2 && o.rows_to - o.rows_from > g_cov.max_rows) g_cov.max_rows = o.rows_to - o.rows_from;
+                if (g_cov.field >= 2 && sr > g_cov.max_rows) g_cov.max_rows = sr;
+                if (g_cov.field >= 2 && sr < g_cov.min_rows) g_cov.min_rows = sr;
             }
             if (o.field_done) {
                 int rows, par;
@@ -1476,7 +1481,8 @@ static void rd_cfg(cvbs_cfg_t *c)
 static void rd_field(const cvbs_t *d, int idx, void *ctx)
 {
     hash_fields(d, idx, ctx);
-    const int from = g_rd.n_strips == CVBS_STRIPS_LOW && d->rows == 240 ? 216 : d->rows == 240 ? 192 : 216;
+    const int from = (g_rd.n_strips == CVBS_STRIPS_LOW || g_rd.n_strips == CVBS_STRIPS_CRT)
+                   ? d->rows - 24 : d->rows == 240 ? 192 : 216;
     for (int y = from; g_rd.d && y < g_rd.rows; y++)
         g_rd.bad += d->row_ok[y] != 1 || memcmp(g_rd.row[y], (const uint8_t *)d->fb + y * CVBS_YUV_ROW, CVBS_YUV_ROW) != 0;
     g_rd.fields += g_rd.rows == d->rows;
@@ -1486,7 +1492,8 @@ static void rd_field(const cvbs_t *d, int idx, void *ctx)
 static void test_rows_done(void)
 {
     static const struct { int pal, strips; double cnr, holes; } C[] = {
-        { 0, 6, 18, 0 }, { 0, 6, 20, 21 }, { 0, 4, 20, 0 }, { 1, 6, 20, 0 }, { 1, 4, 20, 0 } };
+        { 0, 6, 18, 0 }, { 0, 6, 20, 21 }, { 0, 4, 20, 0 }, { 1, 6, 20, 0 }, { 1, 4, 20, 0 },
+        { 0, CVBS_STRIPS_CRT, 20, 0 }, { 1, CVBS_STRIPS_CRT, 20, 0 } };
     bars = BARS;
     g_cfg_fix = rd_cfg;
     for (unsigned i = 0; i < sizeof C / sizeof *C; i++) {
@@ -1576,6 +1583,110 @@ static void test_mode_swap(void)
     g_tune_on = 0;
 }
 
+static struct { int last, wakes, first_row, bad, fields, max_wakes; } g_crt_live;
+static void crt_live_cb(int rows)
+{
+    if (rows <= g_crt_live.last) g_crt_live.bad = 1;
+    if (!g_crt_live.wakes) g_crt_live.first_row = rows;
+    g_crt_live.last = rows;
+    g_crt_live.wakes++;
+}
+static void crt_live_field(const cvbs_t *d, int idx, void *ctx)
+{
+    (void)d; (void)idx; (void)ctx;
+    if (g_crt_live.wakes > g_crt_live.max_wakes) g_crt_live.max_wakes = g_crt_live.wakes;
+    g_crt_live.fields++;
+    g_crt_live.last = g_crt_live.wakes = 0;
+}
+
+static void test_crt_strips_and_zero_comb(void)
+{
+    bars = BARS;
+    for (int pal = 0; pal < 2; pal++) {
+        gen_t g = { std_of(pal), 15.36e6, 0, 0.6, 0, 0 };
+        /* CVBS_CFG_EXT_MAGIC ("CVB1") must deterministically ignore zero_comb */
+        tune_base(CVBS_PRESET_HYBRID, CVBS_DEINT_BOB, CVBS_MODE_COLOR);
+        g_tune.ext_magic = CVBS_CFG_EXT_MAGIC;
+        g_tune.n_strips = 4;
+        g_tune.zero_comb = 1;
+        int nf_z1 = 0, nf_z0 = 0;
+        const uint64_t h_cvb1_z1 = hash_run(&g, (long)(0.20 * g.fs), &nf_z1);
+        g_tune.zero_comb = 0;
+        const uint64_t h_cvb1_z0 = hash_run(&g, (long)(0.20 * g.fs), &nf_z0);
+        CHECK(nf_z0 >= 6 && h_cvb1_z1 == h_cvb1_z0, "%s: CVBS_CFG_EXT_MAGIC (CVB1) must ignore zero_comb", pal ? "PAL" : "NTSC");
+
+        /* Capture 4-strip reference vs 7-strip CRT + CVB2 zero_comb=1 */
+        tune_base(CVBS_PRESET_HYBRID, CVBS_DEINT_BOB, CVBS_MODE_COLOR);
+        g_tune.ext_magic = CVBS_CFG_EXT_MAGIC;
+        g_tune.n_strips = 4;
+        const run_t r0 = capture_run(&g, 0.25, 0);
+
+        tune_base(CVBS_PRESET_HYBRID, CVBS_DEINT_BOB, CVBS_MODE_COLOR);
+        g_tune.ext_magic = CVBS_CFG_EXT_MAGIC2;
+        g_tune.n_strips = CVBS_STRIPS_CRT;
+        g_tune.zero_comb = 1;
+        g_tune.no_tnr = 1;
+        const run_t r1 = capture_run(&g, 0.25, 1);
+        const int rows = g_cap_rows[1];
+        const int want_max = pal ? 48 : 40;
+        CHECK(r1.fields == r0.fields && !g_cov.bad && g_cov.smin == CVBS_STRIPS_CRT && g_cov.smax == CVBS_STRIPS_CRT,
+              "%s CRT 7-strip cadence (%d..%d steps, bad=%d)", pal ? "PAL" : "NTSC", g_cov.smin, g_cov.smax, g_cov.bad);
+        CHECK(g_cov.first_rows == 24 && g_cov.tail_rows == 24 && g_cov.min_rows == 24 && g_cov.max_rows == want_max,
+              "%s CRT 7-strip sizes: first=%d tail=%d min=%d max=%d (want 24/24/24/%d)",
+              pal ? "PAL" : "NTSC", g_cov.first_rows, g_cov.tail_rows, g_cov.min_rows, g_cov.max_rows, want_max);
+
+        /* Verify batched 8-row CRT live streaming: starts inside Strip 0, strictly monotonic, bounded wake count! */
+        memset(&g_crt_live, 0, sizeof g_crt_live);
+        g_tune.rows_done = crt_live_cb;
+        run(&g, (long)(0.20 * g.fs), crt_live_field, NULL);
+        CHECK(!g_crt_live.bad && g_crt_live.fields >= 6 && g_crt_live.first_row > 0 && g_crt_live.first_row <= 24 &&
+              g_crt_live.max_wakes >= 20 && g_crt_live.max_wakes <= 68,
+              "%s CRT batched rows_done: first=%d max_wakes=%d bad=%d",
+              pal ? "PAL" : "NTSC", g_crt_live.first_row, g_crt_live.max_wakes, g_crt_live.bad);
+        g_tune.rows_done = NULL;
+
+        /* Verify zero_comb=1 eliminates future comb_d look-ahead in cvbs_need() */
+        cvbs_t *da = calloc(1, cvbs_sizeof()), *db = calloc(1, cvbs_sizeof());
+        cvbs_cfg_t ca = { .fs = 15360000, .std = pal ? CVBS_PAL : CVBS_NTSC, .preset = CVBS_PRESET_HYBRID,
+                          .ext_magic = CVBS_CFG_EXT_MAGIC2, .n_strips = CVBS_STRIPS_CRT, .zero_comb = 0 };
+        cvbs_cfg_t cb = ca;
+        cb.zero_comb = 1;
+        cvbs_init(da, &ca);
+        cvbs_init(db, &cb);
+        da->have_grid = db->have_grid = 1;
+        da->ga = db->ga = 10000.0;
+        da->gb = db->gb = da->L_nom;
+        da->lam0 = db->lam0 = 100;
+        const uint64_t need_norm = cvbs_need(da), need_zc = cvbs_need(db);
+        const double saved_lines = (double)(need_norm - need_zc) / da->L_nom;
+        CHECK(need_norm > need_zc && fabs(saved_lines - (pal ? 2.0 : 1.0)) < 0.05,
+              "%s zero_comb cvbs_need saved %.2f lines (expected %d)", pal ? "PAL" : "NTSC", saved_lines, pal ? 2 : 1);
+        free(da);
+        free(db);
+
+        /* Verify causal backward comb preserves clean luma & active colour bars */
+        const int n = g_cap_cnt[0] < g_cap_cnt[1] ? g_cap_cnt[0] : g_cap_cnt[1];
+        double y_err = 0;
+        long y_cnt = 0, col_px = 0;
+        for (int k = 2; k < n; k++) {
+            for (int y = 8; y < rows / 3 - 4; y++) {
+                for (int x = 16; x < CVBS_W - 16; x++) {
+                    y_err += abs(g_cap[0][k][y * YR + x] - g_cap[1][k][y * YR + x]);
+                    y_cnt++;
+                }
+                for (int c = 8; c < CVBS_W / 2 - 8; c++) {
+                    int cbv = g_cap[1][k][y * YR + CVBS_W + c];
+                    int crv = g_cap[1][k][y * YR + CVBS_W + CVBS_W / 2 + c];
+                    if (abs(cbv - 128) > 12 || abs(crv - 128) > 12) col_px++;
+                }
+            }
+        }
+        CHECK(y_cnt > 0 && (y_err / y_cnt) < 3.5 && col_px > y_cnt / 4,
+              "%s CRT zero_comb colour/luma fidelity: Y err=%.2f col_px=%ld", pal ? "PAL" : "NTSC", y_err / (y_cnt + 1e-9), col_px);
+    }
+    g_tune_on = 0;
+}
+
 static void test_phase1a(void)
 {
     test_cfg_sanitize();
@@ -1600,6 +1711,7 @@ static void test_phase1a(void)
     test_gamma_pipeline();
     test_strips();
     test_rows_done();
+    test_crt_strips_and_zero_comb();
     bars = BARS;
 }
 

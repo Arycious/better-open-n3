@@ -21,10 +21,12 @@
 #define CVBS_H_MAX  288
 #define CVBS_STRIPS 4                 /* default strips per field */
 #define CVBS_STRIPS_LOW 6             /* NTSC in Low Latency Mode: 64 64 32 32 24 24, a shorter wait after the last line */
+#define CVBS_STRIPS_CRT 7             /* CRT Front-Buffer Mode: 24-line Strip 0 & 24-line tail (NTSC 240 & PAL 288) */
 #define CVBS_STRIPS_MAX 8             /* cfg.n_strips range: CVBS_STRIPS .. CVBS_STRIPS_MAX */
 #define CVBS_ADJ_MAX 20               /* cfg.contrast / brightness / gamma range: -CVBS_ADJ_MAX .. +CVBS_ADJ_MAX */
 #define CVBS_SHARP_MAX 3              /* cfg.sharpness range: 0 .. CVBS_SHARP_MAX */
-#define CVBS_CFG_EXT_MAGIC 0x43564231u   /* "CVB1": cfg.ext_magic, enables the picture-tuning fields below it */
+#define CVBS_CFG_EXT_MAGIC  0x43564231u  /* "CVB1": cfg.ext_magic, enables the picture-tuning fields below it */
+#define CVBS_CFG_EXT_MAGIC2 0x43564232u  /* "CVB2": also enables zero_comb (causal backward comb, 0 future look-ahead) */
 #define CVBS_STATE_BYTES (6u << 20)   /* >= sizeof(cvbs_t), for static storage */
 
 enum { CVBS_AUTO = 0, CVBS_NTSC = 1, CVBS_PAL = 2 };
@@ -95,6 +97,9 @@ typedef struct {
     /* Called while the last strip of a field is drawn, each time more rows are final: field rows [0, rows) are. From
      * any slice, one call at a time, all of them before cvbs_step returns. HYBRID without chroma_smooth; 0 = off. */
     void   (*rows_done)(int rows);
+    /* Behind CVBS_CFG_EXT_MAGIC2 ("CVB2") so callers using CVB1 never pick up uninitialized bytes:
+     * 1 = causal 2-line backward comb (uses already-cached lam - comb_d, 0 future-line wait in strip_need). */
+    uint8_t  zero_comb;
 } cvbs_cfg_t;
 #define CVBS_EXP_FLAGS 1       /* cvbs_cfg_t has weak_adapt / chroma_smooth */
 

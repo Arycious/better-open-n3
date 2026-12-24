@@ -78,7 +78,7 @@ RATTR static void RNAME(const cvbs_t *d, int64_t lam, const cvbs_rowc_t *rc, cvb
 {
 #endif
     const cvbs_std_t *S = d->std;
-    const cvbs_aline_t *a = slot(d, lam), *up = slot(d, lam - S->comb_d), *dn = slot(d, lam + S->comb_d);
+    const cvbs_aline_t *a = slot(d, lam), *up = slot(d, lam - S->comb_d), *dn = d->cfg.zero_comb ? 0 : slot(d, lam + S->comb_d);
     if (!a) return;
     const float spanf = (float)S->span_ratio * d->depth_f;
     const float inv0_f = 1.0f / spanf;

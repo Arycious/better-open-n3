@@ -13,6 +13,7 @@
 #define N3_LCD_SAMPLES 64
 #define N3_LCD_STOCK_US 16666.667
 #define N3_LCD_NTSC_US 16683.333
+#define N3_LCD_PAL_US 20000.000
 #define N3_LCD_TAU 6.283185307179586
 
 typedef struct {
@@ -41,8 +42,12 @@ _Static_assert(sizeof(n3_lcd_req) == 0x420, "N3 display timing ioctl size");
  * before the VSYNC, so the VSYNC may come with the end of the field but not much before it. Read before a lock, so it never
  * causes a timing change. After N3_LCD_TROUBLES fields without enough time in one lock, later locks use the usual phase. */
 #define N3_LCD_EARLY_PATH "/data/local/tmp/odji/exp_beam_early"
+#define N3_LCD_CRT_PHASE_PATH "/data/local/tmp/odji/exp_crt_phase"
+#define N3_LCD_NO_PAL50_PATH "/data/local/tmp/odji/no_pal_50hz"
 #define N3_LCD_BEAM_EARLIER 1000.0
 #define N3_LCD_BEAM_EARLIER_MAX 3000.0
+#define N3_LCD_CRT_TARGET 6200.0
+#define N3_LCD_CRT_PAL_TARGET 6800.0
 #define N3_LCD_TROUBLES 3u
 /* What the change to 59.94 Hz takes off the phase: the driver's by its pause, n3_lcd_regs.h by ending the frame early. */
 #define N3_LCD_DRIVER_SHIFT 9500.0
@@ -58,9 +63,10 @@ _Static_assert(sizeof(n3_lcd_req) == 0x420, "N3 display timing ioctl size");
 typedef struct {
     uint64_t push[N3_LCD_SAMPLES], vsync[N3_LCD_SAMPLES];
     uint32_t put_index, vs_index;
-    uint64_t good, quiet_until, beam_since; /* beam_since: locked at the phase for Beam, 0: not so now */
+    uint64_t good, quiet_until, beam_since; /* beam_since: locked at the phase for Beam/CRT, 0: not so now */
     int stop, owned; /* owned: the LCD may be off its stock timing */
-    int beam;        /* the phase wanted: 1 for Beam */
+    int beam;        /* the phase wanted: 0 Standard, 1 Beam (Ultra), 2 CRT front-buffer */
+    int is_pal;      /* 1 = 50.00 Hz PAL signal, 0 = 59.94 Hz NTSC signal */
     uint32_t trouble; /* beam_state.trouble */
     uint32_t lag;    /* from the end of a field to the push of its complete frame, smoothed */
     int retuned;     /* another channel, or a longer time without a picture, since the last lock */
@@ -270,8 +276,9 @@ static int n3_lcd_angle(const uint64_t *samples, uint64_t at, double period, dou
 static uint64_t n3_lcd_last_vsync(uint64_t at)
 {
     double a;
-    if (!n3_lcd || !n3_lcd_angle(n3_lcd->vsync, at, N3_LCD_NTSC_US, &a)) return 0;
-    return at - (uint64_t)fmod(N3_LCD_NTSC_US - a * N3_LCD_NTSC_US / N3_LCD_TAU, N3_LCD_NTSC_US);
+    const double per = n3_lcd && __atomic_load_n(&n3_lcd->is_pal, __ATOMIC_RELAXED) ? N3_LCD_PAL_US : N3_LCD_NTSC_US;
+    if (!n3_lcd || !n3_lcd_angle(n3_lcd->vsync, at, per, &a)) return 0;
+    return at - (uint64_t)fmod(per - a * per / N3_LCD_TAU, per);
 }
 
 static int n3_lcd_live(pid_t owner)
@@ -305,6 +312,32 @@ static void n3_lcd_timings(n3_lcd_req *stock, n3_lcd_req *tuned)
     *tuned = *stock;
     for (int i = 2; i <= 4; ++i) tuned->timing[i] -= 55;
     for (int i = 7; i <= 9; ++i) tuned->timing[i] += 30;
+}
+
+/* Exact 50.000000 Hz PAL timing at the stock 148500 kHz pixel clock (ZERO PLL change!):
+ * 2200 x 1350 = 2,970,000 px/frame -> 148,500,000 / 2,970,000 = 50.000000 Hz (VFP 12 -> 237).
+ * Applied strictly through the official display driver ioctl 0xc4204423 (never raw MMIO words). */
+static void n3_lcd_pal_timing(const n3_lcd_req *stock, n3_lcd_req *pal50)
+{
+    *pal50 = *stock;
+    for (int i = 7; i <= 9; ++i) pal50->timing[i] += 225;
+}
+
+static double n3_lcd_phase_dist(double a, double b, double period)
+{
+    double d = fmod(fabs(a - b), period);
+    return d > 0.5 * period ? period - d : d;
+}
+
+static double n3_lcd_crt_target(int is_pal)
+{
+    double def_us = is_pal ? N3_LCD_CRT_PAL_TARGET : N3_LCD_CRT_TARGET;
+    double us = def_us;
+    FILE *f = fopen(N3_LCD_CRT_PHASE_PATH, "r");
+    if (!f) return us;
+    if (fscanf(f, "%lf", &us) != 1 || !(us >= 2500.0 && us <= 14000.0)) us = def_us;
+    fclose(f);
+    return us;
 }
 
 static double n3_lcd_earlier(void)
@@ -341,12 +374,15 @@ static void n3_lcd_control(pid_t owner)
     if (!n3_regs_open()) fprintf(stderr, "LCDPHASE timing changes by the driver, with a pause\n");
     else n3_regs_error_irq(0); /* until the watcher ends: it looks itself */
 
-    n3_lcd_req stock, tuned;
+    n3_lcd_req stock, tuned, pal50;
     n3_lcd_timings(&stock, &tuned);
-    if (n3_lcd_matches(fd, &tuned)) /* a session that was killed left it behind */
+    n3_lcd_pal_timing(&stock, &pal50);
+    if (n3_lcd_matches(fd, &tuned) || n3_lcd_matches(fd, &pal50)) /* a session that was killed left it behind */
         fprintf(stderr, "LCDPHASE %s left by an earlier session\n", n3_lcd_apply(fd, &stock) ? "restored 60 Hz" : "restore failed");
 
-    int owned = 0, hits = 0, beam = 0, lost = 0, restarts = 0;
+    int owned = 0, hits = 0, beam = 0, cur_pal = 0, lost = 0, restarts = 0, pal_hops = 0;
+    int pal50_disabled = access(N3_LCD_NO_PAL50_PATH, F_OK) == 0;
+    if (pal50_disabled) fprintf(stderr, "LCDPHASE no_pal_50hz set: PAL keeps stock 60 Hz\n");
     int careful = 0;        /* the earlier phase left too little time once */
     double earlier = 0;     /* of this lock */
     double known = 0;       /* end of a field to the VSYNC, as last measured in a lock for Beam, */
@@ -357,6 +393,7 @@ static void n3_lcd_control(pid_t owner)
     while (n3_lcd_live(owner)) {
         uint64_t at = now_us(), good = __atomic_load_n(&n3_lcd->good, __ATOMIC_ACQUIRE);
         const int wanted = __atomic_load_n(&n3_lcd->beam, __ATOMIC_ACQUIRE);
+        const int want_pal = __atomic_load_n(&n3_lcd->is_pal, __ATOMIC_ACQUIRE) != 0;
         if (n3_regs_lcdc && !n3_regs_link_well()) {
             fprintf(stderr, "LCDPHASE the panel's link failed: 60 Hz by the driver\n");
             n3_lcd_by_driver = 1;
@@ -379,17 +416,20 @@ static void n3_lcd_control(pid_t owner)
             drift_since = 0;
             next = at + 1000000u;
         }
-        if (beam != wanted) {
+        if (beam != wanted || cur_pal != want_pal) {
             if (owned) {
                 if (!n3_lcd_apply(fd, &stock)) break;
-                fprintf(stderr, "LCDPHASE restored 60 Hz (another phase wanted)\n");
+                fprintf(stderr, "LCDPHASE restored 60 Hz (another phase/std wanted)\n");
                 n3_lcd_own(owned = 0);
-                left_at = beam && known_at && at - known_at < N3_LCD_COUNT_AGE_US && n3_regs_lcdc && !n3_lcd_by_driver ? now_us() : 0; /* the driver's pause moves the phase */
+                left_at = !cur_pal && !want_pal && beam == 1 && !wanted && known_at &&
+                          at - known_at < N3_LCD_COUNT_AGE_US && n3_regs_lcdc && !n3_lcd_by_driver ? now_us() : 0;
             } else {
                 left_at = 0;
             }
             known_at = 0;
             beam = wanted;
+            cur_pal = want_pal;
+            pal_hops = 0;
             hits = 0;
             drift_since = 0;
             next = at + 1000000u;
@@ -407,6 +447,77 @@ static void n3_lcd_control(pid_t owner)
                 fprintf(stderr, "LCDPHASE restored 60 Hz (inactive)\n");
                 n3_lcd_own(owned = 0);
             }
+        } else if (cur_pal) {
+            if (pal50_disabled) {
+                stable_since = 0;
+            } else {
+                if (!stable_since) stable_since = at;
+                double p = 0, v = 0;
+                if (!owned) {
+                    if (at >= next && at - stable_since >= 1500000u &&
+                        n3_lcd_angle(n3_lcd->push, at, N3_LCD_PAL_US, &p) &&
+                        n3_lcd_live(owner) && __atomic_load_n(&n3_lcd->good, __ATOMIC_ACQUIRE)) {
+                        if (!n3_lcd_lock(fd, &stock, &pal50, &owned)) {
+                            (void)n3_lcd_apply(fd, &stock);
+                            n3_lcd_own(owned = 0);
+                            pal50_disabled = 1;
+                            fprintf(stderr, "LCDPHASE PAL 50 Hz rejected by driver, keeping 60 Hz\n");
+                        } else {
+                            locked_at = now_us();
+                            fprintf(stderr, "LCDPHASE locked 50.00000 Hz PAL%s\n", beam == 2 ? " for CRT" : "");
+                            if (beam) __atomic_store_n(&n3_lcd->beam_since, locked_at, __ATOMIC_RELEASE);
+                            next = locked_at + 1000000u;
+                        }
+                    }
+                } else if (at >= locked_at + 950000u) {
+                    /* Watchdog: after 950 ms the 600 ms VSYNC ring must show a steady 20.000 ms (50 Hz) grid */
+                    if (!n3_lcd_angle(n3_lcd->vsync, at, N3_LCD_PAL_US, &v)) {
+                        fprintf(stderr, "LCDPHASE PAL 50 Hz VSYNC watchdog tripped: restoring 60 Hz\n");
+                        __atomic_store_n(&n3_lcd->beam_since, 0, __ATOMIC_RELEASE);
+                        (void)n3_lcd_apply(fd, &stock);
+                        n3_lcd_own(owned = 0);
+                        pal50_disabled = 1;
+                    } else if (at >= next && n3_lcd_angle(n3_lcd->push, at, N3_LCD_PAL_US, &p)) {
+                        const double phase = fmod(N3_LCD_PAL_US + (v - p) * N3_LCD_PAL_US / N3_LCD_TAU, N3_LCD_PAL_US);
+                        const double tgt = beam == 2 ? n3_lcd_crt_target(1) : 4200.0;
+                        const double pmin = beam == 2 ? fmax(2500.0, tgt - 3300.0) : 2000.0;
+                        const double pmax = beam == 2 ? fmin(15500.0, tgt + 5500.0) : 8500.0;
+                        if (phase < pmin || phase > pmax) {
+                            if (!drift_since) drift_since = at;
+                        } else {
+                            drift_since = 0;
+                            pal_hops = 0;
+                        }
+                        if (drift_since && at - drift_since >= 2000000u && pal_hops < 3) {
+                            /* Each 60 Hz frame shifts PAL phase by 3333 us: hop 1..5 frames to land near tgt */
+                            const double need = fmod(N3_LCD_PAL_US + tgt - phase, N3_LCD_PAL_US);
+                            int steps = (int)floor(need / 3333.3 + 0.5);
+                            if (steps < 1) steps = 1;
+                            if (steps > 5) steps = 5;
+                            __atomic_store_n(&n3_lcd->beam_since, 0, __ATOMIC_RELEASE);
+                            if (n3_lcd_apply(fd, &stock)) {
+                                n3_lcd_own(owned = 0);
+                                usleep((useconds_t)(steps * 16667));
+                                if (n3_lcd_live(owner) && __atomic_load_n(&n3_lcd->good, __ATOMIC_ACQUIRE)) {
+                                    if (n3_lcd_lock(fd, &stock, &pal50, &owned)) {
+                                        locked_at = now_us();
+                                        pal_hops++;
+                                        if (beam) __atomic_store_n(&n3_lcd->beam_since, locked_at, __ATOMIC_RELEASE);
+                                        fprintf(stderr, "LCDPHASE PAL 50 Hz phase hop #%d (%d frames from %.0f us)\n", pal_hops, steps, phase);
+                                    } else {
+                                        (void)n3_lcd_apply(fd, &stock);
+                                        n3_lcd_own(owned = 0);
+                                        pal50_disabled = 1;
+                                        fprintf(stderr, "LCDPHASE PAL 50 Hz re-lock failed, keeping 60 Hz\n");
+                                    }
+                                }
+                            }
+                            drift_since = 0;
+                            next = now_us() + 1200000u;
+                        }
+                    }
+                }
+            }
         } else {
             if (!stable_since) stable_since = at;
             double p, v;
@@ -415,10 +526,13 @@ static void n3_lcd_control(pid_t owner)
                 n3_lcd_angle(n3_lcd->vsync, at, owned ? N3_LCD_NTSC_US : N3_LCD_STOCK_US, &v)) {
                 const double period = owned ? N3_LCD_NTSC_US : N3_LCD_STOCK_US;
                 double phase = fmod(period + (v - p) * period / N3_LCD_TAU, period);
+                const double crt_tgt = beam == 2 ? n3_lcd_crt_target(0) : 0.0;
                 if (owned) {
-                    if (beam && phase > period - 4000.0) phase -= period; /* the VSYNC comes before the end of the field */
+                    if (beam == 1 && phase > period - 4000.0) phase -= period; /* the VSYNC comes before the end of the field */
                     if (beam) { known = phase; known_at = at; }
-                    if (phase < (beam ? N3_LCD_BEAM_MIN - earlier : N3_LCD_PHASE_MIN) || phase > (beam ? N3_LCD_BEAM_MAX : N3_LCD_PHASE_MAX)) {
+                    const double pmin = beam == 2 ? fmax(2200.0, crt_tgt - 3000.0) : (beam ? N3_LCD_BEAM_MIN - earlier : N3_LCD_PHASE_MIN);
+                    const double pmax = beam == 2 ? fmin(14000.0, crt_tgt + 4300.0) : (beam ? N3_LCD_BEAM_MAX : N3_LCD_PHASE_MAX);
+                    if (phase < pmin || phase > pmax) {
                         if (!drift_since) drift_since = at;
                     } else {
                         drift_since = 0;
@@ -435,17 +549,21 @@ static void n3_lcd_control(pid_t owner)
                         next = at + 1000000u;
                     }
                 } else {
-                    if (earlier > 0 && __atomic_load_n(&n3_lcd->trouble, __ATOMIC_ACQUIRE) - trouble >= N3_LCD_TROUBLES) careful = 1;
-                    earlier = beam && !careful ? n3_lcd_earlier() : 0;
+                    if (earlier > 0 && beam == 1 && __atomic_load_n(&n3_lcd->trouble, __ATOMIC_ACQUIRE) - trouble >= N3_LCD_TROUBLES) careful = 1;
+                    earlier = beam == 1 && !careful ? n3_lcd_earlier() : 0;
                     trouble = __atomic_load_n(&n3_lcd->trouble, __ATOMIC_ACQUIRE);
-                    hits = fabs(phase - (beam ? N3_LCD_BEAM_TARGET - earlier : N3_LCD_TARGET) - (n3_regs_lcdc && !n3_lcd_by_driver ? N3_LCD_REGS_SHIFT : N3_LCD_DRIVER_SHIFT)) < 400.0 ? hits + 1 : 0;
+                    const double tgt = beam == 2 ? crt_tgt : (beam ? N3_LCD_BEAM_TARGET - earlier : N3_LCD_TARGET);
+                    const double shift = n3_regs_lcdc && !n3_lcd_by_driver ? N3_LCD_REGS_SHIFT : N3_LCD_DRIVER_SHIFT;
+                    const double want_prior = fmod(tgt + shift, period);
+                    hits = n3_lcd_phase_dist(phase, want_prior, period) < 400.0 ? hits + 1 : 0;
                     if (hits >= 2 && n3_lcd_live(owner) &&
                         __atomic_load_n(&n3_lcd->good, __ATOMIC_ACQUIRE)) {
                         const int done = n3_lcd_lock(fd, &stock, &tuned, &owned);
                         if (!done) break;
                         locked_at = at;
                         known_at = left_at = 0;
-                        fprintf(stderr, "LCDPHASE locked 59.94006 Hz%s (prior phase %.0f us)\n", beam ? " for Beam" : "", phase);
+                        fprintf(stderr, "LCDPHASE locked 59.94006 Hz%s (prior phase %.0f us)\n",
+                                beam == 2 ? " for CRT" : beam ? " for Beam" : "", phase);
                         if (earlier > 0) fprintf(stderr, "LCDPHASE that is %.0f us earlier than usual\n", earlier);
                         if (beam) __atomic_store_n(&n3_lcd->beam_since, now_us(), __ATOMIC_RELEASE);
                         next = at + 1000000u;
@@ -502,10 +620,17 @@ static void n3_lcd_start(void)
     if (n3_lcd_watcher < 0) { munmap(n3_lcd, sizeof *n3_lcd); n3_lcd = NULL; }
 }
 
-/* 1 with every stable NTSC field; 0 only to give the stock timing back at once. */
+/* 1 with every stable NTSC/PAL field; 0 only to give the stock timing back at once. */
+static void n3_lcd_enable_std(int good, int is_pal)
+{
+    if (!n3_lcd) return;
+    if (good) __atomic_store_n(&n3_lcd->is_pal, is_pal ? 1 : 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&n3_lcd->good, good ? now_us() : 0, __ATOMIC_RELEASE);
+}
+
 static void n3_lcd_enable(int good)
 {
-    if (n3_lcd) __atomic_store_n(&n3_lcd->good, good ? now_us() : 0, __ATOMIC_RELEASE);
+    n3_lcd_enable_std(good, 0);
 }
 
 /* The receiver went to another channel. */

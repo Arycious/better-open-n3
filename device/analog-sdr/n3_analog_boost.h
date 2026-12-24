@@ -36,14 +36,16 @@ enum {
     ANALOG_BOOST_RACE_LOWLAT = 1, /* Ultra-Low-Latency Race: Uncapped Late-Latch + VOP cap=2 + Sharp 1 */
     ANALOG_BOOST_CRISP_HQ    = 2, /* Crisp Freestyle HQ: QUAD4R + Chroma Smooth + Sharp 2 + Contrast +5 */
     ANALOG_BOOST_WEAK_DX     = 3, /* Long-Range Weak-Signal DX: QUAD4R + Chroma Smooth + Auto-Level + Comb */
-    ANALOG_BOOST_COUNT       = 4
+    ANALOG_BOOST_CRT_RACE    = 4, /* CRT Brechstange: Zero-Flip Front-Buffer + 7-Strip Zero-Comb + 1-Ant Auto */
+    ANALOG_BOOST_COUNT       = 5
 };
 
 static const char *const k_analog_boost_names[ANALOG_BOOST_COUNT] = {
     "Balanced",
-    "Race Low-Lat",
+    "Race LL",
     "Crisp HQ",
-    "Weak-Sig DX"
+    "Weak DX",
+    "CRT Race"
 };
 
 typedef struct {
@@ -74,6 +76,11 @@ static inline n3_boost_recipe n3_boost_get_recipe(int profile)
         return (n3_boost_recipe){
             .sharpness = 1, .contrast = 5, .chroma_smooth = 1, .weak_adapt = 1,
             .auto_level = 1, .despike = 1, .mono_comb = 1, .low_lat_vop = 1
+        };
+    case ANALOG_BOOST_CRT_RACE:
+        return (n3_boost_recipe){
+            .sharpness = 1, .contrast = 0, .chroma_smooth = 0, .weak_adapt = 1,
+            .auto_level = 0, .despike = 0, .mono_comb = 0, .low_lat_vop = 1
         };
     default: /* ANALOG_BOOST_BALANCED */
         return (n3_boost_recipe){

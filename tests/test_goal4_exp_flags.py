@@ -153,7 +153,10 @@ def test_decoder_config_gets_the_flags_as_0_or_1() -> None:
 
 def test_decoder_ignores_the_fields_without_the_magic() -> None:
     src = (CVBS / "cvbs.c").read_text(encoding="utf-8")
-    gate = src[src.index("if (k->ext_magic != CVBS_CFG_EXT_MAGIC) {"):]
+    idx = src.find("if (k->ext_magic != CVBS_CFG_EXT_MAGIC")
+    if idx < 0:
+        idx = src.index("if (!has_ext1) {")
+    gate = src[idx:]
     gate = gate[:gate.index("}")]
     assert "k->weak_adapt = k->chroma_smooth = 0;" in gate
 

@@ -367,6 +367,7 @@ typedef struct {
     int busy; /* 1 = posted, 2 = the helper runs it */
     int yuv;  /* 2 = the rows come from tail_rows */
     int par;
+    int mono_uv_skip;
     int y0, y1;
     const live_overlay *overlay;
     const ui_list *ui;            /* for render_rows; overlay has its own */
@@ -379,6 +380,7 @@ static render_job_t jobs[2] = {
     { .lock = PTHREAD_MUTEX_INITIALIZER, .changed = PTHREAD_COND_INITIALIZER }
 };
 static int parallel_count;
+static int g_mono_uv_skip; /* main-thread CRT fast-mono UV skip (copied into render_job_t under lock) */
 
 /* Live picture: output rows that nobody has taken yet, first | end << 16. The renderer takes them
  * from the top, next to the rows in its cache, and the helpers from the bottom, a third of the
@@ -479,10 +481,16 @@ ready:
         if (j->yuv) {
             int y0 = j->y0, y1 = j->y1;
             cubic_cache_reset(&yuv_cache_bot[idx]);
-            for (int more = j->yuv == 1 || tail_take(0, &y0, &y1); more; more = j->yuv == 2 && tail_take(0, &y0, &y1))
-                cubic_render_rows(&yuv_geom[j->par], &yuv_cache_bot[idx], (const uint8_t *)j->src,
-                                  (int)j->stride, j->dst, DISP_STRIDE, y0, y1,
-                                  j->overlay ? compose_live_row : NULL, j->overlay);
+            for (int more = j->yuv == 1 || tail_take(0, &y0, &y1); more; more = j->yuv == 2 && tail_take(0, &y0, &y1)) {
+                if (j->mono_uv_skip)
+                    cubic_render_rows_ex(&yuv_geom[j->par], &yuv_cache_bot[idx], (const uint8_t *)j->src,
+                                         (int)j->stride, j->dst, DISP_STRIDE, y0, y1,
+                                         j->overlay ? compose_live_row : NULL, j->overlay, 1);
+                else
+                    cubic_render_rows(&yuv_geom[j->par], &yuv_cache_bot[idx], (const uint8_t *)j->src,
+                                      (int)j->stride, j->dst, DISP_STRIDE, y0, y1,
+                                      j->overlay ? compose_live_row : NULL, j->overlay);
+            }
         } else {
             render_rows(j->src, j->height, j->stride, NULL, j->ui, j->dst, DISP_H/2, DISP_H);
         }
@@ -589,6 +597,9 @@ static uint64_t try_prestage_yuv(const sdr_shm3_t *shm, int aspect_16_9, int max
         const int y1 = upto - y > chunk ? y + chunk : upto;
         if (chunk > PRESTAGE_CHUNK)
             render_yuv_split(g, par, shm->pixels[b], (int)(2u * sl->stride), dst, y, y1, NULL, NULL, 0);
+        else if (g_mono_uv_skip)
+            cubic_render_rows_ex(g, &yuv_cache, (const uint8_t *)shm->pixels[b], (int)(2u * sl->stride),
+                                 dst, DISP_STRIDE, y, y1, NULL, NULL, 1);
         else
             cubic_render_rows(g, &yuv_cache, (const uint8_t *)shm->pixels[b], (int)(2u * sl->stride),
                               dst, DISP_STRIDE, y, y1, NULL, NULL);
@@ -658,19 +669,23 @@ static void render_yuv_split(const cubic_geometry *g, int par, const uint32_t *s
         __atomic_store_n(&tail_rows, (uint32_t)y0 | (uint32_t)y1 << 16, __ATOMIC_RELAXED);
         pthread_mutex_lock(&jobs[0].lock);
         jobs[0].src = src; jobs[0].stride = (unsigned)pitch; jobs[0].dst = dst;
-        jobs[0].par = par; jobs[0].y0 = mid1; jobs[0].y1 = mid2;
+        jobs[0].par = par; jobs[0].mono_uv_skip = g_mono_uv_skip; jobs[0].y0 = mid1; jobs[0].y1 = mid2;
         jobs[0].overlay = ovp; jobs[0].yuv = yuv; jobs[0].busy = 1;
         pthread_cond_signal(&jobs[0].changed);
         pthread_mutex_unlock(&jobs[0].lock);
         pthread_mutex_lock(&jobs[1].lock);
         jobs[1].src = src; jobs[1].stride = (unsigned)pitch; jobs[1].dst = dst;
-        jobs[1].par = par; jobs[1].y0 = mid2; jobs[1].y1 = y1;
+        jobs[1].par = par; jobs[1].mono_uv_skip = g_mono_uv_skip; jobs[1].y0 = mid2; jobs[1].y1 = y1;
         jobs[1].overlay = ovp; jobs[1].yuv = yuv; jobs[1].busy = 1;
         pthread_cond_signal(&jobs[1].changed);
         pthread_mutex_unlock(&jobs[1].lock);
         int from = y0, to = mid1;
-        for (int more = yuv == 1 || tail_take(1, &from, &to); more; more = yuv == 2 && tail_take(1, &from, &to))
-            cubic_render_rows(g, &yuv_cache, (const uint8_t *)src, pitch, dst, DISP_STRIDE, from, to, ov_fn, overlay);
+        for (int more = yuv == 1 || tail_take(1, &from, &to); more; more = yuv == 2 && tail_take(1, &from, &to)) {
+            if (g_mono_uv_skip)
+                cubic_render_rows_ex(g, &yuv_cache, (const uint8_t *)src, pitch, dst, DISP_STRIDE, from, to, ov_fn, overlay, 1);
+            else
+                cubic_render_rows(g, &yuv_cache, (const uint8_t *)src, pitch, dst, DISP_STRIDE, from, to, ov_fn, overlay);
+        }
         for (int i = 0; i < 2; ++i) {
             pthread_mutex_lock(&jobs[i].lock);
             if (yuv == 2 && jobs[i].busy == 1) jobs[i].busy = 0; /* not awake yet, and no rows left */
@@ -685,16 +700,22 @@ static void render_yuv_split(const cubic_geometry *g, int par, const uint32_t *s
         render_job_t *j = &jobs[0];
         pthread_mutex_lock(&j->lock);
         j->src = src; j->stride = (unsigned)pitch; j->dst = dst;
-        j->par = par; j->y0 = mid; j->y1 = y1;
+        j->par = par; j->mono_uv_skip = g_mono_uv_skip; j->y0 = mid; j->y1 = y1;
         j->overlay = ov_fn ? overlay : NULL; j->yuv = 1; j->busy = 1;
         pthread_cond_signal(&j->changed);
         pthread_mutex_unlock(&j->lock);
-        cubic_render_rows(g, &yuv_cache, (const uint8_t *)src, pitch, dst, DISP_STRIDE, y0, mid, ov_fn, overlay);
+        if (g_mono_uv_skip)
+            cubic_render_rows_ex(g, &yuv_cache, (const uint8_t *)src, pitch, dst, DISP_STRIDE, y0, mid, ov_fn, overlay, 1);
+        else
+            cubic_render_rows(g, &yuv_cache, (const uint8_t *)src, pitch, dst, DISP_STRIDE, y0, mid, ov_fn, overlay);
         pthread_mutex_lock(&j->lock);
         while (j->busy) pthread_cond_wait(&j->changed, &j->lock);
         pthread_mutex_unlock(&j->lock);
     } else {
-        cubic_render_rows(g, &yuv_cache, (const uint8_t *)src, pitch, dst, DISP_STRIDE, y0, y1, ov_fn, overlay);
+        if (g_mono_uv_skip)
+            cubic_render_rows_ex(g, &yuv_cache, (const uint8_t *)src, pitch, dst, DISP_STRIDE, y0, y1, ov_fn, overlay, 1);
+        else
+            cubic_render_rows(g, &yuv_cache, (const uint8_t *)src, pitch, dst, DISP_STRIDE, y0, y1, ov_fn, overlay);
     }
 }
 
@@ -840,7 +861,33 @@ static int next_surface(uint32_t frames)
 }
 
 #include "n3_beam.h"
+#include "n3_crt.h"
 static beam_state beam;
+static n3_crt_state crt = { .front_slot = -1, .last_unpinned = -1 };
+
+/* Clean-code helpers for CRT front-buffer lifecycle (main display thread only). */
+static void crt_prepare_mono_uv(uint8_t *dst, int mono_fast)
+{
+    if (n3_crt_need_uv_clear(&crt, mono_fast)) {
+        memset(dst + DISP_STRIDE * DISP_H, 128, DISP_STRIDE * (DISP_H / 2));
+        n3_crt_mark_uv_cleared(&crt);
+    }
+    g_mono_uv_skip = mono_fast;
+}
+
+static void crt_unpin_reset(yuv_stage_t *st)
+{
+    if (n3_crt_is_pinned(&crt)) n3_crt_unpin(&crt);
+    g_mono_uv_skip = 0;
+    if (st) { st->gen = 0; st->done_y = 0; }
+}
+
+static int next_surface_crt(uint32_t *surf_seq)
+{
+    *surf_seq = n3_crt_avoid_pinned_seq(*surf_seq, NBUFS, crt.last_unpinned);
+    crt.last_unpinned = -1;
+    return next_surface((*surf_seq)++);
+}
 
 /* beam_decide: on unless this file exists; read at start and with every report. */
 #define NO_BEAM_REPLACE_PATH "/data/local/tmp/odji/no_beam_replace"
@@ -1608,7 +1655,8 @@ static void load_and_apply_analog_conf(input_ctl_t *ic, int cli_band_set, int cl
              ic->preset, ic->auto_level,
              k_ant_cmds[ic->ant_mode],
              ic->vsign_pos,
-             ic->aspect_16_9 ? "set-aspect 16:9\n" : "set-aspect 4:3\n", ic->saturation, !!ic->menu.low_latency);
+             ic->aspect_16_9 ? "set-aspect 16:9\n" : "set-aspect 4:3\n", ic->saturation,
+             ic->menu.low_latency == LOW_LATENCY_CRT ? 3 : !!ic->menu.low_latency);
     send_analog_cmd(ic->cmd_path, cmd);
     send_picture_tuning(ic);
     fprintf(stderr, "n3_analog_disp: %s %s (std=%d fast=%d preset=%d ant=%s vsign=%d)\n",
@@ -1642,7 +1690,9 @@ static void apply_setting(input_ctl_t *ic, menu_setting_t set, int delta)
         break;
     case SET_LOW_LATENCY:
         ic->menu.low_latency = (ic->menu.low_latency + LOW_LATENCY_MODES + delta) % LOW_LATENCY_MODES;
-        send_analog_cmd(ic->cmd_path, ic->menu.low_latency ? "set-low-latency 1\n" : "set-low-latency 0\n");
+        send_analog_cmd(ic->cmd_path,
+                        ic->menu.low_latency == LOW_LATENCY_CRT ? "set-low-latency 3\n"
+                        : ic->menu.low_latency ? "set-low-latency 1\n" : "set-low-latency 0\n");
         break;
     case SET_STATUS_LINE:
     case SET_PHONE_STREAM:
@@ -1924,7 +1974,9 @@ static ui_view ui_now(input_ctl_t *ic, const sdr_shm3_t *shm, uint64_t frame_age
             [SET_ASPECT] = ic->aspect_16_9 ? "16:9" : "4:3", [SET_SATURATION] = sat,
             [SET_BW] = ic->fast_bw ? "On" : "Off", [SET_STANDARD] = std[ic->std_mode],
             [SET_STATUS_LINE] = ic->show_osd && !menu_low_latency_locked(&ic->menu, SET_STATUS_LINE) ? "On" : "Off", [SET_FORMAT] = fmt[dvr_mode],
-            [SET_LOW_LATENCY] = ic->menu.low_latency == LOW_LATENCY_ULTRA ? "Ultra" : ic->menu.low_latency ? "Standard" : "Off",
+            [SET_LOW_LATENCY] = ic->menu.low_latency == LOW_LATENCY_CRT ? "CRT"
+                              : ic->menu.low_latency == LOW_LATENCY_ULTRA ? "Ultra"
+                              : ic->menu.low_latency ? "Standard" : "Off",
             [SET_DECODER] = ic->preset || ic->menu.low_latency ? "Hybrid" : "Quality", [SET_AUTOLEVEL] = ic->auto_level ? "On" : "Off",
             [SET_ANTENNA] = ant[ic->ant_mode], [SET_VSIGN] = ic->vsign_pos ? "+1" : "-1",
             [SET_BRIGHTNESS] = bright, [SET_CONTRAST] = contr, [SET_GAMMA] = gam,
@@ -2242,6 +2294,7 @@ int main(int argc, char **argv)
     int ultra_is_held = 0; /* Ultra runs as Standard: weak signal (n3_beam.h) */
     const int no_ultra_hold = access("/data/local/tmp/odji/no_ultra_hold", F_OK) == 0; /* for the bench */
     int picture_only = 0; /* the last frame had no menu, message or card: only then Beam may run */
+    int crt_picture_only = 0; /* same clean-picture guard for Zero-Flip CRT */
     channel_set_grid(&ic, ic.band_idx, ic.ch_idx, now_us());
     ic.live = 1;
     exp_disp_latest_update();
@@ -2256,7 +2309,8 @@ int main(int argc, char **argv)
         input_poll(&ic);
         if (g_stop) break;
         const int ultra = ic.menu.low_latency == LOW_LATENCY_ULTRA;
-        if (!ultra || no_ultra_hold) {
+        const int crt_mode = ic.menu.low_latency == LOW_LATENCY_CRT;
+        if (!(ultra || crt_mode) || no_ultra_hold) {
             weak_hold = (ultra_hold){0};
             ultra_is_held = 0;
         } else if (!playing && !ic.scanning) {
@@ -2264,21 +2318,27 @@ int main(int argc, char **argv)
             const int held = ultra_held(&weak_hold, ic.hud.tuned_at, video_locked(shm) && t - last_frame_us < STALE_FRAME_US,
                                         shm->signal_db, ic.menu.page != MP_CLOSED, t);
             if (held != ultra_is_held)
-                fprintf(stderr, "beam: %s (%d dB, sync %u%%)\n", held ? "weak signal, as Standard for now" : "signal good again, Ultra",
+                fprintf(stderr, "beam: %s (%d dB, sync %u%%)\n", held ? "weak signal, as Standard for now" : "signal good again, Ultra/CRT",
                         shm->signal_db, shm->hsync_score);
             ultra_is_held = held;
         }
         const int beam_on = ultra && !ultra_is_held;
-        n3_lcd_want_beam(beam_on, ic.menu.page != MP_CLOSED);
-        if (live_low_latency != !!ic.menu.low_latency) {
-            live_low_latency = !!ic.menu.low_latency;
+        const int crt_want = crt_mode && !ultra_is_held;
+        n3_lcd_want_beam(crt_want ? 2 : beam_on ? 1 : 0, ic.menu.page != MP_CLOSED);
+        if (live_low_latency != ic.menu.low_latency) {
+            live_low_latency = ic.menu.low_latency;
+            crt_unpin_reset(&staged);
             n3_lcd_enable(0);
             for (int par = 0; par < 2; ++par) {
-                yuv_geom[par].hlinear = yuv_geom[par].vlinear = live_low_latency;
+                yuv_geom[par].hlinear = yuv_geom[par].vlinear = !!live_low_latency;
                 yuv_geom[par].height = 0; /* regenerate the taps for the same input dimensions */
             }
-            staged.gen = 0;
-            race_held = live_low_latency;
+            race_held = !!live_low_latency;
+        }
+        if (n3_crt_is_pinned(&crt) &&
+            !n3_crt_eligible(crt_want, ic.menu.page != MP_CLOSED, crt_picture_only, n3_lcd_quiet(),
+                             !playing && !ic.scanning && !chan_busy(&ic.chan), shm->mode == 1u && video_locked(shm))) {
+            crt_unpin_reset(&staged);
         }
         if (was_playing && !playing) {
             t_report = now_us();
@@ -2343,13 +2403,19 @@ int main(int argc, char **argv)
             usleep(1000);
             continue;
         }
-        if (pending_slot < 0) pending_slot = next_surface(surf_seq++);
+        if (!n3_crt_is_pinned(&crt) && pending_slot < 0) pending_slot = next_surface_crt(&surf_seq);
         uint32_t cur_commit = __atomic_load_n(&shm->commit_seq, __ATOMIC_ACQUIRE);
         int sent = 0; /* this field by Beam (beam_send) */
         beam_times by_beam = {0};
         if (cur_commit == last_commit) {
             uint32_t cur_pub = __atomic_load_n(&shm->pub_seq, __ATOMIC_ACQUIRE);
             const uint64_t pre0 = prestage_us;
+            uint8_t *stage_dst = n3_crt_is_pinned(&crt) ? (uint8_t *)ion_va[crt.front_slot]
+                                                        : (pending_slot >= 0 ? (uint8_t *)ion_va[pending_slot] : NULL);
+            if (n3_crt_is_pinned(&crt))
+                crt_prepare_mono_uv(stage_dst, ic.fast_bw != 0);
+            else
+                g_mono_uv_skip = 0;
             /* Recording does not matter here: both formats copy the receiver's complete field, never this surface. */
             const int early = beam_on && picture_only && ic.menu.page == MP_CLOSED && !ic.scanning && !g_dl.cap && g_rc.surf < 0 &&
                               shm->mode == 1u && beam_sync(&beam, video_locked(shm)) && n3_lcd_beam_ready(now_us()) &&
@@ -2359,11 +2425,12 @@ int main(int argc, char **argv)
                 g_rc.surf = -1;
                 g_rc.aborts++;
                 staged.gen = 0; staged.done_y = 0;
+                stage_dst = pending_slot >= 0 ? (uint8_t *)ion_va[pending_slot] : NULL;
             }
-            prestage_us += try_prestage_yuv(shm, ic.aspect_16_9, early ? BEAM_CUT : ui_rows, ion_va[pending_slot], &staged,
-                                            g_rc.surf >= 0 ? g_rc.gen : 0u, g_rc.slot);
-            if (!early && !g_race.on && !g_dl.cap)
-                prestage_us += tail_follow(shm, last_commit, ic.aspect_16_9, ui_rows, ion_va[pending_slot], &staged);
+            prestage_us += try_prestage_yuv(shm, ic.aspect_16_9, n3_crt_is_pinned(&crt) ? DISP_H : early ? BEAM_CUT : ui_rows,
+                                            stage_dst, &staged, g_rc.surf >= 0 ? g_rc.gen : 0u, g_rc.slot);
+            if (!early && !g_race.on && (!g_dl.cap || n3_crt_is_pinned(&crt)))
+                prestage_us += tail_follow(shm, last_commit, ic.aspect_16_9, n3_crt_is_pinned(&crt) ? DISP_H : ui_rows, stage_dst, &staged);
             if (early && staged.gen && staged.gen != beam.decided && staged.done_y == BEAM_CUT && staged.h == 240u && (staged.fmt & SHM3_FMT_FIELD)) {
                 sent = beam_send(shm, last_commit, &staged, disp_inst, plane, pending_slot, ion_va[pending_slot], &by_beam);
                 n3_lcd_trouble(beam.trouble);
@@ -2373,9 +2440,11 @@ int main(int argc, char **argv)
             }
             pre_since += prestage_us - pre0;
             if (g_race.on) {
-                const uint64_t tn = now_us();
-                race_track(&staged, tn);
-                race_decide(disp_inst, plane, pending_slot, tn);
+                if (!n3_crt_is_pinned(&crt)) {
+                    const uint64_t tn = now_us();
+                    race_track(&staged, tn);
+                    race_decide(disp_inst, plane, pending_slot, tn);
+                }
             }
             cur_commit = __atomic_load_n(&shm->commit_seq, __ATOMIC_ACQUIRE);
             if (cur_commit == last_commit &&
@@ -2407,6 +2476,8 @@ int main(int argc, char **argv)
                 const uint64_t stale_after = shm->mode == 2u ? SCAN_STEP_US : STALE_FRAME_US;
                 if (now - last_frame_us >= stale_after && now - last_stale_draw_us >= 100000ULL) {
                     last_stale_draw_us = now;
+                    crt_unpin_reset(&staged);
+                    if (pending_slot < 0) pending_slot = next_surface_crt(&surf_seq);
                     if (g_rc.surf >= 0) {   /* exp_race: no commit came for the raced field */
                         if (pending_slot == g_rc.surf) pending_slot = next_surface(surf_seq++);
                         g_rc.surf = -1;
@@ -2439,9 +2510,11 @@ int main(int argc, char **argv)
             continue;
         }
 
+        const int is_ntsc_field = (sfmt & SHM3_FMT_FIELD) && sh == 240u;
+        const int is_pal_field  = (sfmt & SHM3_FMT_FIELD) && sh == 288u;
         const int lcd_field = live_low_latency && video_locked(shm) &&
-                              (sfmt & SHM3_FMT_FIELD) && sh == 240u;
-        if (beam_on) beam_field(&beam, sgen, live_low_latency && (sfmt & SHM3_FMT_FIELD) && sh == 240u, video_locked(shm), sts, last_frame_us);
+                              (is_ntsc_field || (crt_want && is_pal_field));
+        if (beam_on) beam_field(&beam, sgen, live_low_latency && is_ntsc_field, video_locked(shm), sts, last_frame_us);
         const ui_view view = ui_now(&ic, shm, 0, now_us());
         /* The receiver's strip holds its own recording time; the HUD shows that already. */
         const uint32_t *strip = (shm->hud_meta & (1u << 10)) ? NULL : shm->ovl;
@@ -2449,8 +2522,9 @@ int main(int argc, char **argv)
         ui_draw(&ui, &view);
         if (view.status_line) ui_cache_find(&status_cache, &ui);
         picture_only = beam_on && !ui.areas && !strip_visible(strip);
+        crt_picture_only = crt_want && !ui.areas && !strip_visible(strip);
         if (sent) { /* on the LCD already */
-            if (lcd_field) { n3_lcd_enable(1); n3_lcd_submitted(0, sts); }
+            if (lcd_field) { n3_lcd_enable_std(1, is_pal_field); n3_lcd_submitted(0, sts); }
             const uint64_t tail = by_beam.finished - by_beam.seen;
             scale_us += tail;
             blit_us += tail;
@@ -2461,6 +2535,44 @@ int main(int argc, char **argv)
             frames++;
             goto report;
         }
+        const int crt_ok = n3_crt_eligible(crt_want, ic.menu.page != MP_CLOSED, crt_picture_only, n3_lcd_quiet(),
+                                           !playing && !ic.scanning && !chan_busy(&ic.chan),
+                                           (sfmt & SHM3_FMT_YUV) != 0 && (is_ntsc_field || is_pal_field) && video_locked(shm));
+        if (n3_crt_is_pinned(&crt)) {
+            if (crt_ok && crt.is_pal == is_pal_field) {
+                /* Zero-Flip CRT Steady-State: finish any remaining unscaled tail rows straight into front_slot! */
+                uint8_t *front_va = (uint8_t *)ion_va[crt.front_slot];
+                crt_prepare_mono_uv(front_va, ic.fast_bw != 0);
+                const int staged_ok = (staged.gen != 0u && staged.gen == sgen && staged.slot == sidx &&
+                                       staged.w == sw && staged.h == sh && staged.stride == sstride &&
+                                       staged.fmt == sfmt && staged.aspect == ic.aspect_16_9);
+                const int y_from = staged_ok ? staged.done_y : 0;
+                if (!staged_ok) restage_n++;
+                live_overlay empty_ov = { .ui = &ui };
+                const uint64_t start_scale = now_us();
+                if (y_from < DISP_H)
+                    render_yuv_finish(shm->pixels[sidx], sh, sstride, sfmt, ic.aspect_16_9,
+                                      front_va, &empty_ov, y_from, !staged_ok, 1);
+                frame_scale = now_us() - start_scale;
+                scale_us += frame_scale;
+                staged.gen = 0; staged.done_y = 0;
+                const uint64_t finish_us = now_us();
+                const uint64_t frame_blit = finish_us - start_blit, frame_work = frame_scale + pre_since;
+                blit_us += frame_blit;
+                pre_since = 0;
+                if (frame_blit > blit_max) blit_max = frame_blit;
+                if (frame_work > work_max) work_max = frame_work;
+                n3_crt_note_field(&crt, (uint32_t)(DISP_H - y_from));
+                if (lcd_field) { n3_lcd_enable_std(1, is_pal_field); n3_lcd_submitted(finish_us, sts); }
+                n3_lat_add(&g_lat, sts, finish_us);
+                frames++;
+                goto report;
+            }
+            /* Menu / notice / weak signal / standard change: unpin & swap tear-free onto a fresh NBUFS slot */
+            crt_unpin_reset(&staged);
+        }
+        g_mono_uv_skip = 0;
+        if (pending_slot < 0) pending_slot = next_surface_crt(&surf_seq);
         int slot = pending_slot;
         pending_slot = -1;
         /* the staged rows are this field's (same build slot and generation) */
@@ -2546,7 +2658,7 @@ int main(int argc, char **argv)
                 pending_slot = slot;   /* never pushed: the next field is drawn into the same surface */
                 continue;
             }
-            if (lcd_field) n3_lcd_enable(1);
+            if (lcd_field) n3_lcd_enable_std(1, is_pal_field);
             uint64_t lcd_submit = now_us();
             rc = disp_push(disp_inst, plane, desc[slot]);
             if (!rc && lcd_field) n3_lcd_submitted(lcd_submit, sts);
@@ -2555,6 +2667,18 @@ int main(int argc, char **argv)
                 _exit(1);
             }
             if (g_vs_want) vsync_note_push(now_us());
+            /* Latch this newly pushed surface as the persistent Zero-Flip CRT front-buffer once phase is ready.
+             * On PAL, latching when !owned still removes VOP buffering while waiting for 50 Hz lock (or when
+             * no_pal_50hz is active); n3_lcd_quiet() cleanly unpins during the 60->50 Hz switch. */
+            if (crt_ok && !g_race.on) {
+                const int phase_ready = !n3_lcd || n3_lcd_beam_ready(now_us()) ||
+                                        (is_pal_field && !__atomic_load_n(&n3_lcd->owned, __ATOMIC_ACQUIRE));
+                if (phase_ready) {
+                    if (ic.fast_bw)
+                        memset((uint8_t *)ion_va[slot] + DISP_STRIDE * DISP_H, 128, DISP_STRIDE * (DISP_H / 2));
+                    n3_crt_latch(&crt, slot, ic.fast_bw != 0, is_pal_field);
+                }
+            }
         }
         n3_lat_add(&g_lat, sts, now_us());
         if (view.status_line) ui_cache_build(&status_cache);
@@ -2618,6 +2742,11 @@ report:;
                         beam.fields ? (unsigned)(beam.early_sum / beam.fields) : 0u, (unsigned)beam.margin_min);
             if (beam_on && beam.replace) fprintf(stderr, "beam: replaced=%u\n", beam.replaced);
             beam_report_reset(&beam);
+            if (crt_want && (crt.zero_flips || crt.latches))
+                fprintf(stderr, "crt: zero_flip=%u/%u latches=%u mono=%d pal=%d rem_rows=%u\n",
+                        crt.zero_flips, nrep, crt.latches, ic.fast_bw != 0, crt.is_pal,
+                        crt.zero_flips ? (unsigned)(crt.tail_rows_sum / crt.zero_flips) : 0u);
+            n3_crt_report_reset(&crt);
             beam_replace_update();
             exp_disp_latest_update();
             exp_vsync_update();

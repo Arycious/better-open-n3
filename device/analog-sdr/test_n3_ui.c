@@ -1292,12 +1292,14 @@ static void draw_help(void)
 {
     overlay_rect r[3] = { { 0 } };
     static const char *const onoff[] = { "On", "Off", NULL };
-    static const char *const values[SET_COUNT][5] = {
+    static const char *const values[SET_COUNT][6] = {
         [SET_ANTENNA] = { "Auto", "2", "3", "Dual", "Quad" }, [SET_SHARPNESS] = { "Off", "Low", "Medium", "High" },
         [SET_STANDARD] = { "Auto", "NTSC", "PAL" }, [SET_FORMAT] = { "MP4 clean", "AVI", "MP4 + HUD" },
         [SET_DECODER] = { "Hybrid", "Quality" }, [SET_VSIGN] = { "+1", "-1" },
         [SET_RF_BW] = { "10 MHz", "20 MHz", "10 MHz next start", "20 MHz next start" },
         [SET_BRIGHTNESS] = { "-20", "0", "+20" }, [SET_CONTRAST] = { "-20", "0", "+20" }, [SET_GAMMA] = { "-5", "0" },
+        [SET_LOW_LATENCY] = { "Off", "Standard", "Ultra", "CRT" },
+        [SET_ANALOG_BOOST] = { "Balanced", "Race LL", "Crisp HQ", "Weak DX", "CRT Race" },
     };
     static const menu_page_t pages[] = { MP_MORE, MP_PICTURE, MP_FILTERS, MP_RECEIVER };
     for (unsigned p = 0; p < sizeof pages / sizeof pages[0]; p++)
@@ -1308,7 +1310,7 @@ static void draw_help(void)
                 g_m.col = col;
                 const int kind = menu_tile(pages[p], row, col);
                 const char *const *list_of = kind < SET_COUNT && values[kind][0] ? values[kind] : onoff;
-                for (int i = 0; i < 5 && list_of[i]; i++) {
+                for (int i = 0; i < 6 && list_of[i]; i++) {
                     if (kind < SET_COUNT) v.value[kind] = list_of[i];
                     const char *help = pages[p] == MP_MORE && kind == TILE_BACK ? "Back to the first page"
                                      : ui_help(kind, kind < SET_COUNT ? v.value[kind] : "", 0);
@@ -1341,6 +1343,10 @@ static void draw_help(void)
     v.value[SET_LOW_LATENCY] = "Ultra";
     draw_checked(&v, r);
     CHECK(drew("Ultra") && drew("Fastest, tearing might occur"));
+    g_m.low_latency = LOW_LATENCY_CRT;
+    v.value[SET_LOW_LATENCY] = "CRT";
+    draw_checked(&v, r);
+    CHECK(drew("CRT") && drew("Zero-flip CRT, lowest lag") && !drew_part("..."));
     /* Quad is locked in Low Latency Mode, the other antennas are not, and OK steps on from it */
     for (int low = 0; low < LOW_LATENCY_MODES; low++)
         for (int quad = 0; quad < 2; quad++) {

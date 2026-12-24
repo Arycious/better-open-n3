@@ -340,6 +340,15 @@ static inline void n3s_h_luma_scalar_range(const cubic_geometry *g, const uint8_
 }
 
 #ifdef N3_SCALE_NEON
+static inline uint8x16_t n3s_neon_lerp2_u8(uint8x16_t s1, uint8x16_t s2,
+                                           uint8x16_t w1, uint8x16_t w2)
+{
+    uint16x8_t p_lo = vmlal_u8(vmull_u8(vget_low_u8(s1), vget_low_u8(w1)),
+                               vget_low_u8(s2), vget_low_u8(w2));
+    uint16x8_t p_hi = vmlal_high_u8(vmull_high_u8(s1, w1), s2, w2);
+    return vrshrn_high_n_u16(vrshrn_n_u16(p_lo, 7), p_hi, 7);
+}
+
 static inline uint8x16_t n3s_neon_cr4_u8(uint8x16_t s0, uint8x16_t s1,
                                          uint8x16_t s2, uint8x16_t s3,
                                          uint8x16_t w0, uint8x16_t w1,
@@ -368,25 +377,41 @@ static inline void n3s_h_luma(const cubic_geometry *g, const uint8_t *src, uint8
          * interior k = 2..625 uses unaligned contiguous loads in 16-col chunks. */
         n3s_h_luma_scalar_range(g, src, mask, 0, 6, out);
 
-        const uint8x16_t p0w0 = vdupq_n_u8(g->tri_w[0][0]), p0w1 = vdupq_n_u8(g->tri_w[0][1]);
-        const uint8x16_t p0w2 = vdupq_n_u8(g->tri_w[0][2]), p0w3 = vdupq_n_u8(g->tri_w[0][3]);
-        const uint8x16_t p2w0 = vdupq_n_u8(g->tri_w[2][0]), p2w1 = vdupq_n_u8(g->tri_w[2][1]);
-        const uint8x16_t p2w2 = vdupq_n_u8(g->tri_w[2][2]), p2w3 = vdupq_n_u8(g->tri_w[2][3]);
+        const uint8x16_t p0w1 = vdupq_n_u8(g->tri_w[0][1]), p0w2 = vdupq_n_u8(g->tri_w[0][2]);
+        const uint8x16_t p2w1 = vdupq_n_u8(g->tri_w[2][1]), p2w2 = vdupq_n_u8(g->tri_w[2][2]);
 
         int k = 2;
-        for (; k + 16 <= 638; k += 16) {
-            uint8x16_t sm2 = vld1q_u8(src + k - 2);
-            uint8x16_t sm1 = vld1q_u8(src + k - 1);
-            uint8x16_t s0  = vld1q_u8(src + k);
-            uint8x16_t sp1 = vld1q_u8(src + k + 1);
-            uint8x16_t sp2 = vld1q_u8(src + k + 2);
-            uint8x16_t msk = vld1q_u8(mask + k);
+        if (g->hlinear) {
+            /* 2-tap bilinear fast path: halves multiplies and skips sm2/sp2 loads; OSD mask unchanged. */
+            for (; k + 16 <= 638; k += 16) {
+                uint8x16_t sm1 = vld1q_u8(src + k - 1);
+                uint8x16_t s0  = vld1q_u8(src + k);
+                uint8x16_t sp1 = vld1q_u8(src + k + 1);
+                uint8x16_t msk = vld1q_u8(mask + k);
 
-            uint8x16x3_t tri;
-            tri.val[0] = vbslq_u8(msk, s0, n3s_neon_cr4_u8(sm2, sm1, s0, sp1, p0w0, p0w1, p0w2, p0w3));
-            tri.val[1] = s0;
-            tri.val[2] = vbslq_u8(msk, s0, n3s_neon_cr4_u8(sm1, s0, sp1, sp2, p2w0, p2w1, p2w2, p2w3));
-            vst3q_u8(out + 3 * k, tri);
+                uint8x16x3_t tri;
+                tri.val[0] = vbslq_u8(msk, s0, n3s_neon_lerp2_u8(sm1, s0, p0w1, p0w2));
+                tri.val[1] = s0;
+                tri.val[2] = vbslq_u8(msk, s0, n3s_neon_lerp2_u8(s0, sp1, p2w1, p2w2));
+                vst3q_u8(out + 3 * k, tri);
+            }
+        } else {
+            const uint8x16_t p0w0 = vdupq_n_u8(g->tri_w[0][0]), p0w3 = vdupq_n_u8(g->tri_w[0][3]);
+            const uint8x16_t p2w0 = vdupq_n_u8(g->tri_w[2][0]), p2w3 = vdupq_n_u8(g->tri_w[2][3]);
+            for (; k + 16 <= 638; k += 16) {
+                uint8x16_t sm2 = vld1q_u8(src + k - 2);
+                uint8x16_t sm1 = vld1q_u8(src + k - 1);
+                uint8x16_t s0  = vld1q_u8(src + k);
+                uint8x16_t sp1 = vld1q_u8(src + k + 1);
+                uint8x16_t sp2 = vld1q_u8(src + k + 2);
+                uint8x16_t msk = vld1q_u8(mask + k);
+
+                uint8x16x3_t tri;
+                tri.val[0] = vbslq_u8(msk, s0, n3s_neon_cr4_u8(sm2, sm1, s0, sp1, p0w0, p0w1, p0w2, p0w3));
+                tri.val[1] = s0;
+                tri.val[2] = vbslq_u8(msk, s0, n3s_neon_cr4_u8(sm1, s0, sp1, sp2, p2w0, p2w1, p2w2, p2w3));
+                vst3q_u8(out + 3 * k, tri);
+            }
         }
         n3s_h_luma_scalar_range(g, src, mask, 3 * k, N3_SCALE_DST_W, out);
         return;
@@ -399,11 +424,15 @@ static inline void n3s_h_luma(const cubic_geometry *g, const uint8_t *src, uint8
         if (base + 16 > N3_SCALE_SRC_W)
             break;
         const uint8x16_t win = vld1q_u8(src + base), near = vld1q_u8(g->blk_near[p9]);
-        const uint8x16_t v = n3s_neon_cr4_u8(
-            vqtbl1q_u8(win, vld1q_u8(g->blk_tap[p9][0])), vqtbl1q_u8(win, vld1q_u8(g->blk_tap[p9][1])),
-            vqtbl1q_u8(win, vld1q_u8(g->blk_tap[p9][2])), vqtbl1q_u8(win, vld1q_u8(g->blk_tap[p9][3])),
-            vld1q_u8(g->blk_w[p9][0]), vld1q_u8(g->blk_w[p9][1]),
-            vld1q_u8(g->blk_w[p9][2]), vld1q_u8(g->blk_w[p9][3]));
+        const uint8x16_t v = g->hlinear
+            ? n3s_neon_lerp2_u8(
+                vqtbl1q_u8(win, vld1q_u8(g->blk_tap[p9][1])), vqtbl1q_u8(win, vld1q_u8(g->blk_tap[p9][2])),
+                vld1q_u8(g->blk_w[p9][1]), vld1q_u8(g->blk_w[p9][2]))
+            : n3s_neon_cr4_u8(
+                vqtbl1q_u8(win, vld1q_u8(g->blk_tap[p9][0])), vqtbl1q_u8(win, vld1q_u8(g->blk_tap[p9][1])),
+                vqtbl1q_u8(win, vld1q_u8(g->blk_tap[p9][2])), vqtbl1q_u8(win, vld1q_u8(g->blk_tap[p9][3])),
+                vld1q_u8(g->blk_w[p9][0]), vld1q_u8(g->blk_w[p9][1]),
+                vld1q_u8(g->blk_w[p9][2]), vld1q_u8(g->blk_w[p9][3]));
         vst1q_u8(out + b * N3_SCALE_BLK,
                  vbslq_u8(vqtbl1q_u8(vld1q_u8(mask + base), near), vqtbl1q_u8(win, near), v));
     }
@@ -566,11 +595,12 @@ static inline const uint8_t *n3s_fetch_c(const cubic_geometry *g, cubic_rows *c,
     return c->c_buf[slot];
 }
 
-static inline void cubic_render_rows(const cubic_geometry *g, cubic_rows *c,
-                                     const uint8_t *src, int pitch,
-                                     uint8_t *dst, int dst_stride,
-                                     int y_from, int y_to,
-                                     cubic_overlay ov_fn, const void *ov_ctx)
+static inline void cubic_render_rows_ex(const cubic_geometry *g, cubic_rows *c,
+                                        const uint8_t *src, int pitch,
+                                        uint8_t *dst, int dst_stride,
+                                        int y_from, int y_to,
+                                        cubic_overlay ov_fn, const void *ov_ctx,
+                                        int mono_uv_skip)
 {
     uint8_t row_stage[N3_SCALE_DST_W];
     const int x0 = g->x;
@@ -604,7 +634,7 @@ static inline void cubic_render_rows(const cubic_geometry *g, cubic_rows *c,
             memcpy(line, row_stage, N3_SCALE_DST_W);
         }
 
-        if ((y & 1) == 0) {
+        if ((y & 1) == 0 && (!mono_uv_skip || ov_fn)) {
             int yc = y >> 1;
             const cubic_v4 *vc = &g->dc[yc];
             const uint8_t *cr0 = n3s_fetch_c(g, c, src, pitch, vc->row[0]);
@@ -626,6 +656,15 @@ static inline void cubic_render_rows(const cubic_geometry *g, cubic_rows *c,
             }
         }
     }
+}
+
+static inline void cubic_render_rows(const cubic_geometry *g, cubic_rows *c,
+                                     const uint8_t *src, int pitch,
+                                     uint8_t *dst, int dst_stride,
+                                     int y_from, int y_to,
+                                     cubic_overlay ov_fn, const void *ov_ctx)
+{
+    cubic_render_rows_ex(g, c, src, pitch, dst, dst_stride, y_from, y_to, ov_fn, ov_ctx, 0);
 }
 
 #endif /* N3_SCALE_YUV_H */

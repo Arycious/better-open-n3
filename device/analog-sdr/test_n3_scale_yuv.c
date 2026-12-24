@@ -93,6 +93,7 @@ static void ref_osd_mask(const uint8_t *src, uint8_t mask[640])
                 if (xx >= 0 && xx < 640 && !mask[xx]) mask[xx] = 2;
 }
 
+static int ref_hlinear;
 static void ref_h_luma(const uint8_t *src, int aspect, uint8_t *out /* ow */)
 {
     const int ow = aspect ? 1920 : 1440;
@@ -101,7 +102,14 @@ static void ref_h_luma(const uint8_t *src, int aspect, uint8_t *out /* ow */)
     for (int x = 0; x < ow; ++x) {
         double at = (x + 0.5) * 640 / ow - 0.5;
         int idx[4], w[4], s[4];
-        ref_cr_at(at, 640, idx, w);
+        if (ref_hlinear) {
+            int m = ref_floor(at), f = (int)((at - m) * 128.0 + 0.5);
+            idx[0] = idx[1] = ref_clampi(m, 0, 639);
+            idx[2] = idx[3] = ref_clampi(m + 1, 0, 639);
+            w[0] = w[3] = 0; w[1] = 128 - f; w[2] = f;
+        } else {
+            ref_cr_at(at, 640, idx, w);
+        }
         for (int k = 0; k < 4; ++k) s[k] = src[idx[k]];
         out[x] = ref_cr_px(s, w);
         double nr = at + 0.5;
@@ -552,12 +560,68 @@ static void bench(void)
     free(src); free(dst);
 }
 
+static void nop_overlay(uint8_t *out, int y, int chroma, const void *ctx)
+{
+    (void)out; (void)y; (void)chroma; (void)ctx;
+}
+
+static void test_mono_uv_skip(void)
+{
+    static cubic_geometry g_ref, g_mono;
+    static cubic_rows c_ref, c_mono;
+    uint8_t *src = malloc((size_t)MAX_H * SRC_W);
+    uint8_t *dst_ref = malloc(OUT_BYTES), *dst_mono = malloc(OUT_BYTES);
+    CHECK(src && dst_ref && dst_mono);
+    fill_stress(src, 288, SRC_W);
+
+    for (int aspect = 0; aspect < 2; ++aspect) {
+        for (int h_idx = 0; h_idx < 2; ++h_idx) {
+            const int h = h_idx ? 288 : 240;
+            memset(&g_ref, 0, sizeof g_ref);
+            memset(&g_mono, 0, sizeof g_mono);
+            g_ref.hlinear = g_ref.vlinear = 1;
+            g_mono.hlinear = g_mono.vlinear = 1;
+            cubic_setup(&g_ref, h, aspect, 1, 0);
+            cubic_setup(&g_mono, h, aspect, 1, 0);
+
+            /* Verify hlinear=1 (2-tap bilinear NEON + OSD mask) matches exact scalar reference byte-for-byte */
+            ref_hlinear = ref_vlinear = 1;
+            ref_render(src, SRC_W, h, aspect, 1, 0, dst_mono);
+            ref_hlinear = ref_vlinear = 0;
+
+            memset(dst_ref, 0x33, OUT_BYTES);
+            cubic_cache_reset(&c_ref);
+            cubic_render_rows(&g_ref, &c_ref, src, SRC_W, dst_ref, 1920, 0, 1080, NULL, NULL);
+            CHECK(memcmp(dst_ref, dst_mono, OUT_BYTES) == 0);
+
+            memset(dst_mono, 0x33, 1080 * 1920);
+            /* Sentinel 0x7E on UV plane: mono_uv_skip must leave every single UV byte untouched! */
+            memset(dst_mono + 1080 * 1920, 0x7E, 540 * 1920);
+
+            cubic_cache_reset(&c_mono);
+            cubic_render_rows_ex(&g_mono, &c_mono, src, SRC_W, dst_mono, 1920, 0, 1080, NULL, NULL, 1);
+
+            /* Y plane must be 100% byte-identical */
+            CHECK(memcmp(dst_ref, dst_mono, 1080 * 1920) == 0);
+            /* UV plane must be 100% untouched (0x7E sentinel preserved) */
+            for (int i = 1080 * 1920; i < OUT_BYTES; ++i) CHECK(dst_mono[i] == 0x7E);
+
+            /* When an overlay callback is present, UV plane MUST be rendered normally even if mono_uv_skip=1 */
+            cubic_cache_reset(&c_mono);
+            cubic_render_rows_ex(&g_mono, &c_mono, src, SRC_W, dst_mono, 1920, 0, 1080, nop_overlay, NULL, 1);
+            CHECK(memcmp(dst_ref, dst_mono, OUT_BYTES) == 0);
+        }
+    }
+    free(src); free(dst_ref); free(dst_mono);
+}
+
 int main(void)
 {
     test_legacy();
     test_vertical_weights();
     test_flat_and_ramp();
     test_reference_parity();
+    test_mono_uv_skip();
     bench();
     printf("test_n3_scale_yuv: all checks passed\n");
     return 0;

@@ -9,7 +9,7 @@
 ![Firmware](https://img.shields.io/badge/firmware-01.00.0900-f0b64a)
 ![Live Stream](https://img.shields.io/badge/live%20stream-iPhone%20%7C%20Android%20%7C%20PC-6aa9ff)
 ![Custom OSD](https://img.shields.io/badge/custom%20OSD-30%20Fonts%20%7C%2033%20Reticles-ff802a)
-![Analog](https://img.shields.io/badge/analog-Ultra%20Beam--Race%20~49%20ms%20%7C%2060%20fps-4cc38a)
+![Analog](https://img.shields.io/badge/analog-CRT%20Zero--Flip%20~36%20ms*%20%7C%20Ultra%20~49%20ms-4cc38a)
 [![License](https://img.shields.io/badge/license-GPL--3.0--or--later-8b909a)](#license)
 
 **[What's New](#whats-new-in-better-open-n3)** · **[Screenshots](#screenshots)** · **[Hardware Compatibility](#hardware-compatibility-app-free-live-stream)** · **[Complete Installation Guide](#complete-installation-guide)** · **[Upstream Updates](#keeping-up-to-date-with-upstream-openn3display-updates)** · **[Uninstall](#uninstall)**
@@ -20,7 +20,7 @@
 
 **Better Open N3** is an open-source, upstream-compatible enhancement fork of **[nitinbngowda/OpenN3Display](https://github.com/nitinbngowda/OpenN3Display)** (currently synced with **`v0.6.3`**) for **DJI Goggles N3**.
 
-It keeps **100 % of upstream OpenN3Display** (including the `v0.6.3` 40–50 ms Analog FPV pipeline, MRC4/DC noise fixes, sync holdover, 1080p60 MP4 replay, tile menu, and 25–30 ms PC simulator streaming) and adds **Goggles-to-Phone / Wi-Fi Live Streaming (for BOTH DJI O4 Digital & 5.8 GHz Analog)**, a **full Custom OSD Studio** with **30 compiled FPV fonts**, **33 custom reticles**, **per-cell battery readout**, and **4 Analog Boost profiles**.
+It keeps **100 % of upstream OpenN3Display** (including the `v0.6.3` 40–50 ms Analog FPV pipeline, MRC4/DC noise fixes, sync holdover, 1080p60 MP4 replay, tile menu, and 25–30 ms PC simulator streaming) and adds **Zero-Flip CRT Front-Buffer Analog Racing (`LOW_LATENCY_CRT`)**, **Goggles-to-Phone / Wi-Fi Live Streaming (for BOTH DJI O4 Digital & 5.8 GHz Analog)**, a **full Custom OSD Studio** with **30 compiled FPV fonts**, **33 custom reticles**, **per-cell battery readout**, and **5 Analog Boost profiles**.
 
 > [!IMPORTANT]
 > Works on **DJI Goggles N3 firmware `01.00.0900` only**. Do **not** update your goggles to `01.00.1000` or newer.
@@ -43,7 +43,7 @@ Everything added on top of upstream **`OpenN3Display v0.6.3`**:
 | **30 Built-in Custom FPV Fonts + `.ttf`/`.otf`/`.mcm`** | Stock font only | **30 compiled `.n3font` packs** (`custom-fonts/01..30`, including 10 abstract/cyberpunk/PCB/Monolith designs) + compile your own `.ttf`, `.otf`, or Betaflight `.mcm` fonts directly in the app. |
 | **33 Custom Reticles / Crosshairs** | None | **33 crisp 1:1 native 1920×1080 reticles** (`0 = Off`, `1–33`), including tapered optical needles, horizon bars, lightning spikes, and `T-Blade Horizon PRO` with upper-outer HUD bars. |
 | **Per-Cell Battery Voltage & Dedicated Battery Color** | Pack % / total V | Shows **total + per-cell voltage** (e.g. `BAT 7.9V 3.95V/C`, auto `2S–6S` cell count) in a custom highlight color (e.g. orange `#FF802A`, auto-switching to red on low battery). |
-| **Analog Low-Latency Engine (`Off` / `Standard` / `Ultra`) + PAL 6-Strip** | `v0.6.3` baseline (`~71 ms` G2G) | Synced with upstream **PR #57 + PR #73** AND upgraded for PAL: **59.94 Hz NTSC LCD Phase-Lock** (`Standard`: `~53.5 ms` G2G, **−17.5 ms**), **560-row Ultra Beam-Racing** (`Ultra`: `~49 ms` G2G, **−22 ms**, on par with native analog receivers!), **6-Strip Decode + Live Tail-Scaling for BOTH NTSC (`64/64/32/32/24/24`) & PAL (`72/72/48/48/24/24`)**, **PR #73 Light-Step Sync Fix** (0/18 drops on sudden bright/dark transitions), **−0.54 ms Cached HUD Blends** (including Custom Fonts & Style-3 Icons), **Battery < 10 % Beep**, and **1-Click Race Low-Lat → Ultra**! |
+| **Analog Low-Latency Engine (`Off` / `Standard` / `Ultra` / `CRT`) + PAL 50 Hz Lock** | `v0.6.3` baseline (`~71 ms` G2G) | Synced with upstream **PR #57 + PR #73** AND extended with **Zero-Flip `CRT` Front-Buffer Beam-Racing (`LOW_LATENCY_CRT`)**: pins **1 active VIDEO0 ION surface** (`0` `disp_push` calls & `0` VSYNC-latch wait in steady state, locking scanout ~4.8 ms behind line 0 → **`~35–39 ms` G2G `[MODEL]`**, vs `~49 ms` `[LIVE]` in `Ultra` and `~53.5 ms` `[LIVE]` in `Standard`), **7-Strip 3-Core Micro-Strips (`24`-line Strip 0 & `24`-line live tail for NTSC & PAL) with 8-row batched live streaming**, **Zero-Lookahead Causal Backward Comb (`CVB2`) + Causal NEON Grain Filter in CRT Color (`~40 %` less FM snow, `0 µs` look-ahead)**, **AArch64 FP16-NEON Clamp + Dead-Store Skip + `!color` Y-Only NEON + 2-Tap Horizontal Bilinear NEON (`−12 to −25 %` net CPU/RAM load, 100 % bit-identical)**, **Fast Race-Mono UV-Skip (`−35 %` scaler bandwidth)**, **Safe PAL `50.00000 Hz` (`2200×1350`) `ioctl` Phase-Lock with 950 ms VSYNC watchdog & auto-60 Hz restore** (zero PLL changes!), **PR #73 Light-Step Sync Fix**, and **5th 1-Click `CRT Brechstange` (`CRT Race`) Boost Profile**! |
 | **Upstream Update Compatibility** | — | Modular header architecture + **`tools/sync_upstream.ps1`** + **`patches/better-open-n3-mini.patch`** so you keep receiving every future `OpenN3Display` release! |
 
 ---

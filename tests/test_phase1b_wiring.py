@@ -36,13 +36,15 @@ MENU = _source("n3_menu.h")
 
 def test_decoder_config_carries_the_tuning_fields_with_the_magic() -> None:
     cfg = _function(DAEMON, "demod_ensure_config")
-    assert "c.ext_magic  = CVBS_CFG_EXT_MAGIC;" in cfg
+    assert re.search(r"c\.ext_magic\s*= .*CVBS_CFG_EXT_MAGIC", cfg)
     for field, source in (("despike", "g_despike"), ("mono_comb", "g_mono_comb"), ("contrast", "g_contrast"),
                           ("brightness", "g_brightness"), ("gamma", "g_gamma"), ("sharpness", "g_sharpness")):
         assert re.search(rf"c\.{field}\s*= .*{source}", cfg), field
-    # L4 was rejected on the bench (W3/W4): the decoder's default 4-strip grid (NTSC in Low Latency Mode: 6), 8 strips only with the
-    # exp_strips8 bench file since the parfor row-threshold fix (ANALOG_RESEARCH §40.2, tests/test_parfor_plan.py)
-    assert re.search(r"c\.n_strips\s*= g_strips8 \? CVBS_STRIPS_MAX : low_latency \? CVBS_STRIPS_LOW : CVBS_STRIPS;", cfg)
+    # L4 was rejected on the bench (W3/W4): 4 strips default, 6 in Standard/Ultra, 7 in CRT, 8 only with exp_strips8
+    assert re.search(
+        r"c\.n_strips\s*= g_strips8 \? CVBS_STRIPS_MAX : (?:low_latency >= 3 \? CVBS_STRIPS_CRT : )?low_latency \? CVBS_STRIPS_LOW : CVBS_STRIPS;",
+        cfg,
+    )
     # The magic and the fields are set before either decoder call reads c.
     assert cfg.index("c.ext_magic") < cfg.index("cvbs_init(g_cv, &c)") < cfg.index("cvbs_config(g_cv, &c)")
 
@@ -430,7 +432,9 @@ int main(void)
         save_analog_conf(&ic);
         back = fresh();
         load_and_apply_analog_conf(&back, 0, 0);
-        CHECK(back.menu.low_latency == mode && strstr(sent, mode ? "set-low-latency 1\n" : "set-low-latency 0\n"));
+        const char *want_ll = mode == LOW_LATENCY_CRT ? "set-low-latency 3\n"
+                              : mode ? "set-low-latency 1\n" : "set-low-latency 0\n";
+        CHECK(back.menu.low_latency == mode && strstr(sent, want_ll));
     }
     ic = fresh();
     put("conf_v=3\nlow_latency=9\n");

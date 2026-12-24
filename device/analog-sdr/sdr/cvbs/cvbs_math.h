@@ -101,4 +101,17 @@ static inline void m_copy32(uint32_t *d, const uint32_t *s, uint32_t n)
     for (uint32_t i = 0; i < n; i++) d[i] = s[i];
 }
 
+/* Freestanding byte copy (no libc memcpy symbol): 8-byte unaligned word loop + tail. */
+static inline void m_copy8(void *d, const void *s, uint32_t n)
+{
+    typedef uint64_t __attribute__((aligned(1))) word;
+    word *dw = (word *)d;
+    const word *sw = (const word *)s;
+    const uint32_t q = n >> 3;
+    for (uint32_t i = 0; i < q; i++) dw[i] = sw[i];
+    uint8_t *db = (uint8_t *)d;
+    const uint8_t *sb = (const uint8_t *)s;
+    for (uint32_t i = q << 3; i < n; i++) db[i] = sb[i];
+}
+
 #endif

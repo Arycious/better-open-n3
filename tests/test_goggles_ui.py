@@ -158,8 +158,8 @@ def test_settings_send_what_the_old_menu_sent() -> None:
         "set-mono-comb %d",
         # Advanced: the two weak-signal filters (live) and the Bandwidth for the next start
         "set-chroma-smooth %d", "set-weak-adapt %d", "set-bw %d",
-        # Low Latency Mode
-        "set-low-latency 0", "set-low-latency 1"}
+        # Low Latency Mode (0=Off, 1=Standard/Ultra, 3=CRT Zero-Flip)
+        "set-low-latency 0", "set-low-latency 1", "set-low-latency 3"}
     assert "k_ant_cmds[ic->ant_mode]" in setting and "save_analog_conf(ic);" in setting
     assert re.search(r"if \(!worker && !avi_active\) dvr_mode = ", setting)
     for kind in ("SET_ASPECT", "SET_SATURATION", "SET_BW", "SET_STANDARD", "SET_STATUS_LINE", "SET_FORMAT",

@@ -102,6 +102,7 @@ ANALOG_BOOST_LABELS: tuple[tuple[int, str], ...] = (
     (1, "Race Ultra-Low-Latency (Ultra Beam-Race ~49 ms NTSC + PAL 6-Strip)"),
     (2, "Crisp Freestyler HQ (+Schärfe & Chroma)"),
     (3, "Long-Range Weak-Signal DX (Max Sync)"),
+    (4, "CRT Brechstange (Zero-Flip Front-Buffer + 7-Strip Zero-Comb + PAL 50 Hz)"),
 )
 
 BATT_VIEW_LABELS: tuple[tuple[int, str], ...] = (
@@ -465,7 +466,7 @@ def serialize_osd_conf(cfg: OsdConfig) -> str:
         f"field_port={max(1025, min(65535, int(cfg.field_stream_port)))}",
         f"field_fps={max(5, min(60, int(cfg.field_stream_fps)))}",
         f"field_osd={1 if cfg.field_stream_osd else 0}",
-        f"analog_boost={max(0, min(3, int(cfg.analog_boost)))}",
+        f"analog_boost={max(0, min(4, int(cfg.analog_boost)))}",
     ]
     for key in ELEMENT_KEYS:
         el = cfg.elements.get(key, OsdElement(False, UI_TEXT, 20, 20))
@@ -539,7 +540,7 @@ def parse_osd_conf(text: str) -> OsdConfig:
     cfg.field_stream_fps = _int("field_fps", 5, 60, cfg.field_stream_fps)
     if "field_osd" in kv:
         cfg.field_stream_osd = bool(_int("field_osd", 0, 1, 1))
-    cfg.analog_boost = _int("analog_boost", 0, 3, cfg.analog_boost)
+    cfg.analog_boost = _int("analog_boost", 0, 4, cfg.analog_boost)
 
     for key in ELEMENT_KEYS:
         cur = cfg.elements[key]

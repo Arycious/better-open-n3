@@ -1875,11 +1875,15 @@ static void video_stage_rows(int field_rows_done)
     }
 }
 
-/* cfg.rows_done: more rows of the open field, during its last strip. On a decode thread, one call at a time; the
- * commit, after the step, sends what is left. */
+/* cfg.rows_done: more rows of the open field during live strips (last strip in Standard/Ultra,
+ * batched 8-row live strips 0..5 + row-by-row tail in CRT). Opens the build slot on Strip 0 if needed. */
 static void video_tail_rows(int field_rows_done)
 {
-    if (!g_stage_open || g_stage_vsc != g_field_seq || !g_shm) return;
+    if (!g_stage_open) {
+        video_stage_rows(field_rows_done);
+        return;
+    }
+    if (g_stage_vsc != g_field_seq || !g_shm) return;
     const int ready = cvbs_native_rows_ready(g_cv, field_rows_done);
     if (ready <= (int)g_stage_rows || ready > (int)g_stage_total) return;
     render_native_timed(g_shm->pixels[g_stage_slot], (int)g_stage_rows, ready);
@@ -2225,11 +2229,17 @@ static void render_live_video_band(u32 freq_mhz, const char *band_lbl, u32 ch_nu
     g_stage_open = 0;
 
     {
-        u32 *ovl = g_shm->ovl;
-        for (u32 i = 0u; i < SHM3_OVL_W * SHM3_OVL_H; i++) ovl[i] = 0u;
-        if (show_banner || rec_pill) {
-            draw_osd_640(ovl, cvbs_ok, band_lbl, ch_num, freq_mhz, sig_db, ant_sel,
-                         show_banner, rec_pill, dvr_sec);
+        static int s_ovl_dirty = 1;
+        if (show_banner || rec_pill || s_ovl_dirty) {
+            u32 *ovl = g_shm->ovl;
+            for (u32 i = 0u; i < SHM3_OVL_W * SHM3_OVL_H; i++) ovl[i] = 0u;
+            if (show_banner || rec_pill) {
+                draw_osd_640(ovl, cvbs_ok, band_lbl, ch_num, freq_mhz, sig_db, ant_sel,
+                             show_banner, rec_pill, dvr_sec);
+                s_ovl_dirty = 1;
+            } else {
+                s_ovl_dirty = 0;
+            }
         }
     }
     shm3_commit(slot, 1u, freq_mhz, sig_db, ant_sel, hsync_score, sflags, hud_meta, cap_us);
@@ -4630,26 +4640,28 @@ static void demod_ensure_config(u32 vmode, int reset_demod, u32 ant_sel, int low
     c.invert     = g_invert_fm;
     c.ntsc_vsign = g_ntsc_vflip ? 1 : -1;
     c.parfor     = g_par_ok ? parfor_dispatch : NULL;
-    c.no_tnr     = 0;
+    /* Q1: keep causal NEON grain filter ON in CRT color mode (0 us look-ahead, ~40% less FM snow,
+     * zero motion ghosting); disable only in raw Fast-Mono race mode (vmode == 1). */
+    c.no_tnr     = (low_latency >= 3 && vmode == 1u) ? 1 : 0;
     c.sat_pct    = g_sat_pct;
     c.auto_level = g_auto_level;
     c.preset     = g_renderer_yuv ? (low_latency ? CVBS_PRESET_HYBRID : preset) : CVBS_PRESET_QUALITY;
     c.channel_filter = cp_on && __atomic_load_n(&g_bb_iq_pref, __ATOMIC_RELAXED);
     c.fp16       = fp16;
     /* c is filled field by field (not cleared): the magic tells the decoder the tuning fields below are set. */
-    c.ext_magic  = CVBS_CFG_EXT_MAGIC;
+    c.ext_magic  = low_latency >= 3 ? CVBS_CFG_EXT_MAGIC2 : CVBS_CFG_EXT_MAGIC;
     c.despike    = !low_latency && g_despike;
-    c.mono_comb  = (u8)(g_mono_comb ? 1 : 0);
+    c.mono_comb  = (u8)((low_latency >= 3 ? 0 : g_mono_comb) ? 1 : 0);
     c.contrast   = (s8)clamp_int(g_contrast, -CVBS_ADJ_MAX, CVBS_ADJ_MAX);
     c.brightness = (s8)clamp_int(g_brightness, -CVBS_ADJ_MAX, CVBS_ADJ_MAX);
     c.gamma      = (s8)clamp_int(g_gamma, -CVBS_ADJ_MAX, CVBS_ADJ_MAX);
     c.sharpness  = (u8)clamp_int(g_sharpness, 0, CVBS_SHARP_MAX);
-    /* 4 strips; 8 only with the exp_strips8 bench file (§36 W3/W4 rejected 6 / 8 strips on dec_us ~13 ms, measured
-     * while 30- and 40-row strips still ran parfor on two threads: §40.2) */
-    c.n_strips   = g_strips8 ? CVBS_STRIPS_MAX : low_latency ? CVBS_STRIPS_LOW : CVBS_STRIPS;
+    /* 4 strips; 6 in Standard/Ultra Low Latency; 7 (24-line Strip 0 & tail) in CRT Front-Buffer Mode; 8 with exp_strips8 */
+    c.n_strips   = g_strips8 ? CVBS_STRIPS_MAX : low_latency >= 3 ? CVBS_STRIPS_CRT : low_latency ? CVBS_STRIPS_LOW : CVBS_STRIPS;
     c.weak_adapt    = (u8)(g_weak_adapt ? 1 : 0);
     c.chroma_smooth = !low_latency && g_chroma_smooth;
     c.rows_done     = low_latency && __atomic_load_n(&g_tail_overlap, __ATOMIC_RELAXED) ? video_tail_rows : NULL;
+    c.zero_comb     = (u8)(low_latency >= 3 ? 1 : 0);
     if (reset_demod || !g_cv_inited || g_cv_fs != want_fs) {
         cvbs_init(g_cv, &c);
         g_cv_inited = 1;
@@ -5944,7 +5956,8 @@ int c_main(int argc, char **argv)
                                 if (vm >= 0 && vm <= 2) g_video_mode = (vm == 1) ? 1 : 0;   /* 2 = v9 RAW CLR */
                             }
                         } else if (starts_with(line, "set-low-latency ")) {
-                            __atomic_store_n(&g_low_latency, parse_dec(line + 16) != 0, __ATOMIC_RELAXED);
+                            s32 lv = parse_dec(line + 16);
+                            __atomic_store_n(&g_low_latency, lv < 0 ? 0 : lv > 3 ? 3 : lv, __ATOMIC_RELAXED);
                         } else if (starts_with(line, "set-deinterlace ")) {
                             const char *dv = line + 16;
                             if (starts_with(dv, "bob")) __atomic_store_n(&g_deinterlace, 0, __ATOMIC_RELAXED);

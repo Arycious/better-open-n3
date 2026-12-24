@@ -23,12 +23,15 @@ static void apply_cfg(cvbs_t *d, const cvbs_cfg_t *c)
     d->yuv = d->cfg.preset == CVBS_PRESET_HYBRID;
     /* picture tuning (cvbs.h): off / neutral unless asked for with the magic, then clamped to the documented ranges */
     cvbs_cfg_t *k = &d->cfg;
-    if (k->ext_magic != CVBS_CFG_EXT_MAGIC) {
+    const int has_ext1 = (k->ext_magic == CVBS_CFG_EXT_MAGIC || k->ext_magic == CVBS_CFG_EXT_MAGIC2);
+    const int has_ext2 = (k->ext_magic == CVBS_CFG_EXT_MAGIC2);
+    if (!has_ext1) {
         k->despike = k->mono_comb = k->sharpness = k->n_strips = 0;
         k->contrast = k->brightness = k->gamma = 0;
         k->weak_adapt = k->chroma_smooth = 0;
         k->rows_done = 0;
     }
+    k->zero_comb = has_ext2 && (k->zero_comb != 0);
     k->despike = k->despike != 0;
     k->mono_comb = k->mono_comb != 0;
     k->contrast = clamp_adj(k->contrast);
@@ -239,6 +242,18 @@ static void strip_rows(const cvbs_t *d, int k, int *r0, int *r1)
         static const uint16_t edge[CVBS_STRIPS_LOW + 1] = { 0, 72, 144, 192, 240, 264, 288 };
         *r0 = edge[k];
         *r1 = edge[k + 1];
+    } else if (d->rows == 240 && d->n_str == CVBS_STRIPS_CRT) {
+        /* NTSC CRT Front-Buffer Mode: 24 + 36 + 36 + 40 + 40 + 40 + 24 = 240 lines.
+         * Every strip >= 24 lines (full 3-thread parfor), Strip 0 ready in 1.53 ms, 24-line live tail. */
+        static const uint8_t edge[CVBS_STRIPS_CRT + 1] = { 0, 24, 60, 96, 136, 176, 216, 240 };
+        *r0 = edge[k];
+        *r1 = edge[k + 1];
+    } else if (d->rows == 288 && d->n_str == CVBS_STRIPS_CRT) {
+        /* PAL CRT Front-Buffer Mode: 24 + 48 + 48 + 48 + 48 + 48 + 24 = 288 lines.
+         * Exact multiples of 24 (zero remainder across 3 threads), Strip 0 ready in 1.54 ms, 24-line live tail. */
+        static const uint16_t edge[CVBS_STRIPS_CRT + 1] = { 0, 24, 72, 120, 168, 216, 264, 288 };
+        *r0 = edge[k];
+        *r1 = edge[k + 1];
     } else {
         *r0 = k * d->rows / d->n_str;
         *r1 = (k + 1) * d->rows / d->n_str;
@@ -252,7 +267,8 @@ static uint64_t strip_need(const cvbs_t *d, int k)
 {
     int r0, r1;
     strip_rows(d, k, &r0, &r1);
-    double t = cvbs_gt(d, row_lam(d, r1 - 1) + d->std->comb_d) + 1.03 * d->gb + 16.0;
+    const int cd_fwd = d->cfg.zero_comb ? 0 : d->std->comb_d;
+    double t = cvbs_gt(d, row_lam(d, r1 - 1) + cd_fwd) + 1.03 * d->gb + 16.0;
     return t < 0.0 ? 0 : (uint64_t)t;
 }
 
@@ -467,8 +483,8 @@ typedef struct {
     cvbs_t *d; const cvbs_view_t *v; int64_t lam_first; int r0;
     int gqy, gqc;                    /* weak_adapt grain filter scale (cvbs_grain_q), fixed per field: once per strip */
     const cvbs_cs_job_t *cs;         /* chroma_smooth of this strip, run in the render slices, 0 = off */
-    /* render_live_slice: rows not taken yet, rows handed over, one hands over at a time, rows drawn */
-    int rows, next, given, busy;
+    /* render_live_slice: rows not taken yet, rows handed over, one hands over at a time, batch step, rows drawn */
+    int rows, next, given, busy, live_step;
     uint8_t drawn[CVBS_H_MAX / CVBS_STRIPS];
 } strip_job_t;
 
@@ -550,16 +566,22 @@ static void render_slice(int i0, int i1, int sl, void *ctx)
     if (j->cs && i1 > i0) cvbs_cs_stage(d, j->cs, j->r0 + i0, j->r0 + i1, j->r0 + i1 - 1);
 }
 
-/* Rows [r0 + given ..) that are drawn without a gap go to cfg.rows_done. A thread that finds another one here leaves
- * its row to it: that one looks again after it has let go. A lost row stays undrawn, so nothing after it goes out. */
+/* Rows [r0 + given ..) that are drawn without a gap go to cfg.rows_done in monotonic batches of live_step
+ * (1 on the final strip for minimal tail; 8 on CRT strips 0..5 to cut futex wake overhead while streaming early).
+ * A lost row stays undrawn, so nothing after it goes out before concealment. */
 static void hand_over(strip_job_t *j)
 {
+    const int step = j->live_step > 1 ? j->live_step : 1;
     for (;;) {
         const int given = __atomic_load_n(&j->given, __ATOMIC_SEQ_CST);
         int n = given;
         while (n < j->rows && __atomic_load_n(&j->drawn[n], __ATOMIC_SEQ_CST)) n++;
-        if (n == given || __atomic_exchange_n(&j->busy, 1, __ATOMIC_SEQ_CST)) return;
-        if (n > j->given) {
+        if (n == given || (n < j->rows && n - given < step)) return;
+        if (__atomic_exchange_n(&j->busy, 1, __ATOMIC_SEQ_CST)) return;
+        const int cur = __atomic_load_n(&j->given, __ATOMIC_SEQ_CST);
+        n = cur;
+        while (n < j->rows && __atomic_load_n(&j->drawn[n], __ATOMIC_SEQ_CST)) n++;
+        if (n > cur && (n == j->rows || n - cur >= step)) {
             j->d->cfg.rows_done(j->r0 + n);
             __atomic_store_n(&j->given, n, __ATOMIC_SEQ_CST);
         }
@@ -783,14 +805,15 @@ void cvbs_vsync_check(cvbs_t *d, const cvbs_view_t *v)
     d->vs_prev_par = np;
 }
 
-static void render_tracked_strip(cvbs_t *d, const cvbs_view_t *v, int r0, int r1, int cd)
+static void render_tracked_strip(cvbs_t *d, const cvbs_view_t *v, int r0, int r1, int cd_back, int cd_fwd)
 {
     /* render: load the strip's lines (parallel), burst PLL per row (sequential), rows (parallel) */
-    strip_job_t job = { d, v, row_lam(d, r0) - cd, r0, 256, 256, 0, r1 - r0, 0, 0, 0, { 0 } };
+    const int crt_live = d->cfg.zero_comb && d->n_str == CVBS_STRIPS_CRT;
+    strip_job_t job = { d, v, row_lam(d, r0) - cd_back, r0, 256, 256, 0, r1 - r0, 0, 0, 0, r1 == d->rows ? 1 : 8, { 0 } };
     cvbs_cs_job_t csj;
     PROF_T(tl);
     cvbs_line_grid(d);
-    run_slices(d, (r1 - r0) + 2 * cd, load_slice, &job);
+    run_slices(d, (r1 - r0) + cd_back + cd_fwd, load_slice, &job);
     PROF_ADD(3, tl);
     PROF_T(tr);
     for (int r = r0; r < r1; r++) {
@@ -805,7 +828,7 @@ static void render_tracked_strip(cvbs_t *d, const cvbs_view_t *v, int r0, int r1
         d->rowc[r].blank = d->black_at[lam & (NAL - 1)];
         cvbs_line_chroma_ref(d, lam, &d->rowc[r]);
     }
-    for (int k = 1; k <= cd; k++) cvbs_line_flag_ahead(d, row_lam(d, r1 - 1) + k);   /* the comb look-ahead lines */
+    for (int k = 1; k <= cd_fwd; k++) cvbs_line_flag_ahead(d, row_lam(d, r1 - 1) + k);   /* the comb look-ahead lines */
     d->grain_prev = 0;                               /* HYBRID grain filter: the last field of this parity */
     for (int k = 1; k <= 2 && d->yuv && !d->cfg.no_tnr && d->yh_ok[d->par & 1]; k++) {
         int p;
@@ -820,7 +843,7 @@ static void render_tracked_strip(cvbs_t *d, const cvbs_view_t *v, int r0, int r1
     }
     if (d->grain_prev && (d->wa & WA_GRAIN)) cvbs_grain_q(d, &job.gqy, &job.gqc);
     if (d->cs && d->yuv) { cvbs_cs_begin(d, r0, r1, &csj); job.cs = &csj; }   /* chroma_smooth in the render slices */
-    const int live = d->cfg.rows_done && d->yuv && !job.cs && r1 == d->rows && r1 - r0 <= (int)sizeof job.drawn;
+    const int live = d->cfg.rows_done && d->yuv && !job.cs && (r1 == d->rows || crt_live) && r1 - r0 <= (int)sizeof job.drawn;
     run_slices(d, r1 - r0, live ? render_live_slice : render_slice, &job);
     if (job.cs) cvbs_cs_finish(d, &csj);
     PROF_ADD(4, tr);
@@ -839,13 +862,13 @@ void cvbs_step(cvbs_t *d, const cvbs_view_t *v, cvbs_out_t *o)
         }
     }
     const cvbs_std_t *S = d->std;
-    const int cd = S->comb_d;
+    const int cd_back = S->comb_d, cd_fwd = d->cfg.zero_comb ? 0 : S->comb_d;
 
     /* more than one whole field behind (start-up, stall): skip to the newest field that is not yet complete */
     if (d->strip == 0) {
         for (int g = 0; g < 8; g++) {
             int64_t nl = d->lam0 + d->step[d->par];
-            if (cvbs_gt(d, nl + S->first_active + d->rows - 1 + cd) + 1.03 * d->gb > (double)v->wr) break;
+            if (cvbs_gt(d, nl + S->first_active + d->rows - 1 + cd_fwd) + 1.03 * d->gb > (double)v->wr) break;
             field_advance(d);
             d->st.late++;
         }
@@ -862,7 +885,7 @@ void cvbs_step(cvbs_t *d, const cvbs_view_t *v, cvbs_out_t *o)
     int r0, r1;
     strip_rows(d, k, &r0, &r1);
     if (v->wr < strip_need(d, k)) return;
-    double first = cvbs_gt(d, row_lam(d, r0) - cd - 1);
+    double first = cvbs_gt(d, row_lam(d, r0) - cd_back - 1);
     if (first < (double)v->floor || (double)v->wr - first > 0.9 * (double)v->mask) {
         cvbs_reset(d);
         d->reset_reason = CVBS_RESET_RING;
@@ -873,7 +896,7 @@ void cvbs_step(cvbs_t *d, const cvbs_view_t *v, cvbs_out_t *o)
     }
 
     /* H edges of the strip's lines -> grid; levels */
-    int64_t lo = row_lam(d, r0) - (k == 0 ? 10 : 1), hi = row_lam(d, r1 - 1) + cd;
+    int64_t lo = row_lam(d, r0) - (k == 0 ? 10 : 1), hi = row_lam(d, r1 - 1) + cd_fwd;
     if (lo < d->lam_meas) lo = d->lam_meas;
 
     int tried = 0, found = 0;
@@ -989,7 +1012,7 @@ void cvbs_step(cvbs_t *d, const cvbs_view_t *v, cvbs_out_t *o)
         d->st.color = d->color_on = 0;
         coast_luma(d, v, r0, r1);
     } else {
-        render_tracked_strip(d, v, r0, r1, cd);
+        render_tracked_strip(d, v, r0, r1, cd_back, cd_fwd);
     }
     PROF_T(tc);
     hold_lost_lines(d, r0, r1);

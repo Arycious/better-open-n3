@@ -95,14 +95,30 @@ static double line_phase(const cvbs_std_t *S, int64_t lam)
 }
 
 #if defined(__aarch64__)
-/* Clamp and interpolate the repaired line in half precision. */
+/* Clamp and interpolate the repaired line in half precision.
+ * need_px_all: 0 in HYBRID FP16 without despike — only burst/porch (j < PXO) ever reads float px[],
+ * skipping ~640 f16->f32 conversions and ~2.5 KiB of dead L1/DDR stores per line. */
 __attribute__((target("fullfp16")))
 static void load_px_f16(const cvbs_t *d, int nin, float lo, float hi, float sg,
-                        uint64_t P, uint64_t Q, cvbs_scr_t *sc, float *px, _Float16 *half_px)
+                        uint64_t P, uint64_t Q, cvbs_scr_t *sc, float *px, _Float16 *half_px,
+                        int need_px_all)
 {
     _Float16 *x = (_Float16 *)sc->hraw;
     const _Float16 hlo = (_Float16)lo, hhi = (_Float16)hi, hsg = (_Float16)sg;
-    for (int i = 0; i < nin; i++) {
+    const float16x8_t vhsg = vdupq_n_f16((float16_t)hsg);
+    const float16x8_t vhlo = vdupq_n_f16((float16_t)hlo);
+    const float16x8_t vhhi = vdupq_n_f16((float16_t)hhi);
+    int i = 0;
+    for (; i + 16 <= nin; i += 16) {
+        const int8x16_t s8 = vld1q_s8(sc->fm + i);
+        float16x8_t f0 = vmulq_f16(vhsg, vcvtq_f16_s16(vmovl_s8(vget_low_s8(s8))));
+        float16x8_t f1 = vmulq_f16(vhsg, vcvtq_f16_s16(vmovl_high_s8(s8)));
+        f0 = vminq_f16(vmaxq_f16(f0, vhlo), vhhi);
+        f1 = vminq_f16(vmaxq_f16(f1, vhlo), vhhi);
+        vst1q_f16((float16_t *)x + i, f0);
+        vst1q_f16((float16_t *)x + i + 8, f1);
+    }
+    for (; i < nin; i++) {
         _Float16 t = hsg * (_Float16)sc->fm[i];
         x[i] = t < hlo ? hlo : (t > hhi ? hhi : t);
     }
@@ -116,14 +132,16 @@ static void load_px_f16(const cvbs_t *d, int nin, float lo, float hi, float sg,
         float16x8_t r = vpaddq_f16(vpaddq_f16(vpaddq_f16(t[0], t[1]), vpaddq_f16(t[2], t[3])),
                                    vpaddq_f16(vpaddq_f16(t[4], t[5]), vpaddq_f16(t[6], t[7])));
         if (half_px) vst1q_f16((float16_t *)half_px + j, r);
-        vst1q_f32(px + j, vcvt_f32_f16(vget_low_f16(r)));
-        vst1q_f32(px + j + 4, vcvt_high_f32_f16(r));
+        if (need_px_all || j < PXO) {
+            vst1q_f32(px + j, vcvt_f32_f16(vget_low_f16(r)));
+            vst1q_f32(px + j + 4, vcvt_high_f32_f16(r));
+        }
     }
     for (; j < PX_N; j++, P += Q) {
         const float16_t *h = tab + ((P >> 26) & (SP - 1)) * ST, *xx = xs + (P >> 32) - 3;
         float acc = 0.0f;
         for (int k = 0; k < ST; k++) acc += (float)h[k] * (float)xx[k];
-        px[j] = acc;
+        if (need_px_all || j < PXO) px[j] = acc;
         if (half_px) half_px[j] = (_Float16)acc;
     }
 }
@@ -266,8 +284,8 @@ void cvbs_line_load(cvbs_t *d, const cvbs_view_t *v, int64_t lam, cvbs_scr_t *sc
     const uint64_t mask = v->mask, rs = (uint64_t)i0 & mask;
     int n1 = (int)(mask + 1 - rs) < nin ? (int)(mask + 1 - rs) : nin;     /* split at the ring wrap */
     const int8_t *b1 = (const int8_t *)v->buf + rs, *b2 = (const int8_t *)v->buf;
-    for (int i = 0; i < n1; ++i) sc->fm[i] = b1[i];
-    for (int i = n1; i < nin; ++i) sc->fm[i] = b2[i - n1];
+    m_copy8(sc->fm, b1, (uint32_t)n1);
+    if (n1 < nin) m_copy8(sc->fm + n1, b2, (uint32_t)(nin - n1));
     a->nclk = repair_phase(sc->fm, nin, (int)span);
     /* A missing sync alone never hides picture. Detect digital silence
      * or near-random full-scale noise across the entire active line. */
@@ -288,7 +306,7 @@ void cvbs_line_load(cvbs_t *d, const cvbs_view_t *v, int64_t lam, cvbs_scr_t *sc
     a->nin = nin;
 #if defined(__aarch64__)
     if (d->cfg.fp16)
-        load_px_f16(d, nin, lo, hi, sg, P, Q, sc, px, d->yuv ? a->half_px : 0);
+        load_px_f16(d, nin, lo, hi, sg, P, Q, sc, px, d->yuv ? a->half_px : 0, !d->yuv || d->cfg.despike);
     else
 #endif
     {
@@ -698,32 +716,46 @@ void cvbs_sharpen_chunk_f32(const float *y, float *Y, float thr, float k, float 
 #if defined(__aarch64__)
 #define RENDER_OUT_YUV_NEON \
         {\
-            const float32x4_t vbl = vdupq_n_f32(bl), vinv = vdupq_n_f32(inv), z = vdupq_n_f32(0.0f), one = vdupq_n_f32(1.0f);\
-            const float32x4_t c255 = vdupq_n_f32(255.0f), cy0 = vdupq_n_f32(16.5f), cc0 = vdupq_n_f32(128.5f);\
-            for (; i + 8 <= CH; i += 8) {\
-                float32x4_t yo[2], cb[2], cr[2];\
-                for (int h = 0; h < 2; h++) {\
-                    float32x4_t y = vmulq_f32(vsubq_f32(vld1q_f32(Y + i + 4 * h), vbl), vinv);\
-                    float32x4_t sat = vmulq_f32(vminq_f32(vmaxq_f32(vmulq_n_f32(vsubq_f32(vdupq_n_f32(1.04f), y), 1.0f / 0.12f), z), one),\
-                                                vminq_f32(vmaxq_f32(vmulq_n_f32(y, 1.0f / 0.05f), z), one));\
-                    float32x4_t r0 = vld1q_f32(U + i + 4 * h), i0 = vld1q_f32(V + i + 4 * h);\
-                    float32x4_t uu = vmulq_f32(vmulq_n_f32(sat, gu), vfmaq_n_f32(vmulq_n_f32(r0, rre), i0, rim));\
-                    float32x4_t vv = vmulq_f32(vmulq_n_f32(sat, gv), vfmsq_n_f32(vmulq_n_f32(i0, rre), r0, rim));\
-                    float32x4_t m2v = vfmaq_f32(vmulq_f32(uu, uu), vv, vv), cr2 = vmulq_f32(m2v, recip(vaddq_f32(m2v, vdupq_n_f32(CORE2))));\
-                    uu = vmulq_f32(uu, cr2);\
-                    vv = vmulq_f32(vv, cr2);\
-                    yo[h] = vfmaq_n_f32(vfmaq_n_f32(y, uu, K709_YU), vv, K709_YV);\
-                    cb[h] = vfmaq_n_f32(vmulq_n_f32(uu, K709_BU), vv, K709_BV);\
-                    cr[h] = vfmaq_n_f32(vmulq_n_f32(uu, K709_RU), vv, K709_RV);\
+            const float32x4_t vbl = vdupq_n_f32(bl), vinv = vdupq_n_f32(inv), z = vdupq_n_f32(0.0f);\
+            const float32x4_t c255 = vdupq_n_f32(255.0f), cy0 = vdupq_n_f32(16.5f);\
+            if (!color) {\
+                const uint32x2_t c128 = vreinterpret_u32_u8(vdup_n_u8(128));\
+                for (; i + 8 <= CH; i += 8) {\
+                    float32x4_t y0f = vmulq_f32(vsubq_f32(vld1q_f32(Y + i), vbl), vinv);\
+                    float32x4_t y1f = vmulq_f32(vsubq_f32(vld1q_f32(Y + i + 4), vbl), vinv);\
+                    uint32x4_t y0 = vcvtq_u32_f32(vminq_f32(vmaxq_f32(vfmaq_n_f32(cy0, y0f, 219.0f), z), c255));\
+                    uint32x4_t y1 = vcvtq_u32_f32(vminq_f32(vmaxq_f32(vfmaq_n_f32(cy0, y1f, 219.0f), z), c255));\
+                    vst1_u8(oy + i, vmovn_u16(vcombine_u16(vmovn_u32(y0), vmovn_u32(y1))));\
+                    vst1_lane_u32((uint32_t *)(ocb + i / 2), c128, 0);\
+                    vst1_lane_u32((uint32_t *)(ocr + i / 2), c128, 0);\
                 }\
-                uint32x4_t y0 = vcvtq_u32_f32(vminq_f32(vmaxq_f32(vfmaq_n_f32(cy0, yo[0], 219.0f), z), c255));\
-                uint32x4_t y1 = vcvtq_u32_f32(vminq_f32(vmaxq_f32(vfmaq_n_f32(cy0, yo[1], 219.0f), z), c255));\
-                vst1_u8(oy + i, vmovn_u16(vcombine_u16(vmovn_u32(y0), vmovn_u32(y1))));\
-                uint32x4_t b4 = vcvtq_u32_f32(vminq_f32(vmaxq_f32(vfmaq_n_f32(cc0, vpaddq_f32(cb[0], cb[1]), 112.0f), z), c255));\
-                uint32x4_t r4 = vcvtq_u32_f32(vminq_f32(vmaxq_f32(vfmaq_n_f32(cc0, vpaddq_f32(cr[0], cr[1]), 112.0f), z), c255));\
-                uint32x2_t br = vreinterpret_u32_u8(vmovn_u16(vcombine_u16(vmovn_u32(b4), vmovn_u32(r4))));\
-                vst1_lane_u32((uint32_t *)(ocb + i / 2), br, 0);\
-                vst1_lane_u32((uint32_t *)(ocr + i / 2), br, 1);\
+            } else {\
+                const float32x4_t one = vdupq_n_f32(1.0f), cc0 = vdupq_n_f32(128.5f);\
+                for (; i + 8 <= CH; i += 8) {\
+                    float32x4_t yo[2], cb[2], cr[2];\
+                    for (int h = 0; h < 2; h++) {\
+                        float32x4_t y = vmulq_f32(vsubq_f32(vld1q_f32(Y + i + 4 * h), vbl), vinv);\
+                        float32x4_t sat = vmulq_f32(vminq_f32(vmaxq_f32(vmulq_n_f32(vsubq_f32(vdupq_n_f32(1.04f), y), 1.0f / 0.12f), z), one),\
+                                                    vminq_f32(vmaxq_f32(vmulq_n_f32(y, 1.0f / 0.05f), z), one));\
+                        float32x4_t r0 = vld1q_f32(U + i + 4 * h), i0 = vld1q_f32(V + i + 4 * h);\
+                        float32x4_t uu = vmulq_f32(vmulq_n_f32(sat, gu), vfmaq_n_f32(vmulq_n_f32(r0, rre), i0, rim));\
+                        float32x4_t vv = vmulq_f32(vmulq_n_f32(sat, gv), vfmsq_n_f32(vmulq_n_f32(i0, rre), r0, rim));\
+                        float32x4_t m2v = vfmaq_f32(vmulq_f32(uu, uu), vv, vv), cr2 = vmulq_f32(m2v, recip(vaddq_f32(m2v, vdupq_n_f32(CORE2))));\
+                        uu = vmulq_f32(uu, cr2);\
+                        vv = vmulq_f32(vv, cr2);\
+                        yo[h] = vfmaq_n_f32(vfmaq_n_f32(y, uu, K709_YU), vv, K709_YV);\
+                        cb[h] = vfmaq_n_f32(vmulq_n_f32(uu, K709_BU), vv, K709_BV);\
+                        cr[h] = vfmaq_n_f32(vmulq_n_f32(uu, K709_RU), vv, K709_RV);\
+                    }\
+                    uint32x4_t y0 = vcvtq_u32_f32(vminq_f32(vmaxq_f32(vfmaq_n_f32(cy0, yo[0], 219.0f), z), c255));\
+                    uint32x4_t y1 = vcvtq_u32_f32(vminq_f32(vmaxq_f32(vfmaq_n_f32(cy0, yo[1], 219.0f), z), c255));\
+                    vst1_u8(oy + i, vmovn_u16(vcombine_u16(vmovn_u32(y0), vmovn_u32(y1))));\
+                    uint32x4_t b4 = vcvtq_u32_f32(vminq_f32(vmaxq_f32(vfmaq_n_f32(cc0, vpaddq_f32(cb[0], cb[1]), 112.0f), z), c255));\
+                    uint32x4_t r4 = vcvtq_u32_f32(vminq_f32(vmaxq_f32(vfmaq_n_f32(cc0, vpaddq_f32(cr[0], cr[1]), 112.0f), z), c255));\
+                    uint32x2_t br = vreinterpret_u32_u8(vmovn_u16(vcombine_u16(vmovn_u32(b4), vmovn_u32(r4))));\
+                    vst1_lane_u32((uint32_t *)(ocb + i / 2), br, 0);\
+                    vst1_lane_u32((uint32_t *)(ocr + i / 2), br, 1);\
+                }\
             }\
         }
 #else
@@ -785,28 +817,40 @@ void cvbs_sharpen_chunk_f32(const float *y, float *Y, float thr, float k, float 
 
 #define RENDER_OUT_YUV_NEON \
         { \
-            const float16x8_t vbl = vdupq_n_f16(bl), vinv = vdupq_n_f16(inv), z = vdupq_n_f16(0), one = vdupq_n_f16(1); \
-            const float16x8_t core = vdupq_n_f16(CORE2), c255 = vdupq_n_f16(255), cy0 = vdupq_n_f16(16.5f), cc0 = vdupq_n_f16(128.5f); \
-            const float16_t hgu = (float16_t)gu, hgv = (float16_t)gv, hre = (float16_t)rre, him = (float16_t)rim; \
-            for (; i + 8 <= CH; i += 8) { \
-                float16x8_t y = vmulq_f16(vsubq_f16(vld1q_f16((const float16_t *)(Y + i)), vbl), vinv); \
-                float16x8_t sat = vmulq_f16(vminq_f16(vmaxq_f16(vmulq_n_f16(vsubq_f16(vdupq_n_f16(1.04f), y), (float16_t)(1.0f / 0.12f)), z), one), \
-                                            vminq_f16(vmaxq_f16(vmulq_n_f16(y, (float16_t)(1.0f / 0.05f)), z), one)); \
-                float16x8_t r0 = vld1q_f16((const float16_t *)(U + i)), i0 = vld1q_f16((const float16_t *)(V + i)); \
-                float16x8_t uu = vmulq_f16(vmulq_n_f16(sat, hgu), vfmaq_n_f16(vmulq_n_f16(r0, hre), i0, him)); \
-                float16x8_t vv = vmulq_f16(vmulq_n_f16(sat, hgv), vfmsq_n_f16(vmulq_n_f16(i0, hre), r0, him)); \
-                float16x8_t m2v = vfmaq_f16(vmulq_f16(uu, uu), vv, vv), cr2 = vmulq_f16(m2v, recip16(vaddq_f16(m2v, core))); \
-                uu = vmulq_f16(uu, cr2); \
-                vv = vmulq_f16(vv, cr2); \
-                float16x8_t yo = vfmaq_n_f16(vfmaq_n_f16(y, uu, (float16_t)K709_YU), vv, (float16_t)K709_YV); \
-                float16x8_t cb = vfmaq_n_f16(vmulq_n_f16(uu, (float16_t)K709_BU), vv, (float16_t)K709_BV); \
-                float16x8_t cr = vfmaq_n_f16(vmulq_n_f16(uu, (float16_t)K709_RU), vv, (float16_t)K709_RV); \
-                uint16x8_t y8 = vcvtq_u16_f16(vminq_f16(vmaxq_f16(vfmaq_n_f16(cy0, yo, (float16_t)219), z), c255)); \
-                vst1_u8(oy + i, vmovn_u16(y8)); \
-                uint16x8_t c8 = vcvtq_u16_f16(vminq_f16(vmaxq_f16(vfmaq_n_f16(cc0, vpaddq_f16(cb, cr), (float16_t)112), z), c255)); \
-                uint32x2_t br = vreinterpret_u32_u8(vmovn_u16(c8)); \
-                vst1_lane_u32((uint32_t *)(ocb + i / 2), br, 0); \
-                vst1_lane_u32((uint32_t *)(ocr + i / 2), br, 1); \
+            const float16x8_t vbl = vdupq_n_f16(bl), vinv = vdupq_n_f16(inv), z = vdupq_n_f16(0); \
+            const float16x8_t c255 = vdupq_n_f16(255), cy0 = vdupq_n_f16(16.5f); \
+            if (!color) { \
+                const uint32x2_t c128 = vreinterpret_u32_u8(vdup_n_u8(128)); \
+                for (; i + 8 <= CH; i += 8) { \
+                    float16x8_t y = vmulq_f16(vsubq_f16(vld1q_f16((const float16_t *)(Y + i)), vbl), vinv); \
+                    uint16x8_t y8 = vcvtq_u16_f16(vminq_f16(vmaxq_f16(vfmaq_n_f16(cy0, y, (float16_t)219), z), c255)); \
+                    vst1_u8(oy + i, vmovn_u16(y8)); \
+                    vst1_lane_u32((uint32_t *)(ocb + i / 2), c128, 0); \
+                    vst1_lane_u32((uint32_t *)(ocr + i / 2), c128, 0); \
+                } \
+            } else { \
+                const float16x8_t one = vdupq_n_f16(1), core = vdupq_n_f16(CORE2), cc0 = vdupq_n_f16(128.5f); \
+                const float16_t hgu = (float16_t)gu, hgv = (float16_t)gv, hre = (float16_t)rre, him = (float16_t)rim; \
+                for (; i + 8 <= CH; i += 8) { \
+                    float16x8_t y = vmulq_f16(vsubq_f16(vld1q_f16((const float16_t *)(Y + i)), vbl), vinv); \
+                    float16x8_t sat = vmulq_f16(vminq_f16(vmaxq_f16(vmulq_n_f16(vsubq_f16(vdupq_n_f16(1.04f), y), (float16_t)(1.0f / 0.12f)), z), one), \
+                                                vminq_f16(vmaxq_f16(vmulq_n_f16(y, (float16_t)(1.0f / 0.05f)), z), one)); \
+                    float16x8_t r0 = vld1q_f16((const float16_t *)(U + i)), i0 = vld1q_f16((const float16_t *)(V + i)); \
+                    float16x8_t uu = vmulq_f16(vmulq_n_f16(sat, hgu), vfmaq_n_f16(vmulq_n_f16(r0, hre), i0, him)); \
+                    float16x8_t vv = vmulq_f16(vmulq_n_f16(sat, hgv), vfmsq_n_f16(vmulq_n_f16(i0, hre), r0, him)); \
+                    float16x8_t m2v = vfmaq_f16(vmulq_f16(uu, uu), vv, vv), cr2 = vmulq_f16(m2v, recip16(vaddq_f16(m2v, core))); \
+                    uu = vmulq_f16(uu, cr2); \
+                    vv = vmulq_f16(vv, cr2); \
+                    float16x8_t yo = vfmaq_n_f16(vfmaq_n_f16(y, uu, (float16_t)K709_YU), vv, (float16_t)K709_YV); \
+                    float16x8_t cb = vfmaq_n_f16(vmulq_n_f16(uu, (float16_t)K709_BU), vv, (float16_t)K709_BV); \
+                    float16x8_t cr = vfmaq_n_f16(vmulq_n_f16(uu, (float16_t)K709_RU), vv, (float16_t)K709_RV); \
+                    uint16x8_t y8 = vcvtq_u16_f16(vminq_f16(vmaxq_f16(vfmaq_n_f16(cy0, yo, (float16_t)219), z), c255)); \
+                    vst1_u8(oy + i, vmovn_u16(y8)); \
+                    uint16x8_t c8 = vcvtq_u16_f16(vminq_f16(vmaxq_f16(vfmaq_n_f16(cc0, vpaddq_f16(cb, cr), (float16_t)112), z), c255)); \
+                    uint32x2_t br = vreinterpret_u32_u8(vmovn_u16(c8)); \
+                    vst1_lane_u32((uint32_t *)(ocb + i / 2), br, 0); \
+                    vst1_lane_u32((uint32_t *)(ocr + i / 2), br, 1); \
+                } \
             } \
         }
 #define RYUV

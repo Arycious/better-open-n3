@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "n3_beam.h"
+#include "n3_crt.h"
 
 /* Always evaluated (side effects inside), also under -DNDEBUG. */
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "%s:%d: CHECK(%s) failed\n", __FILE__, __LINE__, #c); exit(1); } } while (0)
@@ -377,6 +378,45 @@ static void test_vsync_grid(void)
 }
 #endif
 
+static void test_crt_front_buffer(void)
+{
+    n3_crt_state c;
+    n3_crt_init(&c);
+    CHECK(!n3_crt_is_pinned(&c) && c.front_slot == -1);
+
+    /* Eligibility requires crt_want, !menu_open, picture_only, !lcd_quiet, locked */
+    CHECK(!n3_crt_eligible(0, 0, 1, 0, 1, 1));
+    CHECK(!n3_crt_eligible(1, 1, 1, 0, 1, 1));
+    CHECK(!n3_crt_eligible(1, 0, 0, 0, 1, 1));
+    CHECK(!n3_crt_eligible(1, 0, 1, 1, 1, 1));
+    CHECK(!n3_crt_eligible(1, 0, 1, 0, 0, 1));
+    CHECK(!n3_crt_eligible(1, 0, 1, 0, 1, 0));
+    CHECK(n3_crt_eligible(1, 0, 1, 0, 1, 1));
+
+    /* Pin surface 3 in colour, then switch to mono_fast (needs 1-time UV neutral clear), then stream */
+    n3_crt_latch(&c, 3, 0, 0);
+    CHECK(n3_crt_is_pinned(&c) && c.front_slot == 3 && !c.uv_neutral);
+    CHECK(n3_crt_need_uv_clear(&c, 1));
+    n3_crt_mark_uv_cleared(&c);
+    CHECK(!n3_crt_need_uv_clear(&c, 1));
+    CHECK(!n3_crt_need_uv_clear(&c, 0) && !c.uv_neutral); /* leaving mono resets uv_neutral so re-entering clears again */
+    CHECK(n3_crt_need_uv_clear(&c, 1));
+    n3_crt_mark_uv_cleared(&c);
+
+    for (uint32_t i = 0; i < 240; ++i) n3_crt_note_field(&c, i % 12);
+    CHECK(c.zero_flips == 240 && c.tail_rows_sum > 0);
+
+    /* Unpinning returns old slot so NBUFS allocation avoids colliding with still-scanning front buffer */
+    const int prev = n3_crt_unpin(&c);
+    CHECK(prev == 3 && !n3_crt_is_pinned(&c));
+    for (uint32_t seq = 0; seq < 32; ++seq) {
+        const uint32_t adj = n3_crt_avoid_pinned_seq(seq, 4, prev);
+        CHECK((int)(adj % 4u) != prev && adj >= seq && adj <= seq + 1u);
+    }
+    n3_crt_report_reset(&c);
+    CHECK(c.zero_flips == 0 && c.tail_rows_sum == 0);
+}
+
 int main(void)
 {
     test_entry();
@@ -387,6 +427,7 @@ int main(void)
     test_replace();
     test_light();
     test_hold();
+    test_crt_front_buffer();
 #ifdef __linux__
     test_vsync_grid();
 #endif

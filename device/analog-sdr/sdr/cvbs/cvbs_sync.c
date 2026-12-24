@@ -2,6 +2,9 @@
 /* cvbs_sync.c - stream access, H edges + levels, line grid, V-sync/parity, acquisition. */
 #include "cvbs_int.h"
 #include "cvbs_math.h"
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 /* ---------------------------------------------------------------- stream view */
 
@@ -199,6 +202,29 @@ static int sync_edge(const cvbs_t *d, const float *x, int n, double c, double wi
     return sh > 0.55f * d->sync_h && sh < 1.6f * d->sync_h && m_fabsf(*blank - d->blank - (level - d->tip)) < 0.6f * d->sync_h;
 }
 
+/* Convert n contiguous int8 ring samples to float with polarity inversion; bit-identical to cvbs_vget. */
+static inline void load_s8_f32(float *dst, const int8_t *src, int n, int invert)
+{
+    int i = 0;
+#if defined(__aarch64__)
+    for (; i + 16 <= n; i += 16) {
+        const int8x16_t s8 = vld1q_s8(src + i);
+        int16x8_t lo = vmovl_s8(vget_low_s8(s8));
+        int16x8_t hi = vmovl_s8(vget_high_s8(s8));
+        if (invert) { lo = vnegq_s16(lo); hi = vnegq_s16(hi); }
+        vst1q_f32(dst + i,      vcvtq_f32_s32(vmovl_s16(vget_low_s16(lo))));
+        vst1q_f32(dst + i + 4,  vcvtq_f32_s32(vmovl_high_s16(lo)));
+        vst1q_f32(dst + i + 8,  vcvtq_f32_s32(vmovl_s16(vget_low_s16(hi))));
+        vst1q_f32(dst + i + 12, vcvtq_f32_s32(vmovl_high_s16(hi)));
+    }
+#endif
+    if (invert) {
+        for (; i < n; i++) dst[i] = (float)(-(int)src[i]);
+    } else {
+        for (; i < n; i++) dst[i] = (float)(int)src[i];
+    }
+}
+
 /* The H edge of the line predicted at `pred`. A sudden change of light moves all levels of an AC-coupled transmitter by
  * more than half a sync pulse, faster than they are tracked: then look again at the level of this line's own tip and
  * return 2. Noise passes that test in one line of five: the caller needs neighbours that agree. */
@@ -210,7 +236,10 @@ int cvbs_measure(const cvbs_t *d, const cvbs_view_t *v, double pred, double win,
     const int n = (int)(2.0 * win + 9.0 * spu) + 6;
     if (n > LRAW) return 0;
     if (s0 < 0 || !avail(v, (double)s0, (double)(s0 + n)) || cvbs_in_hole(v, (double)s0, (double)(s0 + n))) return 0;
-    for (int i = 0; i < n; i++) x[i] = cvbs_vget(d, v, (uint64_t)(s0 + i));
+    const uint64_t mask = v->mask, rs = (uint64_t)s0 & mask;
+    const int n1 = (int)(mask + 1 - rs) < n ? (int)(mask + 1 - rs) : n;
+    load_s8_f32(x, (const int8_t *)v->buf + rs, n1, d->cfg.invert);
+    if (n1 < n) load_s8_f32(x + n1, (const int8_t *)v->buf, n - n1, d->cfg.invert);
     const double c = pred - (double)s0;
     int ok = sync_edge(d, x, n, c, win, d->tip, edge, tip, blank);
     if (!ok) {

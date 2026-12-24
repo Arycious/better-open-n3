@@ -510,7 +510,7 @@ static void n3_osd_parse_conf(n3_osd_config *c, const char *text)
             c->field_osd = atoi(v) ? 1 : 0;
         } else if (!strcmp(k, "analog_boost")) {
             int ab = atoi(v);
-            if (ab >= 0 && ab <= 3) c->analog_boost = ab;
+            if (ab >= 0 && ab <= 4) c->analog_boost = ab;
         } else if (!strcmp(k, "osd_v") || !strcmp(k, "preset")) {
             saw_osd_key = 1;
         } else if (!strcmp(k, "box_mode")) {
