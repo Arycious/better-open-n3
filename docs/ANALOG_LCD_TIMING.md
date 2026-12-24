@@ -1444,6 +1444,13 @@ A 120 fps film (23 December 2026, two antennas, strong signal) compared the phas
 of 30 s each, with moving bars and the field number drawn on three rows. No field was torn and no picture was black. A
 picture stayed one refresh too long twice before and three times now, once for 48 ms: that was a pause.
 
+**One field with poor sync (24 December 2026).** A sudden change of light can spoil the sync pulses of one field. Fewer than half of them
+on time ended Ultra's early rows for about 20 fields (0.33 s), each shown one refresh late. Now one such field that ends on time is
+accepted, and after a longer disturbance Ultra begins again by replacing the queued frame. On the goggles, with one poor field forced every
+300: 20 fields not early each time before, none in 9 events now. With a real torch (11 light changes recorded, no field with poor sync
+among them) one change still caused a pause of 12 fields, when the receiver lost two fields. Counted in 240 fps frames from the torch to the screen, two
+antennas: Standard 12 14 13 12 14 12 (53.5 ms), Ultra 10 13 11 11 12 13 12 12 (49 ms). The difference, 4.5 ms, has an error of about 5 ms.
+
 **Weak signal (23 December 2026).** Below -62 dB the HUD shows its left corner, and anything drawn turns Ultra's early rows off. Its complete
 frames then wait for the next refresh: 17 ms from the end of a field to its VSYNC, against 5 ms in Standard. In 18 minutes on the goggles 95 % of
 the fields went early at -60 dB, 80 % at -62, 54 % at -63 and 15 % at -64. So Ultra now runs as Standard when the mean signal of the last 2 s is
