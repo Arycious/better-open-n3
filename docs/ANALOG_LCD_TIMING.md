@@ -1407,8 +1407,9 @@ Recording keeps Ultra on. Neither format reads the surface on the LCD: when a fi
 the AVI recorder (two fields, 307 KB each, on the decoder's thread), and the MP4 worker copies it from the shared picture
 in its own process. With the SD busy the new field is left out of the clip, and nobody waits. In the seven N3 bench runs of
 2026-12-22 that recorded MP4 to the internal memory with Ultra on, 3982 of 4181 fields went out early and none came late;
-the smallest margin was 3.5 ms, against 3.2 ms without recording. AVI with Ultra and any recording to an SD card in this
-mode are not measured yet. The Status line is off in this mode, so the red recording mark does not show.
+the smallest margin was 3.5 ms, against 3.2 ms without recording. On 2026-12-23 an MP4 + HUD clip of 161 s to an SD
+card lost no picture in Standard or Ultra (about 20 s of it in Ultra). With the mode off the recorder runs out of CPU time and
+loses pictures, on `dev` too (issue 68). AVI with Ultra is not measured yet. The Status line is off in this mode, so the red recording mark does not show.
 
 The time from the end of a field to the next VSYNC, averaged, decides the lock: 12000 ± 400 us before the timing change
 and a new calibration outside 1000-7500 us after it. In one N3 session on 2026-12-22 that alternated with 13800 us, four
@@ -1486,7 +1487,7 @@ or 2,3,3,2). Two of the 15 went on to one antenna, both with 2,3,3,2: the two-an
 re-clock aligned the modes and returned to Quad, and Quad then failed its rate check three times. A third start
 (log not kept) also ended on one antenna. That is 3 of 8 starts with the v0.6.3 image and 0 of 8 with the previous one, which
 never drew 2,3,3,2: too few to say whether the image is the cause.
-This comes from dev and is not changed here. SD card recording remains open.
+This comes from dev and is not changed here. SD card recording with the mode off loses pictures (issue 68).
 
 A 416 s film at 240 fps of the later build showed the 440 timing changes above and no dark band in the stretches with
 test bars in Standard (8 s) and Ultra (14 s). A clip recorded in that session kept all its 305 frames.
