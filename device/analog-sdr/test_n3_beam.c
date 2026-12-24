@@ -18,7 +18,7 @@
 static uint64_t vsync_at(uint32_t n) { return T0 + n * 16683ull; }
 static uint64_t field_end(uint32_t n) { return vsync_at(n) + 11500; }
 
-static void complete(beam_state *b, uint32_t n) { beam_field(b, n, 1, field_end(n), field_end(n) + 2100); }
+static void complete(beam_state *b, uint32_t n) { beam_field(b, n, 1, 1, field_end(n), field_end(n) + 2100); }
 
 /* Field n up to the LCD; returns why it was not sent early. */
 static beam_reason step(beam_state *b, uint32_t n, uint64_t vs, int queue_free)
@@ -67,10 +67,10 @@ static void test_arrival(void)
         CHECK(beam_decide(&b, n, end - 3100, vsync_at(n), 1, &deadline) == BEAM_GO && deadline > end + 2100 + 1200);
         beam_sent(&b, n);
         beam_done(&b, end - 3100, end + 2100, end + 3300, deadline, 1);
-        beam_field(&b, n, 1, end, end + 2100);
+        beam_field(&b, n, 1, 1, end, end + 2100);
     }
     CHECK(!b.count[BEAM_LATE]);
-    beam_field(&b, n, 1, b.end + 14200, b.end + 14200 + 2100);
+    beam_field(&b, n, 1, 1, b.end + 14200, b.end + 14200 + 2100);
     CHECK(step(&b, n + 1, vsync_at(n + 1), 1) == BEAM_WAIT);
 }
 
@@ -118,8 +118,8 @@ static void test_fallback(void)
     /* A weak field, a missing one, and one that came at another time each start the clock again. */
     for (int kind = 0; kind < 3; kind++) {
         n = started(&b);
-        if (kind == 0) beam_field(&b, n, 0, field_end(n), field_end(n) + 2100);
-        if (kind == 2) beam_field(&b, n, 1, field_end(n) + 2100, field_end(n) + 4200);
+        if (kind == 0) beam_field(&b, n, 0, 1, field_end(n), field_end(n) + 2100);
+        if (kind == 2) beam_field(&b, n, 1, 1, field_end(n) + 2100, field_end(n) + 4200);
         CHECK(step(&b, n + 1, vsync_at(n + 1), 1) == BEAM_WAIT);
         CHECK(b.healthy <= 1);
     }
@@ -137,7 +137,7 @@ static void test_restart(void)
         const uint64_t end = field_end(n + 200 + k), vs = vsync_at(n + 200 + k);
         uint64_t deadline;
         if (beam_decide(&b, k, end - 3100, vs, 1, &deadline) == BEAM_GO) break;
-        beam_field(&b, k, 1, end, end + 2100);
+        beam_field(&b, k, 1, 1, end, end + 2100);
         CHECK(k < 20);
     }
     CHECK(k == 1 + BEAM_HEALTHY + BEAM_STABLE);
@@ -192,6 +192,78 @@ static void test_replace(void)
     memset(&b, 0, sizeof b);                                     /* and never to begin with */
     b.replace = 1;
     for (n = 1; n < 20; n++) CHECK(step(&b, n, vsync_at(n), 0) != BEAM_GO);
+}
+
+/* A sudden change of light: `poor` fields from number 100 on with few sync pulses on time, their ends as punctual as
+ * ever. VIDEO0 as seen on the goggles: at a VSYNC it takes the newest surface that came 1.1 ms before, and gives every
+ * older one back. Ultra's phase: a field ends 1.7 ms before a VSYNC, complete frames are pushed 1.15 ms after its end.
+ * Returns the refreshes in 2 s that showed something older than Beam shows. *lost: fields never shown. */
+static int light_step(int poor, int replace, int *lost, int *pause)
+{
+    beam_state b;
+    memset(&b, 0, sizeof b);
+    b.replace = replace;
+    uint32_t queue[8], shown = 0;   /* fields pushed and not on the LCD yet */
+    int held = 0, late = 0;
+    *lost = *pause = 0;
+    for (uint32_t n = 1; n < 220; n++) {
+        const uint64_t end = T0 + n * 16683ull, vs = end + 1700, now = end - 3100;
+        const int locked = !(n > 100 && n <= 100u + (uint32_t)poor);          /* of the field before this one */
+        const int good = !(n >= 100 && n < 100u + (uint32_t)poor);
+        uint64_t deadline;
+        int early = beam_sync(&b, locked) &&
+                    beam_decide(&b, n, now, vs - 16683, held == 0, &deadline) == BEAM_GO;
+        if (early) {
+            queue[held++] = n;
+            beam_sent(&b, n);
+            beam_done(&b, now, end + 1150, end + 1250, deadline, 1);
+        }
+        beam_field(&b, n, 1, good, end, end + 1150);
+        if (n > 40 && !early) ++*pause;
+        /* the VSYNC 1.7 ms after the end: what was pushed until 1.1 ms before it */
+        if (held) {
+            if (n > 40) *lost += (int)(queue[held - 1] - shown) - 1;
+            shown = queue[held - 1];
+            held = 0;
+        }
+        if (n > 40 && shown != n) late++;
+        if (!early && !beam_skip(&b, n)) queue[held++] = n;                    /* 0.55 ms before the VSYNC: too late for it */
+        CHECK(held < 8);
+    }
+    CHECK(!b.count[BEAM_LATE] && b.sent == 219);   /* and Beam runs again */
+    return late;
+}
+
+static void test_light(void)
+{
+    int lost, pause;
+    CHECK(light_step(0, 1, &lost, &pause) == 0 && !lost && !pause);
+    CHECK(light_step(1, 1, &lost, &pause) == 0 && !lost && !pause);            /* was 20 fields, 0.33 s */
+    const int three = light_step(3, 1, &lost, &pause);
+    printf("light step, 3 poor fields: %d refreshes late, %d fields paused, %d not shown\n", three, pause, lost);
+    CHECK(three <= 15 && lost == 1);
+    const int without = light_step(3, 0, &lost, &pause);                       /* no_beam_replace: waits for the queue */
+    printf("  without replace: %d late, %d paused, %d not shown\n", without, pause, lost);
+    CHECK(without == three + BEAM_SKIP_FIRST && lost == 1);
+
+    /* Two poor fields in a row end Beam, and so does one before it has settled. */
+    beam_state b;
+    uint32_t n = started(&b);
+    beam_field(&b, n, 1, 0, field_end(n), field_end(n) + 2100);
+    CHECK(b.healthy == BEAM_HEALTHY && beam_sync(&b, 0));
+    beam_field(&b, n + 1, 1, 0, field_end(n + 1), field_end(n + 1) + 2100);
+    CHECK(!b.healthy && !beam_sync(&b, 0) && step(&b, n + 2, vsync_at(n + 2), 1) == BEAM_WAIT);
+    /* A poor field that also ends at another time is no field to count on. */
+    n = started(&b);
+    beam_field(&b, n, 1, 0, field_end(n) + 2100, field_end(n) + 4200);
+    CHECK(!b.healthy && !beam_sync(&b, 0));
+    /* The queue stays busy: one try, then complete frames as before. */
+    n = started(&b);
+    b.replace = 1;
+    beam_field(&b, n, 0, 1, field_end(n), field_end(n) + 2100);
+    int go = 0;
+    for (uint32_t k = n + 1; k < n + 50; k++) go += step(&b, k, vsync_at(k), 0) == BEAM_GO;
+    CHECK(go == 1);
 }
 
 /* Ultra gives way to Standard on a weak signal: 10 ms steps, returns the time at which ultra_held() became want (0: never). */
@@ -313,6 +385,7 @@ int main(void)
     test_restart();
     test_queue();
     test_replace();
+    test_light();
     test_hold();
 #ifdef __linux__
     test_vsync_grid();

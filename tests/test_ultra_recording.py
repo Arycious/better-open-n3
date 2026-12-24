@@ -227,7 +227,8 @@ LOCKED
 static struct { struct { int page; } menu; int scanning; } ic;
 static struct { int cap; } g_dl;
 static struct { int surf; } g_rc;
-static struct { uint32_t decided; } beam;
+static struct { uint32_t decided; int poor; } beam;
+#define beam_sync(b, locked) ((locked) || (b)->poor)   /* n3_beam.h: test_n3_beam.c */
 static struct { int areas; } ui;
 static int beam_on, picture_only, ready, avi_active;
 static uint64_t now_us(void) { return 1; }
@@ -247,7 +248,8 @@ int main(void)
     ui.areas = 1; drew(); CHECK(!goes_early()); ui.areas = 0; drew();   /* "Recording stopped" and other messages */
     ic.menu.page = MP_MAIN; CHECK(!goes_early()); ic.menu.page = MP_CLOSED;
     ic.scanning = 1; CHECK(!goes_early()); ic.scanning = 0;
-    mem.hsync_score = 80; CHECK(!goes_early()); mem.hsync_score = 95;
+    mem.hsync_score = 80; CHECK(!goes_early());
+    beam.poor = 1; CHECK(goes_early()); mem.mode = 2; CHECK(!goes_early()); mem.mode = 1; beam.poor = 0; mem.hsync_score = 95;
     mem.flags = 0; CHECK(!goes_early()); mem.flags = 1u << 20;   /* noise: the score alone stays at 100 */
     ready = 0; CHECK(!goes_early()); ready = 1;
     beam.decided = 7; CHECK(!goes_early()); beam.decided = 0;

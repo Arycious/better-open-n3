@@ -2338,7 +2338,7 @@ int main(int argc, char **argv)
             const uint64_t pre0 = prestage_us;
             /* Recording does not matter here: both formats copy the receiver's complete field, never this surface. */
             const int early = beam_on && picture_only && ic.menu.page == MP_CLOSED && !ic.scanning && !g_dl.cap && g_rc.surf < 0 &&
-                              video_locked(shm) && n3_lcd_beam_ready(now_us()) &&
+                              shm->mode == 1u && beam_sync(&beam, video_locked(shm)) && n3_lcd_beam_ready(now_us()) &&
                               beam.decided != __atomic_load_n(&shm->slot[__atomic_load_n(&shm->build_slot, __ATOMIC_ACQUIRE) % SHM3_NSLOTS].gen, __ATOMIC_ACQUIRE);
             if (race_replaced(shm, last_commit)) {   /* exp_race: the raced field was dropped before its commit */
                 if (pending_slot == g_rc.surf) pending_slot = next_surface(surf_seq++);
@@ -2427,7 +2427,7 @@ int main(int argc, char **argv)
 
         const int lcd_field = live_low_latency && video_locked(shm) &&
                               (sfmt & SHM3_FMT_FIELD) && sh == 240u;
-        if (beam_on) beam_field(&beam, sgen, lcd_field, sts, last_frame_us);
+        if (beam_on) beam_field(&beam, sgen, live_low_latency && (sfmt & SHM3_FMT_FIELD) && sh == 240u, video_locked(shm), sts, last_frame_us);
         const ui_view view = ui_now(&ic, shm, 0, now_us());
         /* The receiver's strip holds its own recording time; the HUD shows that already. */
         const uint32_t *strip = (shm->hud_meta & (1u << 10)) ? NULL : shm->ovl;

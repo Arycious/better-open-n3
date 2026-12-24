@@ -17,6 +17,7 @@
 #define BEAM_READY_FLOOR_US 2000u   /* end of the field until it is decoded, measured 2.1 ms */
 #define BEAM_DRAW_FLOOR_US 2200u    /* the lower rows, measured 1.2 ms, seldom 2.7 */
 #define BEAM_HOLD_US 1000000u       /* after a field that came late */
+#define BEAM_AGAIN 60u              /* fields since Beam ran in which it may begin again without waiting for the queue */
 enum { BEAM_HEALTHY = 10,           /* steady fields before the first try */
        BEAM_PAUSE = 4,              /* complete fields after a fallback, */
        BEAM_STABLE = 3,             /* the last of them good for Beam */
@@ -32,7 +33,8 @@ typedef struct {
     uint32_t decided, sent, resume, good_gen, good;
     uint32_t blocked_gen, skip_gen, blocked, need;
     int replace;                            /* see beam_decide */
-    uint32_t replaced_gen;
+    uint32_t replaced_gen, entry_gen;       /* the last field that took a late one's place; and one that did so to begin again */
+    int poor;                               /* the last field had few sync pulses on time */
     uint32_t trouble;                       /* fields that ended Beam for lack of time, or came late */
     /* since the last report */
     uint32_t fields, replaced, count[BEAM_REASONS];
@@ -46,17 +48,24 @@ static uint64_t beam_peak(uint64_t old, uint64_t seen, uint64_t floor)
     return v < floor ? floor : v;
 }
 
-/* Every complete field. steady: NTSC with a good lock; end: its last samples; seen: when it was decoded. */
-static void beam_field(beam_state *b, uint32_t gen, int steady, uint64_t end, uint64_t seen)
+/* Every complete field. steady: NTSC fields; good: its sync pulses came on time; end: its last samples; seen: when it was
+ * decoded. A sudden change of light spoils the sync of one field, seldom of three, while the fields go on ending on time
+ * (torch films of 2026-12-24). One such field does not end Beam. Two in a row do. */
+static void beam_field(beam_state *b, uint32_t gen, int steady, int good, uint64_t end, uint64_t seen)
 {
     const uint64_t step = end - b->end;
-    if (!steady || !b->end || gen != b->gen + 1u || seen < end ||
+    const int forgiven = !good && !b->poor && b->healthy >= BEAM_HEALTHY;
+    b->poor = !good;
+    if (!steady || !(good || forgiven) || !b->end || gen != b->gen + 1u || seen < end ||
         step < BEAM_PERIOD_US - BEAM_JITTER_US || step > BEAM_PERIOD_US + BEAM_JITTER_US) b->healthy = 0;
     else if (b->healthy < BEAM_HEALTHY) b->healthy++;
     b->gen = gen;
     b->end = end;
-    if (steady && seen >= end) b->ready_peak = beam_peak(b->ready_peak, seen - end, BEAM_READY_FLOOR_US);
+    if (steady && good && seen >= end) b->ready_peak = beam_peak(b->ready_peak, seen - end, BEAM_READY_FLOOR_US);
 }
+
+/* 1 if the field being decoded may go early. locked: the sync of the last complete field was good. */
+static int beam_sync(const beam_state *b, int locked) { return locked || (b->poor && b->healthy >= BEAM_HEALTHY); }
 
 /* vs: the last VSYNC, 0 if unknown. */
 static beam_reason beam_time(const beam_state *b, uint32_t gen, uint64_t now, uint64_t vs, uint64_t *deadline)
@@ -75,7 +84,8 @@ static beam_reason beam_time(const beam_state *b, uint32_t gen, uint64_t now, ui
  * replace: now and then the display takes a surface one refresh late although it came 4-6 ms early. When two
  * are ready VIDEO0 shows the newer one and gives both others back (15 of 15 times on the goggles), so this field may
  * go out early all the same and takes the late one's place: one field is never shown, and Beam goes on. If the next
- * decision finds the queue busy again it falls back. */
+ * decision finds the queue busy again it falls back. After a pause the complete frames keep the queue busy, each one
+ * refresh late, so Beam begins again in the same way: once a second at most, and only if it ran in the last second. */
 static beam_reason beam_decide(beam_state *b, uint32_t gen, uint64_t now, uint64_t vs, int queue_free, uint64_t *deadline)
 {
     const int running = b->sent && b->sent + 1u == gen;
@@ -101,7 +111,12 @@ static beam_reason beam_decide(beam_state *b, uint32_t gen, uint64_t now, uint64
         /* resume is at most BEAM_PAUSE fields away. Farther: the receiver started again and counts from 1. */
         const uint32_t pause = b->resume ? b->resume - gen : 0;
         if ((pause && pause <= BEAM_PAUSE) || b->good < BEAM_STABLE) r = BEAM_WAIT;
-        else if (!queue_free) r = BEAM_QUEUE;
+        else if (!queue_free) {
+            if (b->replace && b->sent && gen - b->sent <= BEAM_AGAIN && (!b->entry_gen || gen - b->entry_gen > BEAM_AGAIN)) {
+                b->entry_gen = b->replaced_gen = gen;
+                b->replaced++;
+            } else r = BEAM_QUEUE;
+        }
     }
     if (r == BEAM_QUEUE) b->blocked_gen = gen;
     b->count[r]++;
