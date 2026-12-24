@@ -90,6 +90,7 @@ struct cvbs {
 
     /* levels (codes, polarity applied) */
     float   tip, blank, sync_h;     /* slow averages: slicing, clip limits, telemetry */
+    float   shift_at; int shift_run; /* lines in a row at one level far from `blank`, and that level */
     float   black, black_at[NAL];   /* picture black: follows the level drift along a field, one value per line */
     float   depth, depth_f;         /* picture contrast: sync depth averaged over fields / used for this field */
     float   ae_black, ae_gain;      /* OpenGoggles 32-bin p2/p98 auto-level black offset & gain */

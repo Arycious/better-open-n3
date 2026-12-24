@@ -155,20 +155,16 @@ int cvbs_grid_resume(cvbs_t *d, float *errors, int n, int tried)
 
 /* ---------------------------------------------------------------- one H edge */
 
-/* 50 % falling sync edge nearest to `pred` within +-win, with the line's tip and back-porch medians.
- * Returns 1 if found and the levels look like a sync pulse of the tracked height. */
-int cvbs_measure(const cvbs_t *d, const cvbs_view_t *v, double pred, double win, double *edge, float *tip, float *blank,
-                 float *x)
+#ifndef SHIFT_MIN
+#define SHIFT_MIN 0.3f                 /* sync heights: smaller shifts are left to the tracked level */
+#endif
+/* 50 % falling sync edge nearest to c (+-win) in x[0..n), for a sync tip near `level`, with the line's tip and
+ * back-porch medians. Returns 1 if found and the levels look like a sync pulse of the tracked height. */
+static int sync_edge(const cvbs_t *d, const float *x, int n, double c, double win, float level, double *edge, float *tip,
+                     float *blank)
 {
     const double spu = d->spu;
-    int64_t s0 = (int64_t)m_floor(pred - win) - 2;
-    int n = (int)(2.0 * win + 9.0 * spu) + 6;
-    if (n > LRAW) return 0;
-    if (s0 < 0 || !avail(v, (double)s0, (double)(s0 + n)) || cvbs_in_hole(v, (double)s0, (double)(s0 + n))) return 0;
-    for (int i = 0; i < n; i++) x[i] = cvbs_vget(d, v, (uint64_t)(s0 + i));
-
-    const float thr = d->tip + 0.5f * d->sync_h;
-    const double c = pred - (double)s0;
+    const float thr = level + 0.5f * d->sync_h;
     const int r0 = (int)(1.2 * spu), r1 = (int)(3.4 * spu);
     int lo = (int)(c - win), hi = (int)(c + win) + 1;
     if (lo < 2) lo = 2;
@@ -198,9 +194,39 @@ int cvbs_measure(const cvbs_t *d, const cvbs_view_t *v, double pred, double win,
     for (int i = a; i < b && i < n && k < 160; i++) tmp[k++] = x[i];
     if (k < 8) return 0;
     *blank = median_f(tmp, k);
-    *edge = (double)s0 + best;
+    *edge = best;
     float sh = *blank - *tip;
-    return sh > 0.55f * d->sync_h && sh < 1.6f * d->sync_h && m_fabsf(*blank - d->blank) < 0.6f * d->sync_h;
+    return sh > 0.55f * d->sync_h && sh < 1.6f * d->sync_h && m_fabsf(*blank - d->blank - (level - d->tip)) < 0.6f * d->sync_h;
+}
+
+/* The H edge of the line predicted at `pred`. A sudden change of light moves all levels of an AC-coupled transmitter by
+ * more than half a sync pulse, faster than they are tracked: then look again at the level of this line's own tip and
+ * return 2. Noise passes that test in one line of five: the caller needs neighbours that agree. */
+int cvbs_measure(const cvbs_t *d, const cvbs_view_t *v, double pred, double win, double *edge, float *tip, float *blank,
+                 float *x)
+{
+    const double spu = d->spu;
+    const int64_t s0 = (int64_t)m_floor(pred - win) - 2;
+    const int n = (int)(2.0 * win + 9.0 * spu) + 6;
+    if (n > LRAW) return 0;
+    if (s0 < 0 || !avail(v, (double)s0, (double)(s0 + n)) || cvbs_in_hole(v, (double)s0, (double)(s0 + n))) return 0;
+    for (int i = 0; i < n; i++) x[i] = cvbs_vget(d, v, (uint64_t)(s0 + i));
+    const double c = pred - (double)s0;
+    int ok = sync_edge(d, x, n, c, win, d->tip, edge, tip, blank);
+    if (!ok) {
+        const int w = (int)(3.2 * spu), last = (int)(2.0 * win + 1.5 * spu) + 2;
+        float sum = 0.0f;
+        for (int i = 0; i < w; i++) sum += x[i];
+        float low = sum;
+        for (int i = 0; i < last && i + w < n; i++) {
+            sum += x[i + w] - x[i];
+            if (sum < low) low = sum;
+        }
+        low /= (float)w;
+        if (m_fabsf(low - d->tip) > SHIFT_MIN * d->sync_h && sync_edge(d, x, n, c, win, low, edge, tip, blank)) ok = 2;
+    }
+    *edge += (double)s0;
+    return ok;
 }
 
 /* ---------------------------------------------------------------- V-sync */

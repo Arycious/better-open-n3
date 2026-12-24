@@ -131,8 +131,9 @@ surface goes to `VIDEO0` with its upper 560 rows drawn, about 3 ms before the fi
 - `[LIVE]` **A surface the display keeps one refresh too long** no longer stops Ultra: the next field goes out early and takes its
   place, so one field is not shown. It happened 5 times in 5.2 minutes, each without a pause. Why the display does it is not known.
 - `[LIVE]` **One field with poor sync**, as after a sudden change of light, is accepted if it ends on time. Before, each cost about
-  20 fields (0.33 s) one refresh late; with one forced every 300 fields, none in 9 events now. With a real torch one of 11 light changes
-  still caused a pause of 12 fields, when the receiver lost two fields.
+  20 fields (0.33 s) one refresh late; with one forced every 300 fields, none in 9 events now. Two in a row still pause Ultra for 12
+  fields: with a real torch 1 of 11 light changes did. The decoder now finds the sync at the new level: no poor field in 18 light
+  changes, about half as bright as those 11.
 - `[LIVE]` **Two fields may end up to 2 ms more or less than one period apart**, since two antennas deliver in 1 ms steps. With
   1.4 ms Ultra fell back 23 times in about a minute, with 2 ms 2 times.
 - `[LIVE]` **Phase:** the VSYNC comes about 1.5 ms after the end of the field, 1 ms earlier than in the first version. In four locks each way

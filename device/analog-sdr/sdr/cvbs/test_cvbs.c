@@ -212,6 +212,8 @@ static unsigned g_seed = 12345;
 static double (*g_cnr_at)(double);
 static double g_tilt;                    /* drift of all levels along a field (AC-coupled transmitter), +- codes */
 static double g_detune;                  /* raw steps of 60 kHz that the transmitter is above the tuning */
+/* A change of light on an AC-coupled transmitter: all levels jump by g_step codes at g_step_at s, and come back with g_step_tau */
+static double g_step, g_step_at, g_step_tau;
 static double g_gap;                     /* lines missing from the stream after 0.15 s, without a mark */
 /* one-line timing glitch (the Sparrow2 RFIC DC update landing on a line's H sync and burst): every g_glitch_every
  * lines, line n with n % g_glitch_every == 7 arrives g_glitch_dt seconds late, sync, burst and picture alike. 0 = off. */
@@ -288,6 +290,7 @@ static run_t run(const gen_t *g, long n, void (*cb)(const cvbs_t *, int, void *)
         if (g_glitch_every > 0 && (long)floor(tk * g->S->fh) % g_glitch_every == 7) tk -= g_glitch_dt;
         double code = blank + gain * level(g, tk);
         code += g_tilt * sin(2 * M_PI * g->S->fh * 2.0 / (g->S->id == CVBS_PAL ? 625 : 525) * k / g->fs);
+        if (g_step != 0.0 && tk >= g_step_at) code += g_step * exp(-(tk - g_step_at) / g_step_tau);
         if (g_cnr_at && k % 1024 == 0) sig_n = pow(10.0, -g_cnr_at(k / g->fs) / 20.0) / sqrt(2.0);
         if (sig_n > 0.0) {
             phase += M_PI * code / 127.0;
@@ -303,7 +306,7 @@ static run_t run(const gen_t *g, long n, void (*cb)(const cvbs_t *, int, void *)
         long c = lround(code);
         sig[k] = (int8_t)(c < -127 ? -127 : (c > 127 ? 127 : c));
     }
-    if (!g_cnr_at) {
+    if (!g_cnr_at && g_step == 0.0) {
         g_sig_key.S = g->S; g_sig_key.fs = g->fs; g_sig_key.cnr = g->cnr_db; g_sig_key.att = g->chroma_att;
         g_sig_key.picture = g->picture; g_sig_key.n = n; g_sig_key.seed = g_seed; g_sig_key.bars = bars;
         g_sig_key.tilt = g_tilt; g_sig_key.detune = g_detune; g_sig_key.gap = g_gap; g_sig_key.ok = 1;
@@ -1823,6 +1826,41 @@ static void test_raw_grid(int second, const char *path, int intervals)
     free(data);
 }
 
+/* No field may lose its sync when the light changes, and the picture comes back to its brightness. */
+static struct { int n, poor; double before, worst; } g_sc;
+static void step_field(const cvbs_t *d, int idx, void *ctx)
+{
+    (void)ctx;
+    if (idx < 6) return;
+    double y = 0;
+    for (int r = 40; r < 200; r += 4)
+        for (int x = 200; x < 440; x += 8) {
+            float R, G, B;
+            px(((const uint32_t *)d->fb)[r * CVBS_W + x], &R, &G, &B);
+            y += (0.3 * R + 0.59 * G + 0.11 * B) / 1200;
+        }
+    g_sc.n++;
+    g_sc.poor += d->active_h_edges * 2 < d->rows;
+    if (idx < 9) g_sc.before = y;
+    if (idx >= 12 && fabs(y - g_sc.before) > g_sc.worst) g_sc.worst = fabs(y - g_sc.before);
+}
+
+static void test_light_step(void)
+{
+    const double jump[] = { -1.4, -1.0, 1.0, 1.4 };
+    for (int i = 0; i < 4; i++) {
+        gen_t g = { &CVBS_STD_NTSC_M, 15.36e6, 20, 0.6, 0, 0 };
+        memset(&g_sc, 0, sizeof g_sc);
+        g_step = 22 * jump[i]; g_step_at = 0.205; g_step_tau = 0.1;
+        run(&g, (long)(0.33 * g.fs), step_field, 0);
+        g_step = 0.0;
+        printf("light step %+.1f sync: %d fields, %d without sync, brightness off by %.3f\n", jump[i], g_sc.n, g_sc.poor,
+               g_sc.worst);
+        CHECK(g_sc.n >= 8 && g_sc.poor == 0, "a change of light loses no field");
+        CHECK(g_sc.worst < 0.3, "the picture follows the new level");
+    }
+}
+
 int main(int argc, char **argv)
 {
     for (int i = 0; i < 2; i++) {
@@ -1968,6 +2006,7 @@ int main(int argc, char **argv)
     test_gaps();
     test_h_return();
     test_level_drift();
+    test_light_step();
     test_carrier();
     test_phase1a();
     printf(fails ? "cvbs: %d FAILED\n" : "cvbs: ALL PASS\n", fails);
