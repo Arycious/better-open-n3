@@ -20,9 +20,8 @@ typedef struct {
 } n3_lcd_req;
 _Static_assert(sizeof(n3_lcd_req) == 0x420, "N3 display timing ioctl size");
 
-/* A timing change leaves the LCD 22-28 ms without a VSYNC, and the longer that gap the more often the
- * panel goes black. The renderer's own work stretches it (38 blackouts in 450 changes on film, 6 in 450
- * with this pause), so it pauses from the request until the first VSYNC after the gap, which came at most 35 ms after the request. */
+/* The driver's change leaves the LCD 22-28 ms without a VSYNC, and the longer that gap the more often the panel goes black. The
+ * renderer's own work stretches it, so it pauses until the first VSYNC after the gap, at most 35 ms after the request. */
 #define N3_LCD_QUIET_US 36000u
 #define N3_LCD_LONG_US 20000u
 /* Each recalibration is two timing changes: a camera far off 59.94 Hz must not cause them all the time. Another
@@ -38,11 +37,9 @@ _Static_assert(sizeof(n3_lcd_req) == 0x420, "N3 display timing ioctl size");
 #define N3_LCD_BEAM_MIN 1000.0
 #define N3_LCD_BEAM_MAX 7500.0
 #define N3_LCD_BEAM_TARGET 2500.0
-/* Target and range this much earlier: 1 ms, or for the bench the us written in this file (0: as above). The upper rows
- * go out 3.4 ms before the end of the field, seldom up to 1.8 ms later than that, and a push needs 1.25 ms before the
- * VSYNC. So the VSYNC may come with the end of the field but not much before it, and 1 ms keeps the range above that.
- * Read before a lock, so it never causes a timing change. After N3_LCD_TROUBLES fields without
- * enough time in one lock the later locks of the session use the usual phase. */
+/* Target and range this much earlier: 1 ms, or for the bench the us written in this file (0: as above). A push needs 1.25 ms
+ * before the VSYNC, so the VSYNC may come with the end of the field but not much before it. Read before a lock, so it never
+ * causes a timing change. After N3_LCD_TROUBLES fields without enough time in one lock, later locks use the usual phase. */
 #define N3_LCD_EARLY_PATH "/data/local/tmp/odji/exp_beam_early"
 #define N3_LCD_BEAM_EARLIER 1000.0
 #define N3_LCD_BEAM_EARLIER_MAX 3000.0
@@ -50,10 +47,9 @@ _Static_assert(sizeof(n3_lcd_req) == 0x420, "N3 display timing ioctl size");
 /* What the change to 59.94 Hz takes off the phase: the driver's by its pause, n3_lcd_regs.h by ending the frame early. */
 #define N3_LCD_DRIVER_SHIFT 9500.0
 #define N3_LCD_REGS_SHIFT 200.0
-/* Ultra gives way to Standard on a weak signal (n3_beam.h), too weak to measure a phase for the lock: none in 45 s at
- * -70 dB. But the phase of the lock just left is known, and at 60 Hz it falls by the difference of the two rates, 1 ms a
- * second. So the lock for complete frames comes when the count says so, 13 s later. A wrong one is corrected
- * once the phase can be measured. */
+/* Ultra gives way to Standard on a weak signal (n3_beam.h), too weak to measure a phase for the lock. But the phase of the lock
+ * just left is known, and at 60 Hz it falls by 1 ms a second: the lock for complete frames comes when the count says so. A
+ * wrong one is corrected once the phase can be measured. */
 #define N3_LCD_COUNT_AGE_US 120000000u /* how old the last measured phase may be: the camera drifts 0.4 ms a minute */
 #define N3_LCD_COUNT_NEAR 100.0
 #define N3_LCD_FITS_US 9000000u /* only samples of the new camera by then */
@@ -111,9 +107,7 @@ static int n3_lcd_vsync(void *dev, void *event, void *user)
 }
 
 /* The display driver does a timing change in two threads of its own (SCHED_RR 1), and the receiver's decoder (FIFO 30
- * and 38) keeps them waiting. So for the time of the change they go above it and the decoder leaves the real-time class.
- * Gaps over 24.5 ms in 198 changes each, renderer paused: 24, with either part alone 9 and 4, with both 2 (24.54 ms at
- * most). */
+ * and 38) keeps them waiting. So for the time of the change they go above it and the decoder leaves the real-time class. */
 #define N3_LCD_DRIVER_FIFO 46 /* the receiver's USB reader has 45 */
 static struct { pid_t tid; int policy; struct sched_param param; } n3_lcd_driver[2];
 static ssize_t n3_lcd_proc_read(int tid, const char *file, char *out, size_t size)
@@ -155,9 +149,8 @@ static void n3_lcd_find_driver(void)
     }
     closedir(proc);
 }
-/* The receiver's decoder threads (FIFO 30 and 38; its USB reader has 45). The search takes tens of milliseconds, so it
- * comes before the change. At every change: the receiver may have started again. Opened from the goggles' own menu the
- * receiver is /vendor/odji_s2_sdr_daemon, of which the kernel keeps 15 letters. */
+/* The receiver's decoder threads. The search takes tens of milliseconds, so it comes before the change, and at every change:
+ * the receiver may have started again. The kernel keeps 15 letters of /vendor/odji_s2_sdr_daemon, the goggles' own copy. */
 static pid_t n3_lcd_decoder[8];
 static int n3_lcd_is_receiver(const char *stat)
 {

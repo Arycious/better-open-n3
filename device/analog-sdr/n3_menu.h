@@ -22,9 +22,9 @@ typedef enum { ACT_NONE, ACT_TUNE, ACT_SCAN, ACT_LEAVE, ACT_RECORD, ACT_SET,
 /* Antenna setting, in the order the menu steps through. DUAL combines ANT2+ANT3; QUAD combines all 4 chains and
  * is the default. The receiver runs QUAD as DUAL with radio hooks that lack 4-antenna support, and on one antenna
  * at 20 MHz; the setting itself is kept, so 10 MHz brings QUAD back (s2_sdr_daemon_n3.c ant_in_use). */
-/* Low Latency Mode: Off, Standard, Ultra in the menu. ULTRA also sends the upper rows of a field before the lower ones are decoded (n3_beam.h). */
-enum { LOW_LATENCY_OFF, LOW_LATENCY_STANDARD, LOW_LATENCY_ULTRA, LOW_LATENCY_MODES };
 enum { ANT_AUTO, ANT_2, ANT_3, ANT_DUAL, ANT_QUAD, ANT_MODES, ANT_DEFAULT = ANT_QUAD };
+/* Low Latency Mode. Ultra also sends the upper rows of a field before the lower ones are decoded (n3_beam.h). */
+enum { LOW_LATENCY_OFF, LOW_LATENCY_STANDARD, LOW_LATENCY_ULTRA, LOW_LATENCY_MODES };
 typedef struct { menu_act_t act; menu_setting_t set; int delta, band, ch; } menu_action;
 typedef struct {
     menu_page_t page; int row, col;   /* the selected tile on the page */
@@ -236,11 +236,8 @@ static menu_action menu_back(n3_menu *m)
     return (menu_action){ ACT_NONE, SET_COUNT, 0, 0, 0 };
 }
 
-#define STATUS_IN_LOW_LATENCY 0 /* 1: Low Latency leaves the status line as the user set it */
-
 static int menu_low_latency_locked(const n3_menu *m, int kind)
 {
-    if (STATUS_IN_LOW_LATENCY && kind == SET_STATUS_LINE) return 0;
     return m->low_latency && (kind == SET_STATUS_LINE || kind == SET_DECODER ||
                               kind == SET_CHROMA_SMOOTH || kind == SET_DESPIKE);
 }

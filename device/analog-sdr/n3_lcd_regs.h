@@ -1,25 +1,19 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Changes the LCD timing without the pause that can blank the panel.
+/* Changes the LCD timing without the pause that can blank the panel (docs/ANALOG_LCD_TIMING.md, "Blackouts at a timing change").
  *
- * The driver's own timing change (ioctl 0xc4204423) turns the display controller's output off, waits 10-20 ms and turns it on
- * again. That leaves the panel about 23.5 ms without a VSYNC, and above some 24.5 ms it often goes black for about 70 ms.
+ * The driver's own change (ioctl 0xc4204423) turns the display controller's output off, waits 10-20 ms and turns it on again.
  * The controller takes a new timing only when its output is turned on, but off and on may follow each other at once: between
- * the end of the picture and the VSYNC, where the panel gets no picture anyway. The next VSYNC then comes on time.
+ * the end of the picture and the VSYNC, where the panel gets no picture anyway.
  *
  * About 1 change in 100 leaves the panel's link (a DesignWare MIPI DSI host) asking for pixels that are not there: some
- * 220,000 interrupts a second, which in the end hang the goggles. So the link's error word is read after a change and watched
- * from then on, and a failing link is reset in a later gap; if that does not help, the driver does the change.
+ * 220,000 interrupts a second, which in the end hang the goggles. Others leave one error in every frame, and the picture can
+ * jump sideways. So the link's error word is watched, and the link reset in a later gap; if that does not help, the driver
+ * does the change. The driver's interrupt for that error stays off meanwhile: it would clear the word first, or hang the goggles.
  *
- * After some changes the link is a little off instead: one error in every frame, often through later changes too,
- * until it is reset. Filmed, the whole picture then jumped sideways up to three times a second in 3 of 14 such periods, and in none of
- * the 154 others. So an error seen in several looks in a row gets the link reset as well. The driver's interrupt for that
- * error stays off while the watcher runs: it would clear the word before the watcher sees it, or hang the goggles.
+ * Never reset the link in the same gap as the change, although that prevents the failures: the panel went black at 32 of 32.
  *
- * Never reset the link in the same gap as the change, although that prevents the failures: filmed, it made the panel go
- * black at 32 of 32 changes. Off and on without it: 1 of 696, else a glitch of about one frame. The reset alone: 0 of 57.
- *
- * Measured on one N3. Used only when every word is one the driver itself writes for a known timing. All of it is lost with
- * the power; nothing is stored. Needs now_us() and usleep(). */
+ * Measured on one N3. Used only when every word is one the driver itself writes for a known timing. Nothing is stored: all of
+ * it is lost with the power. Needs now_us() and usleep(). */
 #ifndef N3_LCD_REGS_H
 #define N3_LCD_REGS_H
 #include <fcntl.h>

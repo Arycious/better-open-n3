@@ -49,8 +49,8 @@ static uint64_t beam_peak(uint64_t old, uint64_t seen, uint64_t floor)
 }
 
 /* Every complete field. steady: NTSC fields; good: its sync pulses came on time; end: its last samples; seen: when it was
- * decoded. A sudden change of light spoils the sync of one field, seldom of three, while the fields go on ending on time
- * (torch films of 2026-12-24). One such field does not end Beam. Two in a row do. */
+ * decoded. A sudden change of light spoils the sync of one field while the fields go on ending on time: one such field
+ * does not end Beam, two in a row do. */
 static void beam_field(beam_state *b, uint32_t gen, int steady, int good, uint64_t end, uint64_t seen)
 {
     const uint64_t step = end - b->end;
@@ -81,11 +81,10 @@ static beam_reason beam_time(const beam_state *b, uint32_t gen, uint64_t now, ui
 
 /* Once per field, with the rows above the cut drawn. queue_free: VIDEO0 holds only the frame on the LCD.
  *
- * replace: now and then the display takes a surface one refresh late although it came 4-6 ms early. When two
- * are ready VIDEO0 shows the newer one and gives both others back (15 of 15 times on the goggles), so this field may
- * go out early all the same and takes the late one's place: one field is never shown, and Beam goes on. If the next
- * decision finds the queue busy again it falls back. After a pause the complete frames keep the queue busy, each one
- * refresh late, so Beam begins again in the same way: once a second at most, and only if it ran in the last second. */
+ * replace: now and then the display takes a surface one refresh late. When two are ready VIDEO0 shows the newer one and
+ * gives both others back, so this field may go out early all the same and takes the late one's place. If the next decision
+ * finds the queue busy again it falls back. After a pause the complete frames keep the queue busy, each one refresh late, so
+ * Beam begins again in the same way: once a second at most, and only if it ran in the last second. */
 static beam_reason beam_decide(beam_state *b, uint32_t gen, uint64_t now, uint64_t vs, int queue_free, uint64_t *deadline)
 {
     const int running = b->sent && b->sent + 1u == gen;
@@ -168,12 +167,11 @@ static void beam_report_reset(beam_state *b)
     b->early_sum = b->margin_min = 0;
     for (int i = 0; i < BEAM_REASONS; i++) b->count[i] = 0;
 }
-/* Ultra on a weak signal. A complete frame in Ultra's LCD phase waits for the next refresh: 17 ms from the end of a field
- * to its VSYNC, 5 ms in Standard's. Below -62 dB the HUD shows its left corner, and anything drawn turns Beam off. In 18
- * minutes 80 % of the fields went early at -62 dB, 54 % at -63 and 15 % at -64: from -63 down Standard is faster. So there
- * the first loss of sync, or the mean of the last seconds, gives Standard for 30 s and until the signal has been good for
- * 3 s. The mean, because a weak signal jumps by 10 dB from one reading to the next. Each way costs two timing changes of
- * the LCD. A loss of sync with more signal than that is over in a few fields. */
+
+/* Ultra on a weak signal. A complete frame in Ultra's LCD phase waits for the next refresh, and below -62 dB the HUD shows its
+ * left corner: anything drawn turns Beam off, so there Standard is faster. The first loss of sync, or the mean of the last
+ * seconds, gives Standard for 30 s and until the signal has been good for 3 s. The mean, because a weak signal jumps by 10 dB
+ * from one reading to the next. Each way costs two timing changes of the LCD. */
 #define ULTRA_WEAK_DB (-62)
 #define ULTRA_GOOD_DB (-61)
 #define ULTRA_MEAN_US 2000000ull
