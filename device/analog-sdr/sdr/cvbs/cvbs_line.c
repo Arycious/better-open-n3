@@ -98,7 +98,7 @@ static double line_phase(const cvbs_std_t *S, int64_t lam)
 /* Clamp and interpolate the repaired line in half precision. */
 __attribute__((target("fullfp16")))
 static void load_px_f16(const cvbs_t *d, int nin, float lo, float hi, float sg,
-                        uint64_t P, uint64_t Q, cvbs_scr_t *sc, float *px)
+                        uint64_t P, uint64_t Q, cvbs_scr_t *sc, float *px, _Float16 *half_px)
 {
     _Float16 *x = (_Float16 *)sc->hraw;
     const _Float16 hlo = (_Float16)lo, hhi = (_Float16)hi, hsg = (_Float16)sg;
@@ -115,6 +115,7 @@ static void load_px_f16(const cvbs_t *d, int nin, float lo, float hi, float sg,
             t[k] = vmulq_f16(vld1q_f16(tab + ((P >> 26) & (SP - 1)) * ST), vld1q_f16(xs + (P >> 32) - 3));
         float16x8_t r = vpaddq_f16(vpaddq_f16(vpaddq_f16(t[0], t[1]), vpaddq_f16(t[2], t[3])),
                                    vpaddq_f16(vpaddq_f16(t[4], t[5]), vpaddq_f16(t[6], t[7])));
+        if (half_px) vst1q_f16((float16_t *)half_px + j, r);
         vst1q_f32(px + j, vcvt_f32_f16(vget_low_f16(r)));
         vst1q_f32(px + j + 4, vcvt_high_f32_f16(r));
     }
@@ -123,6 +124,7 @@ static void load_px_f16(const cvbs_t *d, int nin, float lo, float hi, float sg,
         float acc = 0.0f;
         for (int k = 0; k < ST; k++) acc += (float)h[k] * (float)xx[k];
         px[j] = acc;
+        if (half_px) half_px[j] = (_Float16)acc;
     }
 }
 #endif
@@ -286,7 +288,7 @@ void cvbs_line_load(cvbs_t *d, const cvbs_view_t *v, int64_t lam, cvbs_scr_t *sc
     a->nin = nin;
 #if defined(__aarch64__)
     if (d->cfg.fp16)
-        load_px_f16(d, nin, lo, hi, sg, P, Q, sc, px);
+        load_px_f16(d, nin, lo, hi, sg, P, Q, sc, px, d->yuv ? a->half_px : 0);
     else
 #endif
     {
@@ -811,6 +813,7 @@ void cvbs_sharpen_chunk_f32(const float *y, float *Y, float thr, float k, float 
 #define CF _Float16
 #define RNAME render_yuv_f16
 #define RSUF _yf16
+#define RHALF_INPUT                   /* the comb reads cvbs_aline_t.half_px */
 #define RATTR __attribute__((target("fullfp16")))
 #include "cvbs_render.inc"
 #undef CF

@@ -20,6 +20,7 @@
 #define CVBS_W      640
 #define CVBS_H_MAX  288
 #define CVBS_STRIPS 4                 /* default strips per field */
+#define CVBS_STRIPS_LOW 6             /* NTSC in Low Latency Mode: 64 64 32 32 24 24, a shorter wait after the last line */
 #define CVBS_STRIPS_MAX 8             /* cfg.n_strips range: CVBS_STRIPS .. CVBS_STRIPS_MAX */
 #define CVBS_ADJ_MAX 20               /* cfg.contrast / brightness / gamma range: -CVBS_ADJ_MAX .. +CVBS_ADJ_MAX */
 #define CVBS_SHARP_MAX 3              /* cfg.sharpness range: 0 .. CVBS_SHARP_MAX */
@@ -91,6 +92,9 @@ typedef struct {
      * byte-identical to the decoder without them (test_cvbs_quality.c checks golden hashes). */
     uint8_t  weak_adapt;       /* 1: thresholds that follow the measured picture noise (ADAPTIVE motion test, grain filter, comb match) */
     uint8_t  chroma_smooth;    /* 1: HYBRID vertical chroma average on weak colour (burst-reference gated) + noise-power coring */
+    /* Called while the last strip of a field is drawn, each time more rows are final: field rows [0, rows) are. From
+     * any slice, one call at a time, all of them before cvbs_step returns. HYBRID without chroma_smooth; 0 = off. */
+    void   (*rows_done)(int rows);
 } cvbs_cfg_t;
 #define CVBS_EXP_FLAGS 1       /* cvbs_cfg_t has weak_adapt / chroma_smooth */
 
@@ -120,6 +124,8 @@ void     cvbs_config(cvbs_t *d, const cvbs_cfg_t *cfg);
 void     cvbs_reset(cvbs_t *d);                         /* drop lock (retune, antenna, epoch restart) */
 
 int      cvbs_has_grid(const cvbs_t *d);
+int      cvbs_field_open(const cvbs_t *d);   /* strips of a field are out and it is not closed yet: a new deint, preset
+                                             or fp16 now drops it and the lock; between fields it does not */
 uint64_t cvbs_need(const cvbs_t *d);
 void     cvbs_step(cvbs_t *d, const cvbs_view_t *v, cvbs_out_t *o);
 void     cvbs_close_field(cvbs_t *d, cvbs_out_t *o);    /* deadline: conceal the rest, close now */

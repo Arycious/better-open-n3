@@ -69,6 +69,7 @@ static int fast_fault, fast_active;
 #define SYS_clock_gettime 113
 #define SYS_setpriority   140
 #define SYS_sched_setscheduler 119
+#define SYS_sched_getscheduler 120
 #define SYS_sched_setaffinity  122
 #define FUTEX_WAKE         1u
 #define FUTEX_WAIT_PRIVATE 128u
@@ -387,7 +388,9 @@ static void rt_check(n3_rt_budget *b, int prio)
     const u64 t = now_us();
     if (!n3_rt_budget_due(b, t)) return;
     const int r = n3_rt_budget_tick(b, t, thread_cpu_us());
-    if (r > 0) set_rt_fifo(prio);
+    const s64 policy = sc6(SYS_sched_getscheduler, 0, 0, 0, 0, 0, 0);
+    const int back = n3_rt_budget_lowered(b, t, policy < 0 || (policy & 0xff) == 1 /* SCHED_FIFO */);
+    if (r > 0 || back) set_rt_fifo(prio);
     if (r < 0) {
         int p = 0;
         sc6(SYS_sched_setscheduler, 0, 0u /* SCHED_OTHER */ | 0x40000000u, (u64)&p, 0, 0, 0);
@@ -1339,6 +1342,10 @@ static int g_sharpness  = 0;          /* analog.cmd set-sharpness 0..3: 0 = [1 4
 #define PATH_EXP_CHROMA_SMOOTH ODJI_DIR "/exp_chroma_smooth"
 static int g_weak_adapt    = 1;       /* analog.cmd set-weak-adapt 0|1 */
 static int g_chroma_smooth = 0;       /* analog.cmd set-chroma-smooth 0|1 */
+/* Low Latency with NTSC: the rows of the last strip go to the renderer while the strip is drawn (cfg.rows_done), so it
+ * scales them meanwhile instead of after the commit. Same bytes. Off: the file no_tail_overlap, or set-tail-overlap 0. */
+#define PATH_NO_TAIL_OVERLAP   ODJI_DIR "/no_tail_overlap"
+static volatile u32 g_tail_overlap = 1u;
 /* Bench opt-ins, read once at start (no analog.cmd command: they change thread placement or the strip grid).
  * exp_strips8: 8 decoder strips per field instead of 4 (CVBS_STRIPS). Not byte-identical to 4 strips (the H grid is
  * refitted per strip, sdr/cvbs/test_cvbs.c test_strips) and not live-benched since the parfor fix (§40.2).
@@ -1353,7 +1360,7 @@ static u32 g_dec_cpus      = N3_DEC_CPUS_DEFAULT;   /* CPU mask of the decode th
  * link reopens (pipe_epoch_fallback). */
 #define PATH_NO_PIPE_EPOCH ODJI_DIR "/no_pipe_epoch"
 static int g_pipe_epoch = 1;          /* analog.cmd set-pipe-epoch 0|1 */
-static u64 g_di_us_acc  = 0ULL;       /* decode worker only: cvbs_render_native_rows time since the last [perf] */
+static u64 g_di_us_acc  = 0ULL;       /* decode worker and its slices: cvbs_render_native_rows time since the last [perf] */
 
 static int clamp_int(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 /* Legacy renderers use ARGB. The YUV-capable renderer advertises support. */
@@ -1374,6 +1381,7 @@ static volatile int g_video_mode  = 0; /* 0 = COLOR, 1 = B/W long range (7.68 MS
 /* 0 = BOB (Fast), 1 = ELA (Sharp), 2 = WEAVE (640x480@60), 3 = ADAPTIVE (NEON motion-adaptive, N3 default:
  * no 16.7 ms WEAVE staleness on motion at a solid 60 fps, ANALOG_RESEARCH.md section 36) */
 static volatile int g_deinterlace = 3;
+static int g_low_latency;
 static int g_rf_hooked    = 0;        /* 0 = stock O4 digital, 1 = volatile analog RX hook active */
 static u32 g_nf_override  = 0;        /* optional explicit NF hex override */
 static u32 g_psd_db[256];             /* latest 256-bin FFT PSD (0..100 dB) */
@@ -1831,7 +1839,7 @@ static void native_geom(int *rows, int *frame_h, unsigned *fmt)
 }
 
 /* cvbs_render_native_rows, timed: the deinterlace (weave / adaptive / ELA / bob) and copy of finished field rows
- * into the SHM3 slot. Summed into g_di_us_acc for the [perf] line (di_us, per field). Decode worker only. */
+ * into the SHM3 slot. Summed into g_di_us_acc for the [perf] line (di_us, per field). Decode worker, or one of its slices at a time (video_tail_rows). */
 static void render_native_timed(u32 *dst, int r0, int r1)
 {
     const u64 t0 = now_us();
@@ -1865,6 +1873,18 @@ static void video_stage_rows(int field_rows_done)
         g_stage_rows = (u32)ready;
         shm3_stage(g_stage_slot, g_stage_rows);
     }
+}
+
+/* cfg.rows_done: more rows of the open field, during its last strip. On a decode thread, one call at a time; the
+ * commit, after the step, sends what is left. */
+static void video_tail_rows(int field_rows_done)
+{
+    if (!g_stage_open || g_stage_vsc != g_field_seq || !g_shm) return;
+    const int ready = cvbs_native_rows_ready(g_cv, field_rows_done);
+    if (ready <= (int)g_stage_rows || ready > (int)g_stage_total) return;
+    render_native_timed(g_shm->pixels[g_stage_slot], (int)g_stage_rows, ready);
+    g_stage_rows = (u32)ready;
+    shm3_stage(g_stage_slot, g_stage_rows);
 }
 
 /* FM-demodulated analog static over columns [x0..x1) of rows [y0..y1) (black outside). */
@@ -2077,6 +2097,7 @@ static void dvr_submit_shm_video(const void *src_pixels, u32 rows, u32 src_fmt,
     sc6(SYS_futex, (u64)&g_dvr_wr, (u64)FUTEX_WAKE_PRIVATE, 1u, 0, 0, 0);
 }
 
+static volatile u32 g_st_on_time = 0u;   /* % of sync pulses on time in the last field */
 static void render_live_video_band(u32 freq_mhz, const char *band_lbl, u32 ch_num,
                                    s32 sig_db, u32 ant_sel, u32 hsync_score,
                                    u32 seq, int cvbs_ok, const s8 *bb, u32 nbytes, u64 cap_us)
@@ -2124,7 +2145,10 @@ static void render_live_video_band(u32 freq_mhz, const char *band_lbl, u32 ch_nu
      *   bit 15    : hud_layout (0=G3 BAR, 1=SIDE MIDDLE)
      *   bits 16..17: hud_side (0=OFF, 1=RIGHT, 2=LEFT)
      *   bit 18    : field ended on natural schedule
-     *   bit 19    : bit 18 is meaningful */
+     *   bit 19    : bit 18 is meaningful
+     *   bit 21    : SHM3_FLAG_TAIL
+     *   bit 20    : sync pulses arrive on time. hsync_score only counts concealed rows, and
+     *               without a transmitter none are concealed: it stays at 100 */
     int std_ntsc = cvbs_ok ? (cvbs_stats(g_cv)->std == CVBS_NTSC) : (g_locked_ntsc ? 1 : 0);
     int left_mid  = (!g_aspect_16_9 && hud_side == 2 && hud_layout == 1) ? 1 : 0;
     int right_mid = (!g_aspect_16_9 && hud_side == 1 && hud_layout == 1) ? 1 : 0;
@@ -2140,7 +2164,9 @@ static void render_live_video_band(u32 freq_mhz, const char *band_lbl, u32 ch_nu
                  (((u32)hud_layout & 1u) << 15) |
                  (((u32)hud_side   & 3u) << 16) |
                  ((cvbs_ok && g_on_time_ref) ? (1u << 18) : 0u) |
-                 (1u << 19);
+                 (1u << 19) |
+                 (std_ntsc && __atomic_load_n(&g_low_latency, __ATOMIC_RELAXED) && __atomic_load_n(&g_tail_overlap, __ATOMIC_RELAXED) ? SHM3_FLAG_TAIL : 0u) |
+                 (__atomic_load_n(&g_st_on_time, __ATOMIC_RELAXED) >= 50u ? (1u << 20) : 0u);
     u32 dvr_clamp = (dvr_sec > 8191ULL) ? 8191u : (u32)dvr_sec;
     u32 ch_m1     = (ch_num >= 1u && ch_num <= 8u) ? (ch_num - 1u) : 0u;
     u32 hud_meta  = (g_auto_ant_idx & 3u) |
@@ -2370,7 +2396,6 @@ static volatile u32   g_bb_ch             = 5u;
 /* Live decoder numbers for analog.status (the menu's LIVE STATS and ANTENNA rows), set once per perf window. */
 static volatile u32 g_st_dec_us = 0u, g_st_conc_pct = 0u, g_st_fp16 = 0u, g_st_chain = 0u, g_st_dual_fb = 0u;
 static volatile u32 g_st_valid = 0u;
-static volatile u32 g_st_on_time = 0u;
 static volatile s32 g_st_carrier_khz = 0; /* the transmitter beside the tuned channel; means something while on_time > 0 */
 static volatile u32 g_st_freezes = 0u, g_st_freeze_max = 0u;   /* n3_freeze.h: since the daemon started */
 
@@ -3378,6 +3403,8 @@ static void load_analog_conf(u32 *band, u32 *ch, u32 *freq)
                 int v = parse_dec(vv);
                 if (v >= 0 && v <= 2) g_video_mode = (v == 1) ? 1 : 0;
             }
+        } else if (starts_with(line, "low_latency=")) {
+            __atomic_store_n(&g_low_latency, parse_dec(line + 12) != 0, __ATOMIC_RELAXED);
         } else if (starts_with(line, "deinterlace=")) {
             const char *dv = line + 12;
             if (starts_with(dv, "bob")) __atomic_store_n(&g_deinterlace, 0, __ATOMIC_RELAXED);
@@ -4029,6 +4056,18 @@ static u32 iq_chunk(u64 rd, u64 wr)
     return (u32)n;
 }
 
+/* I/Q thread: when the decoder waits for a sample inside this chunk, end the chunk right behind it, so its FM bytes
+ * are published before the rest is demodulated. The loop goes on with the rest at once: nothing is held back, and a
+ * decoder that starts to wait later is woken by the chunk already running, as without the cut. IQ_FILL_RUN covers
+ * samples the stage may hold (g_iq_hold); whole filter tiles keep the click blanker's windows where they were. */
+static u32 iq_cut_at_need(u32 n)
+{
+    const u64 need = __atomic_load_n(&g_bb_wake_target, __ATOMIC_ACQUIRE), pos = g_bb_wr;
+    if (need == ~0ULL || need <= pos) return n;
+    const u64 cut = 2u * ((need - pos + IQ_FILL_RUN + N3_IQ_TILE - 1u) / N3_IQ_TILE * N3_IQ_TILE);
+    return cut < n ? (u32)cut : n;
+}
+
 static void iq_demod_main(void)
 {
     sc6(SYS_setpriority, 0, 0, (u64)(s64)-10, 0, 0, 0);   /* if SCHED_FIFO is refused or the budget runs out */
@@ -4051,7 +4090,7 @@ static void iq_demod_main(void)
         }
         if (iq_gap_at(rd)) continue;
         if (rd != wr) {
-            const u32 n = iq_chunk(rd, wr);
+            const u32 n = iq_cut_at_need(iq_chunk(rd, wr));
             iq_ring_push(g_iq_ring + (u32)(rd & (u64)IQ_SPSC_MASK), n);
             rd += n;
             __atomic_store_n(&g_iq_rd, rd, __ATOMIC_RELEASE);
@@ -4570,28 +4609,36 @@ static int cpu_has_fp16(void)
     return cached;
 }
 
-static void demod_ensure_config(u32 vmode, int reset_demod, u32 ant_sel)
+static void demod_ensure_config(u32 vmode, int reset_demod, u32 ant_sel, int low_latency)
 {
     u32 cp_on   = __atomic_load_n(&g_cp_ready, __ATOMIC_ACQUIRE);
     u32 want_fs = (vmode == 1u) ? 7680000u : (cp_on ? 15360000u : 10240000u);
-    int deint   = __atomic_load_n(&g_deinterlace, __ATOMIC_RELAXED);
+    /* What the frame looks like changes between two fields: inside one, the decoder would lose its lock. */
+    static int deint, fp16, preset, low;
+    if (!g_cv_inited || reset_demod || !cvbs_field_open(g_cv)) {
+        low    = low_latency;
+        deint  = __atomic_load_n(&g_deinterlace, __ATOMIC_RELAXED);
+        fp16   = g_fp16_on && cpu_has_fp16();
+        preset = g_cvbs_preset;
+    }
+    low_latency = low;
     cvbs_cfg_t c;
     c.fs         = want_fs;
     c.std        = (g_std_override == 1) ? CVBS_NTSC : (g_std_override == 2) ? CVBS_PAL : CVBS_AUTO;
     c.mode       = (vmode == 1u) ? CVBS_MODE_MONO : CVBS_MODE_COLOR;
-    c.deint      = deint < 0 ? 0 : deint > 3 ? 3 : deint;
+    c.deint      = low_latency ? CVBS_DEINT_BOB : (deint < 0 ? 0 : deint > 3 ? 3 : deint);
     c.invert     = g_invert_fm;
     c.ntsc_vsign = g_ntsc_vflip ? 1 : -1;
     c.parfor     = g_par_ok ? parfor_dispatch : NULL;
     c.no_tnr     = 0;
     c.sat_pct    = g_sat_pct;
     c.auto_level = g_auto_level;
-    c.preset     = g_renderer_yuv ? g_cvbs_preset : CVBS_PRESET_QUALITY;
+    c.preset     = g_renderer_yuv ? (low_latency ? CVBS_PRESET_HYBRID : preset) : CVBS_PRESET_QUALITY;
     c.channel_filter = cp_on && __atomic_load_n(&g_bb_iq_pref, __ATOMIC_RELAXED);
-    c.fp16       = g_fp16_on && cpu_has_fp16();
+    c.fp16       = fp16;
     /* c is filled field by field (not cleared): the magic tells the decoder the tuning fields below are set. */
     c.ext_magic  = CVBS_CFG_EXT_MAGIC;
-    c.despike    = (u8)(g_despike ? 1 : 0);
+    c.despike    = !low_latency && g_despike;
     c.mono_comb  = (u8)(g_mono_comb ? 1 : 0);
     c.contrast   = (s8)clamp_int(g_contrast, -CVBS_ADJ_MAX, CVBS_ADJ_MAX);
     c.brightness = (s8)clamp_int(g_brightness, -CVBS_ADJ_MAX, CVBS_ADJ_MAX);
@@ -4599,9 +4646,10 @@ static void demod_ensure_config(u32 vmode, int reset_demod, u32 ant_sel)
     c.sharpness  = (u8)clamp_int(g_sharpness, 0, CVBS_SHARP_MAX);
     /* 4 strips; 8 only with the exp_strips8 bench file (§36 W3/W4 rejected 6 / 8 strips on dec_us ~13 ms, measured
      * while 30- and 40-row strips still ran parfor on two threads: §40.2) */
-    c.n_strips   = g_strips8 ? CVBS_STRIPS_MAX : CVBS_STRIPS;
+    c.n_strips   = g_strips8 ? CVBS_STRIPS_MAX : low_latency && g_locked_ntsc ? CVBS_STRIPS_LOW : CVBS_STRIPS;
     c.weak_adapt    = (u8)(g_weak_adapt ? 1 : 0);
-    c.chroma_smooth = (u8)(g_chroma_smooth ? 1 : 0);
+    c.chroma_smooth = !low_latency && g_chroma_smooth;
+    c.rows_done     = low_latency && g_locked_ntsc && __atomic_load_n(&g_tail_overlap, __ATOMIC_RELAXED) ? video_tail_rows : NULL;
     if (reset_demod || !g_cv_inited || g_cv_fs != want_fs) {
         cvbs_init(g_cv, &c);
         g_cv_inited = 1;
@@ -4753,6 +4801,7 @@ static void demod_worker_main(void)
         if (do_reset) seen_reset_epoch = cur_reset_ep;
         (void)cur_chain;
 
+        int low_latency = __atomic_load_n(&g_low_latency, __ATOMIC_RELAXED);
         if (cur_epoch != seen_epoch || cur_vmode != last_vmode || do_reset) {
             /* new stream epoch (retune, antenna, mode): positions before it are another signal */
             seen_epoch = cur_epoch;
@@ -4764,11 +4813,11 @@ static void demod_worker_main(void)
             n3_freeze_restart(&fz);
             mset(&video_lock, 0, sizeof video_lock);
             __atomic_store_n(&g_st_on_time, 0u, __ATOMIC_RELAXED);
-            demod_ensure_config(cur_vmode, do_reset, cur_ant);
+            demod_ensure_config(cur_vmode, do_reset, cur_ant, low_latency);
             cvbs_reset(g_cv);
             conc_seen = cvbs_stats(g_cv)->rows_concealed;
         } else {
-            demod_ensure_config(cur_vmode, 0, cur_ant);
+            demod_ensure_config(cur_vmode, 0, cur_ant, low_latency);
         }
 
         int late = 0;
@@ -5362,6 +5411,8 @@ int c_main(int argc, char **argv)
     if (g_chroma_smooth) out_str("[sdr] " PATH_EXP_CHROMA_SMOOTH ": vertical chroma smoothing and coring on\n");
     /* Bench opt-ins (before the decode threads start: they read g_dec_cpus once). */
     g_strips8 = path_exists(PATH_EXP_STRIPS8) ? 1 : 0;
+    g_tail_overlap = path_exists(PATH_NO_TAIL_OVERLAP) ? 0u : 1u;
+    if (!g_tail_overlap) out_str("[sdr] " PATH_NO_TAIL_OVERLAP ": last strip sent whole\n");
     g_dec_cpus = path_exists(PATH_EXP_DEC_CORES12) ? N3_DEC_CPUS_CORES12 : N3_DEC_CPUS_DEFAULT;
     if (g_strips8) out_str("[sdr] " PATH_EXP_STRIPS8 ": 8 decoder strips per field\n");
     if (g_dec_cpus != N3_DEC_CPUS_DEFAULT) out_str("[sdr] " PATH_EXP_DEC_CORES12 ": decode threads on Cores 1-2, parfor in two\n");
@@ -5892,6 +5943,8 @@ int c_main(int argc, char **argv)
                                 s32 vm = parse_dec(vv);
                                 if (vm >= 0 && vm <= 2) g_video_mode = (vm == 1) ? 1 : 0;   /* 2 = v9 RAW CLR */
                             }
+                        } else if (starts_with(line, "set-low-latency ")) {
+                            __atomic_store_n(&g_low_latency, parse_dec(line + 16) != 0, __ATOMIC_RELAXED);
                         } else if (starts_with(line, "set-deinterlace ")) {
                             const char *dv = line + 16;
                             if (starts_with(dv, "bob")) __atomic_store_n(&g_deinterlace, 0, __ATOMIC_RELAXED);
@@ -5923,6 +5976,8 @@ int c_main(int argc, char **argv)
                             g_dcfit = (parse_dec(line + 10) != 0) ? 1u : 0u;   /* next stream request */
                         } else if (starts_with(line, "set-bw5-v2 ")) {
                             g_bw5_v2 = (parse_dec(line + 11) != 0) ? 1u : 0u;  /* next stream request, 20 MHz only */
+                        } else if (starts_with(line, "set-tail-overlap ")) {
+                            __atomic_store_n(&g_tail_overlap, parse_dec(line + 17) != 0 ? 1u : 0u, __ATOMIC_RELAXED);
                         } else if (starts_with(line, "set-pa-prearm ")) {
                             g_pa_prearm = (parse_dec(line + 14) != 0) ? 1u : 0u;  /* next first tune, DUAL 10 MHz only */
                         } else if (starts_with(line, "set-ntsc-vflip ")) {
@@ -6106,7 +6161,10 @@ int c_main(int argc, char **argv)
             u32 asel;
             /* once a tune, before the first QUAD (FM_FLG_IQ_OUT) request: chains in different path modes -> DUAL */
             if (!g_quad_pa_checked && ant_in_use(cur_ant) == ANT_QUAD) quad_path_mode_check(fd);
-            const u32 sel_ant = ant_in_use(cur_ant);
+            /* Low Latency Mode has no QUAD (decoding takes 3 ms more): DUAL while it is on. Only this request changes: the
+             * radio keeps the 4 chains the setting asked for, so neither way needs a retune. */
+            const u32 run_ant = ant_in_use(cur_ant);
+            const u32 sel_ant = run_ant == ANT_QUAD && __atomic_load_n(&g_low_latency, __ATOMIC_RELAXED) ? ANT_DUAL : run_ant;
             if (sel_ant >= 1u && sel_ant <= 4u) {
                 asel = sel_ant - 1u; /* 1=ANT2(0), 2=ANT3(1), 3=RX0(2), 4=RX1(3) */
             } else if (sel_ant == ANT_QUAD) {

@@ -227,8 +227,8 @@ def test_bench_flags_are_opt_in_and_read_before_the_threads_start() -> None:
     a = main.index("g_strips8 = path_exists(PATH_EXP_STRIPS8) ? 1 : 0;")
     b = main.index("g_dec_cpus = path_exists(PATH_EXP_DEC_CORES12) ? N3_DEC_CPUS_CORES12 : N3_DEC_CPUS_DEFAULT;")
     assert max(a, b) < main.index("spawn_worker_thread(par_helper_0") < main.index("spawn_worker_thread(demod_worker_main")
-    cfg = _func(DAEMON, "static void demod_ensure_config(u32 vmode, int reset_demod, u32 ant_sel)")
-    assert "c.n_strips   = g_strips8 ? CVBS_STRIPS_MAX : CVBS_STRIPS;" in cfg
+    cfg = _func(DAEMON, "static void demod_ensure_config(u32 vmode, int reset_demod, u32 ant_sel, int low_latency)")
+    assert "c.n_strips   = g_strips8 ? CVBS_STRIPS_MAX : low_latency && g_locked_ntsc ? CVBS_STRIPS_LOW : CVBS_STRIPS;" in cfg
     # no analog.cmd command for either: thread placement and the strip grid are fixed for a daemon run
     assert '"set-strips' not in DAEMON and '"set-dec-cores' not in DAEMON
 
@@ -250,10 +250,10 @@ def test_prestage_par_is_opt_in_and_shares_the_finish_split() -> None:
     assert "#define PRESTAGE_PAR_CHUNK (3 * PRESTAGE_CHUNK)" in DISP
     stage = _func(DISP, "static uint64_t try_prestage_yuv(")
     assert "const int chunk = g_prestage_par && parallel_count == 2 ? PRESTAGE_PAR_CHUNK : PRESTAGE_CHUNK;" in stage
-    assert "render_yuv_split(g, par, shm->pixels[b], (int)(2u * sl->stride), dst, y, y1, NULL, NULL);" in stage
+    assert "render_yuv_split(g, par, shm->pixels[b], (int)(2u * sl->stride), dst, y, y1, NULL, NULL, 0);" in stage
     assert "!= commit0) break;" in stage   # still looks at commit_seq after every chunk
     finish = _func(DISP, "static void render_yuv_finish(")
-    assert "render_yuv_split(g, par, src, pitch, dst, y_from, DISP_H, ov_fn, overlay);" in finish
+    assert "render_yuv_split(g, par, src, pitch, dst, y_from, DISP_H, ov_fn, overlay, share);" in finish
     assert "pthread_cond_signal" not in finish   # one split routine for both callers
     split = _between(DISP, "/* Output rows [y0, y1) of the YUV picture", "\n}\n")
     # the thresholds and cut points that test_n3_scale_yuv.c (render_split_like_disp) mirrors

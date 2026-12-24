@@ -276,6 +276,9 @@ def test_display_thread_never_scans_opens_or_spawns() -> None:
     bare_browse = re.compile(r"(?<!\w)browse\(\)")
     assert not bare_browse.search(menu) and "dvr_browse()" in menu and "svc_busy()" in menu
     assert "posix_spawn" not in disp
+    # The low-battery beep starts a process too: only on the HUD reader's background thread.
+    reader = _function(disp, "ui_reader_main")
+    assert disp.count("buzzer_step(") == reader.count("buzzer_step(") == 1 and "background_thread();" in reader
     for name in ("start_replay", "record_control", "dvr_poll", "dvr_collect"):
         body = _function(dvr, name)
         for blocking in ("posix_spawn", "opendir", "replay_open(", "h264_open"):

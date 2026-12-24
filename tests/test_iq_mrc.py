@@ -38,7 +38,7 @@ def _run(tmp_path: Path, code: str) -> str:
     src, exe = tmp_path / "t.c", tmp_path / "t.exe"
     src.write_text(code, encoding="utf-8")
     subprocess.run([gcc, "-std=gnu11", "-O2", "-Wall", "-Wextra", "-Wno-unused-function", "-Werror",
-                    "-I", ROOT / "sdr", src, "-o", exe], check=True, timeout=90)
+                    "-I", ROOT / "sdr", src, "-lm", "-o", exe], check=True, timeout=90)
     return subprocess.run([exe], check=True, timeout=60, capture_output=True, text=True).stdout
 
 
@@ -631,7 +631,7 @@ def test_quad_path_mode_check_wiring() -> None:
     # called before sel_ant is chosen, so the first request of the tune already runs as DUAL
     loop = _between(DAEMON, "            int is_probe = 0;\n            u32 asel;\n", "            if (sel_ant >= 1u && sel_ant <= 4u) {")
     assert "if (!g_quad_pa_checked && ant_in_use(cur_ant) == ANT_QUAD) quad_path_mode_check(fd);" in loop
-    assert loop.index("quad_path_mode_check(fd)") < loop.index("const u32 sel_ant = ant_in_use(cur_ant);")
+    assert loop.index("quad_path_mode_check(fd)") < loop.index("const u32 run_ant = ant_in_use(cur_ant);")
     # cleared by every tune (before the 4R request) and by set-antenna quad
     tune = _between(DAEMON, "static int n3_tune_and_clock(int fd, u32 nf)", "\n}\n")
     assert tune.index("g_quad_pa_fallback = 0;") < tune.index("const u32 ta1 =")

@@ -37,6 +37,9 @@
 #define SHM3_FMT_UI       8u    /* 640x360 UI canvas: legacy exact 3x integer path */
 #define SHM3_FMT_YUV     16u    /* 2*stride bytes per row: Y[640], Cb[320], Cr[320] */
 
+/* flags: the rows of the field's last strip are published as they are drawn (Low Latency) */
+#define SHM3_FLAG_TAIL    (1u << 21)
+
 /* present_mode / scaler_mode (menu ANALOG FPV rows) */
 #define SHM3_PRESENT_FIELD 0u   /* tear-free: flip once per complete field (default) */
 #define SHM3_PRESENT_STRIP 1u   /* lowest latency: flip after every strip, may tear */

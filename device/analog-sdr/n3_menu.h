@@ -15,7 +15,7 @@ typedef enum { SET_ASPECT, SET_SATURATION, SET_BW, SET_STANDARD, SET_STATUS_LINE
                /* picture tuning: levels neutral, the two filters on by default (MENU_*_DEFAULT) */
                SET_BRIGHTNESS, SET_CONTRAST, SET_SHARPNESS, SET_GAMMA, SET_DESPIKE, SET_MONO_COMB,
                /* Advanced: radio bandwidth for the next start, and the two weak-signal decoder filters */
-               SET_RF_BW, SET_CHROMA_SMOOTH, SET_WEAK_ADAPT,
+               SET_RF_BW, SET_CHROMA_SMOOTH, SET_WEAK_ADAPT, SET_LOW_LATENCY,
                SET_COUNT } menu_setting_t;
 typedef enum { ACT_NONE, ACT_TUNE, ACT_SCAN, ACT_LEAVE, ACT_RECORD, ACT_SET,
                ACT_CLIPS_LIST, ACT_CLIP_STEP, ACT_CLIP_PLAY } menu_act_t;
@@ -23,9 +23,12 @@ typedef enum { ACT_NONE, ACT_TUNE, ACT_SCAN, ACT_LEAVE, ACT_RECORD, ACT_SET,
  * is the default. The receiver runs QUAD as DUAL with radio hooks that lack 4-antenna support, and on one antenna
  * at 20 MHz; the setting itself is kept, so 10 MHz brings QUAD back (s2_sdr_daemon_n3.c ant_in_use). */
 enum { ANT_AUTO, ANT_2, ANT_3, ANT_DUAL, ANT_QUAD, ANT_MODES, ANT_DEFAULT = ANT_QUAD };
+/* Low Latency Mode. Ultra also sends the upper rows of a field before the lower ones are decoded (n3_beam.h). */
+enum { LOW_LATENCY_OFF, LOW_LATENCY_STANDARD, LOW_LATENCY_ULTRA, LOW_LATENCY_MODES };
 typedef struct { menu_act_t act; menu_setting_t set; int delta, band, ch; } menu_action;
 typedef struct {
     menu_page_t page; int row, col;   /* the selected tile on the page */
+    int low_latency;                  /* LOW_LATENCY_* */
     int band, ch;                     /* channel page cursor, 0-based, R F E B A */
     int cur_band, cur_ch;             /* tuned channel; cur_band -1: not in the grid */
     int stick, quick;                 /* quick: channel page opened by a joystick push; 2: moved since */
@@ -53,10 +56,10 @@ enum { TILE_CHANNEL = SET_COUNT, TILE_RECORD, TILE_FIND, TILE_CLIPS, TILE_MORE, 
 #define MENU_MAX_ROWS 5
 typedef uint8_t menu_row_t[2];
 static const menu_row_t k_page_main[] = { { TILE_CHANNEL, TILE_NONE }, { TILE_RECORD, TILE_FIND },
-                                          { SET_ASPECT, SET_SATURATION }, { SET_STATUS_LINE, TILE_CLIPS },
+                                          { SET_ASPECT, TILE_CLIPS },
                                           { TILE_MORE, TILE_LEAVE } };
 static const menu_row_t k_page_more[] = { { TILE_PICTURE, TILE_FILTERS }, { TILE_RECEIVER, SET_FORMAT },
-                                          { TILE_BACK, TILE_NONE } };
+                                          { SET_SATURATION, SET_STATUS_LINE }, { TILE_BACK, SET_LOW_LATENCY } };
 static const menu_row_t k_page_picture[] = { { SET_BRIGHTNESS, SET_CONTRAST }, { SET_SHARPNESS, SET_GAMMA },
                                              { SET_BW, SET_STANDARD }, { TILE_BACK, TILE_NONE } };
 static const menu_row_t k_page_filters[] = { { SET_DESPIKE, SET_MONO_COMB }, { SET_CHROMA_SMOOTH, SET_WEAK_ADAPT },
@@ -119,12 +122,12 @@ static menu_page_t menu_parent(menu_page_t page, int *tile)
 }
 
 /* What the bottom left corner calls the antennas the receiver runs (status ant_active=), for the
- * Antenna setting. Returns how many waves its icon has: Quad 2, Dual 1, one antenna 0. With Auto set,
- * the antenna Auto picked; anything unknown says the setting itself. */
+ * Antenna setting. Returns 2 for Quad, 1 for Dual, 0 for one antenna. With Auto set, the antenna Auto
+ * picked; anything unknown says the setting itself. */
 static int menu_ant_label(int setting, const char *active, char out[8])
 {
     static const char *const name[ANT_MODES] = { "Auto", "Ant 2", "Ant 3", "Dual", "Quad" };
-    static const int waves[ANT_MODES] = { 0, 0, 0, 1, 2 };
+    static const int kind[ANT_MODES] = { 0, 0, 0, 1, 2 };
     if (setting < 0 || setting >= ANT_MODES) setting = ANT_DEFAULT;
     int run = -1;
     if (!active) active = "";
@@ -139,7 +142,37 @@ static int menu_ant_label(int setting, const char *active, char out[8])
     }
     if (run < 0) run = setting;
     snprintf(out, 8, "%s", name[run]);
-    return waves[run];
+    return kind[run];
+}
+
+/* The antennas lit on the goggles drawing, found by covering one at a time with foil: for the pilot, Ant2 is
+ * the one on top at the right, Ant3 the one on top at the left (the numbers printed next to the patches are not
+ * these). RX0 is the patch at the left and RX1 the one at the right: likely, not certain yet. */
+enum { ANTS_2 = 1, ANTS_3 = 2, ANTS_RX0 = 4, ANTS_RX1 = 8, ANTS_ALL = 15 };
+static unsigned menu_ants(int setting, const char *active)
+{
+    static const struct { const char *active; unsigned ants; } run[] = {
+        { "QUAD4R", ANTS_ALL }, { "DUAL2+3", ANTS_2 | ANTS_3 },
+        { "ANT2", ANTS_2 }, { "ANT3", ANTS_3 }, { "RX0", ANTS_RX0 }, { "RX1", ANTS_RX1 },
+    };
+    for (unsigned i = 0; active && i < sizeof run / sizeof run[0]; i++)
+        if (!strcmp(active, run[i].active)) return run[i].ants;
+    switch (setting) {
+    case ANT_AUTO: return 0;
+    case ANT_2: return ANTS_2;
+    case ANT_3: return ANTS_3;
+    case ANT_DUAL: return ANTS_2 | ANTS_3;
+    default: return ANTS_ALL;
+    }
+}
+
+/* The antennas of the picture on screen, as status ant_active= names them, from its ant_sel and hud_meta (Auto: bits
+ * 0-1 are its chain, bit 27 says the word is filled in). "": not known. */
+static const char *menu_ant_live(uint32_t ant_sel, uint32_t hud_meta)
+{
+    static const char *const name[] = { "ANT2", "ANT3", "RX0", "RX1", "DUAL2+3", "QUAD4R" };
+    if (!ant_sel) return hud_meta & (1u << 27) ? name[hud_meta & 3u] : "";
+    return ant_sel <= sizeof name / sizeof name[0] ? name[ant_sel - 1] : "";
 }
 
 static void menu_open(n3_menu *m, menu_page_t page)
@@ -201,6 +234,19 @@ static menu_action menu_back(n3_menu *m)
         for (int c = 0; c < menu_cols(up, r); c++)
             if (menu_tile(up, r, c) == tile) { m->row = r; m->col = c; }
     return (menu_action){ ACT_NONE, SET_COUNT, 0, 0, 0 };
+}
+
+static int menu_low_latency_locked(const n3_menu *m, int kind)
+{
+    return m->low_latency && (kind == SET_STATUS_LINE || kind == SET_DECODER ||
+                              kind == SET_CHROMA_SMOOTH || kind == SET_DESPIKE);
+}
+
+/* Low Latency Mode runs Quad as Dual (s2_sdr_daemon_n3.c). The setting stays, so Quad is back when the mode ends, and OK
+ * still steps to the antennas the mode can use: only Quad itself is shown as locked. */
+static int menu_quad_locked(const n3_menu *m, int kind, const char *value)
+{
+    return m->low_latency && kind == SET_ANTENNA && value && !strcmp(value, "Quad");
 }
 
 static menu_action menu_key(n3_menu *m, menu_key_t key, uint64_t now)
@@ -269,6 +315,7 @@ static menu_action menu_key(n3_menu *m, menu_key_t key, uint64_t now)
     }
     const int kind = menu_tile(m->page, m->row, m->col);
     if (kind < SET_COUNT) {
+        if (menu_low_latency_locked(m, kind)) return a;
         a.act = ACT_SET;
         a.set = (menu_setting_t)kind;
         a.delta = 1;
