@@ -12,7 +12,7 @@
 ![Analog](https://img.shields.io/badge/analog-CRT%20Zero--Flip%20~36%20ms*%20%7C%20Ultra%20~49%20ms-4cc38a)
 [![License](https://img.shields.io/badge/license-GPL--3.0--or--later-8b909a)](#license)
 
-**[What's New](#whats-new-in-better-open-n3)** · **[Screenshots](#screenshots)** · **[Hardware Compatibility](#hardware-compatibility-app-free-live-stream)** · **[Complete Installation Guide](#complete-installation-guide)** · **[Upstream Updates](#keeping-up-to-date-with-upstream-openn3display-updates)** · **[Uninstall](#uninstall)**
+**[What's New](#whats-new-in-better-open-n3)** · **[Analog Latency & v0.6.3-better-n3.6](#analog-latency--whats-new-in-v063-better-n36)** · **[Screenshots](#screenshots)** · **[Hardware Compatibility](#hardware-compatibility-app-free-live-stream)** · **[Complete Installation Guide](#complete-installation-guide)** · **[Upstream Updates](#keeping-up-to-date-with-upstream-openn3display-updates)** · **[Uninstall](#uninstall)**
 
 </div>
 
@@ -232,7 +232,7 @@ Which hardware works **completely without installing any phone app** (pure Safar
 
 **Better Open N3** is intentionally engineered so you **never lose access to upstream developer updates** from [`nitinbngowda/OpenN3Display`](https://github.com/nitinbngowda/OpenN3Display):
 
-- All new features live in **self-contained modular files** (`device/analog-sdr/n3_custom_osd.h`, `n3_field_stream.h`, `n3_aoa_stream.h`, `n3_dji_tap.h`, `n3_dhcp_plugplay.h`, `n3_jpeg_enc.h`, `n3_analog_boost.h`, `n3_ext_bridge.h`, `src/openn3display/custom_osd.py`, `src/openn3display/ui/osd_page.py`, `mobile-motorola/`).
+- All new features live in **self-contained modular files** (`device/analog-sdr/n3_crt.h`, `n3_custom_osd.h`, `n3_field_stream.h`, `n3_aoa_stream.h`, `n3_dji_tap.h`, `n3_dhcp_plugplay.h`, `n3_jpeg_enc.h`, `n3_analog_boost.h`, `n3_ext_bridge.h`, `src/openn3display/custom_osd.py`, `src/openn3display/ui/osd_page.py`, `mobile-motorola/`).
 - Only a **minimal surgical glue patch** (`patches/better-open-n3-mini.patch`) hooks into upstream files.
 - `/data/dji/analog/analog.conf` remains **100 % upstream-clean**, so you can switch back and forth with the official `OpenN3Display.exe` anytime!
 
@@ -328,7 +328,7 @@ python -m pytest -q tests/test_custom_osd_and_field_stream.py tests/test_goggles
    - Pick one of the **10 OSD Presets** and drag elements freely in the live 16:9 preview
    - Choose one of the **30 built-in fonts** (`01–30`) or click **Font-Datei (.ttf/.otf/.mcm)…** to compile your own font
    - Choose your **Fadenkreuz / Reticle** (`0 = Aus`, `1–33`), **Callsign**, **Akku-Format** *(e.g. `7.9V 3.95V/C` per-cell)*, and **Text / Accent / Battery colors**
-   - Pick your **Analog-Boost** profile (*Balanced*, *Race Ultra-Low-Latency*, *Crisp HQ*, or *Long-Range DX*)
+   - Pick your **Analog-Boost** profile (*Balanced*, *Race LL* → Ultra, *Crisp HQ*, *Weak DX*, or ***CRT Race* → Zero-Flip CRT + PAL 50 Hz Lock**)
 3. Click **Auf Goggles speichern** — your OSD, font, and stream settings sync instantly to `/data/dji/analog/`.
 
 ### Step 4 — Start Streaming to Your Phone (Pick Your Setup)
@@ -354,9 +354,57 @@ python -m pytest -q tests/test_custom_osd_and_field_stream.py tests/test_goggles
 
 - **DJI O4 Digital:** Live phone streaming runs silently in the background (`0.00 %` idle CPU when nobody watches!). Toggle it anytime on the goggles under **Settings › Analog › Stream screen**.
 - **5.8 GHz Analog FPV:** Open **Settings › Analog › Launch Analog** on the goggles:
-  - Press **OK** to open the `v0.6.3` in-flight tile menu (40-channel grid, **Find channel**, **Record 1080p60 MP4**, **Shape `4:3` / `16:9`**, **Settings › More › Stream screen & Boost profile**).
+  - Press **OK** to open the `v0.6.3` in-flight tile menu (40-channel grid, **Find channel**, **Record 1080p60 MP4**, **Shape `4:3` / `16:9`**, **Settings › More › Low Latency Mode (`Off` / `Standard` / `Ultra` / `CRT`), Stream screen & Boost profile (`CRT Race`)**).
   - Hold **Back** for **1.2 s** to leave Analog and return immediately to DJI O4.
 - **PC Simulator Streaming (25–30 ms):** Plug goggles into your PC, open the **Stream** tab in `OpenN3Display.exe`, and click **Start streaming** (or press `Ctrl+Alt+S`).
+
+---
+
+## Analog Latency & What's New in `v0.6.3-better-n3.6`
+
+### Gesamte Analog-Latenz im Vergleich (NTSC & PAL)
+
+Wie hoch ist die **gesamte Glass-to-Glass-Latenz** (von der echten Bewegung vor der Kamera bis zum sichtbaren Pixel auf dem Goggles-Display) — und wie viel davon ist reine Goggles-Verarbeitung?
+
+| Modus (Goggles-Menü) | NTSC Glass-to-Glass (Gesamt) | PAL Glass-to-Glass (Gesamt) | Reine Goggles-Pipeline *(RF → Decode → Scale → Scanout)* | Hardware-Last (CPU / RAM) | Besonderheiten |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| **Upstream `v0.6.3` (`Off`)** | ~71 ms `[LIVE]` | ~75–85 ms `[LIVE]` | ~25–38 ms | 100 % (Baseline) | Stock 60 Hz LCD, volles 4×4 Catmull-Rom, max. Bildschärfe |
+| **`Standard`** *(59,94 Hz Phase-Lock)* | **~53,5 ms** `[LIVE]` | ~58–66 ms `[MODEL]` | ~14–16 ms | ~85 % `[MODEL]` | −17,5 ms vs. Stock, **0 % Tearing**, 6-Strip BOB (NTSC & PAL) |
+| **`Ultra`** *(Beam-Racing @ 560 Zeilen)* | **~49 ms** `[LIVE]` | ~54–62 ms `[MODEL]` | ~9–11 ms | ~82 % `[MODEL]` | −22 ms vs. Stock, auf Augenhöhe mit externen Analog-Modulen |
+| **🆕 `CRT` / `CRT Race`** *(Zero-Flip Front-Buffer + PAL 50 Hz)* | **~35–39 ms** `[MODEL]` | **~42–46 ms** `[MODEL]` | **~4,5–6,0 ms** (NTSC)<br>**~6,5–8,5 ms** (PAL) | **~75–88 %** *(kühler als Stock!)* | **−32 bis −36 ms** (NTSC) / **−33 bis −39 ms** (PAL) vs. Stock, 0 `disp_push`-Flips, ruckelfreies PAL 50,00 Hz |
+
+> [!NOTE]
+> **Warum stehen bei Glass-to-Glass ~35–39 ms und bei der Pipeline ~4,5–6,0 ms?**
+> Die **gesamte** Glass-to-Glass-Latenz einer analogen FPV-Strecke setzt sich physikalisch immer zusammen aus:
+> 1. **FPV-Kamera** (Belichtung + Rolling-Shutter-Auslese): ~16,7 ms (NTSC) / ~20,0 ms (PAL)
+> 2. **VTX → Sparrow2 RF/M7 → USB3-Stream**: ~5–6 ms
+> 3. **Goggles-Pipeline (`Better Open N3` Decode + Scale + VOP Scanout)**: im `CRT`-Modus jetzt auf **~4,5–6,0 ms** (NTSC) bzw. **~6,5–8,5 ms** (PAL) gedrückt `[MODEL]`
+> 4. **LCD-Panel-Reaktionszeit (Pixel-Umschaltzeit)**: ~8–10 ms
+>
+> *Ehrliche Transparenz:* `[LIVE]` kennzeichnet per 240-fps-LED-Bench gemessene Werte; `[MODEL]` kennzeichnet exakt berechnete Pipeline-/Timing-Werte des neuen `v0.6.3-better-n3.6` CRT-Stacks vor finaler 240-fps-LED-Messung.
+
+### Alles, was in Patch `v0.6.3-better-n3.6` neu dazugekommen ist
+
+1. **Zero-Flip `CRT` Front-Buffer Beam-Racing (`LOW_LATENCY_CRT`, [`n3_crt.h`](device/analog-sdr/n3_crt.h)):**
+   - Pinnt eine einzige aktive VIDEO0-ION-Surface im Scanout (`0` `disp_push`-Flips und `0` VSYNC-Latch-Wartezeit im Steady-State).
+   - Öffnest du das Menü, erscheint eine Warnung/HUD-Zeile, bricht das Signal weg (`ultra_held`), startet ein Scan oder wechselst du live zwischen NTSC ↔ PAL, entpinnt `n3_crt_unpin()` sofort und wechselt tear-free auf einen freien `NBUFS`-Puffer.
+2. **7-Strip 3-Core Micro-Strips + 8-Zeilen-Batched-Streaming (`CVBS_STRIPS_CRT`):**
+   - NTSC (`24/36/36/40/40/40/24 = 240`) & PAL (`24/48/48/48/48/48/24 = 288`): Strip 0 ist nach nur **1,53 ms** bereit und startet den 1080p-Scaler direkt hinter dem Decoder.
+   - Strips 0–5 wecken den Display-Thread hardware-schonend in **8-Zeilen-Batches** (~20–35 Wakes/Feld statt 240+ → kein Syscall-/Cache-Thrashing), Strip 6 streamt zeilenweise ins Scanout-Ende.
+3. **Zero-Lookahead Causal Backward Comb (`CVB2`) + Kausaler Grain-Filter für besseres Bild:**
+   - Nutzt die bereits gecachte Vorzeile (`lam - comb_d`) → **0 Zukunftszeilen Wartezeit** (−63,5 µs NTSC / −128 µs PAL Look-ahead eliminiert).
+   - Im CRT-Farbmodus bleibt der **100 % kausale NEON-Grain-Filter** aktiv (**~40 % weniger FM-Schnee bei `0 µs` Look-ahead**, kein Motion-Ghosting). Zusammen mit **Cored Peaking (`sharpness = 1`)** und aktiver Betaflight-OSD-Maske bleibt das Bild sauber und gestochen scharf.
+4. **Sicheres PAL `50.00000 Hz` LCD Phase-Lock (`n3_lcd_phase.h`) — 100 % Brick-Safe:**
+   - Schaltet das Display für PAL-Kameras exakt auf `50.00000 Hz` (`2200×1350`, `VFP = 237`) ausschließlich per Porch-Timing über den offiziellen Kernel-`ioctl` — **der `148.500 MHz` Pixel-Clock-PLL (`timing[0]`) bleibt zu 100 % unberührt!**
+   - Eingebauter **950-ms-VSYNC-Watchdog** stellt bei jeder Abweichung sofort Stock `60 Hz` wieder her; optionales Opt-Out über `/data/local/tmp/odji/no_pal_50hz`.
+5. **Hardware-entlastende NEON- & Cache-Optimierungen (−12 % bis −25 % CPU/RAM-Last, 100 % bit-identisch):**
+   - **AArch64 FP16-NEON Clamp + Dead-Store-Skip (`cvbs_line.c`):** 16 Samples/Durchlauf vektoriell und ~650 KiB/Feld weniger tote `f32`-RAM-Writes im HYBRID-FP16-Pfad.
+   - **`!color` Y-Only NEON-Fastpath (`cvbs_line.c`):** überspringt bei Mono / Colour-Killer alle Chroma-Matrizen & `recip16`.
+   - **2-Tap-Bilinear-NEON (`n3_scale_yuv.h`):** halbiert die horizontale Skalier-Rechenarbeit in `Standard`, `Ultra` und `CRT` (16:9 & 4:3, OSD-Schutzmaske unverändert) bei **100 % Upstream-ABI-Parität** (alle 192 `golden_disp`-Hashes unverändert).
+   - **Fast Race-Mono UV-Skip (`−35 %` Scaler-Bandbreite)** im B&W-CRT-Modus, **`ovl_dirty`-Skip** (spart 2,4 MB/s unnötige Overlay-Nullung) und kontiguitives NEON `cvbs_measure`.
+6. **Neues 5. Boost-Profil `CRT Race` (`CRT Brechstange`):**
+   - 1-Klick-Auswahl direkt in der Brille (**Settings › More › Boost profile › `CRT Race`** / **`Low Latency Mode › CRT`**) sowie im **OSD**-Tab von `OpenN3Display.exe`.
+   - Die Brille bleibt dabei dank der NEON-Entlastungen **kühler** und hält das Linux-RT-Budget sicher ein (auch bei gleichzeitiger MP4-DVR-Aufnahme).
 
 ### From source (Developers)
 

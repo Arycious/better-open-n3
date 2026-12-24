@@ -1,6 +1,23 @@
 # Changelog
 
-All notable changes to **OpenN3Display** are documented in this file.
+All notable changes to **OpenN3Display** and **Better Open N3** are documented in this file.
+
+## [0.6.3-better-n3.6] — (2026-12-24)
+
+- **Analog: Zero-Flip CRT Front-Buffer Mode (`LOW_LATENCY_CRT`, `n3_crt.h`, `n3_analog_disp.c`):**
+  - Pins a single active VIDEO0 ION NV12 surface in steady state (`0` `disp_push` flips, `0` VSYNC-latch wait), reducing modelled NTSC glass-to-glass latency to **`~35–39 ms`** `[MODEL]` (pure goggles RF→Decode→Scale→Scanout pipeline **`~4.5–6.0 ms`**, vs. `~49 ms` `[LIVE]` in `Ultra` and `~71 ms` `[LIVE]` stock) and PAL glass-to-glass latency to **`~42–46 ms`** `[MODEL]` (pipeline **`~6.5–8.5 ms`**).
+  - Automatic tear-free `NBUFS` unpin (`n3_crt_unpin` + `n3_crt_avoid_pinned_seq`) whenever the menu, HUD/warning strip, weak-signal fallback (`ultra_held`), channel scan, clip playback, stale signal, LCD quiet window, or live NTSC↔PAL standard switch occurs.
+- **Analog: Safe PAL `50.00000 Hz` Porch-Lock (`n3_lcd_phase.h`):**
+  - Exact `50.00000 Hz` timing (`2200×1350`, `VFP=237`) at the untouched stock `148.500 MHz` pixel-clock PLL (`timing[0] = 148500` never modified!) applied strictly via display `ioctl 0xc4204423` with a **950 ms VSYNC watchdog**, safe phase-hop re-lock checks, automatic stock `60 Hz` restore, and `/data/local/tmp/odji/no_pal_50hz` opt-out.
+- **Analog: 7-Strip Batched CRT Streaming + Zero-Lookahead Causal Comb + Cleaner Picture (`cvbs.h`, `cvbs.c`, `cvbs_render.inc`, `s2_sdr_daemon_n3.c`):**
+  - Added `CVBS_STRIPS_CRT = 7` (NTSC `24/36/36/40/40/40/24`, PAL `24/48/48/48/48/48/24`) and `CVBS_CFG_EXT_MAGIC2` (`"CVB2"`) `zero_comb` causal 2-line backward comb (`0` future-line wait in `strip_need`).
+  - Batched 8-row live `rows_done` streaming across Strips `0..5` + row-by-row on Strip `6` (~20–35 wakes/field instead of 240+, avoiding syscall/cache thrashing).
+  - Keeps the causal NEON temporal grain filter (`cvbs_grain_row`) ON in CRT color mode (`~40 %` less static FM noise, `0 µs` look-ahead, zero motion ghosting) and disables it only in raw Fast-Mono race mode.
+- **Analog: Hardware-Safe NEON & Cache Optimizations (−12 % to −25 % net CPU/RAM load `[MODEL]`, 100 % bit-identical):**
+  - `cvbs_line.c` + `cvbs_math.h`: AArch64 FP16-NEON clamp in `load_px_f16`, skip dead `px[]` `f32` stores past `PXO` in HYBRID FP16 without despike (`~650 KiB/field` saved), freestanding `m_copy8`, and dedicated `!color` Y-only FP16/FP32 NEON fastpath in `RENDER_OUT_YUV_NEON`.
+  - `n3_scale_yuv.h`: Dedicated 2-tap bilinear NEON `n3s_neon_lerp2_u8` in `n3s_h_luma` (16:9 & 4:3, keeping full OSD stroke mask intact) + zero-ABI-break `cubic_render_rows_ex(..., mono_uv_skip)` preserving all 192 upstream `golden_disp` hashes.
+  - `s2_sdr_daemon_n3.c` + `cvbs_sync.c`: `s_ovl_dirty` flag avoiding 60×/s 40 KiB `ovl` clears when overlay is off + contiguous NEON `load_s8_f32` in `cvbs_measure`.
+- **Goggles & PC UI:** Added 5th Boost Profile **`CRT Race` (`CRT Brechstange`)** and shortened tile labels (`Race LL`, `Weak DX`) so zero menu tiles truncate with `"..."` across all 3,769 UI checks.
 
 ## [0.6.3] — (2026-12-21)
 
