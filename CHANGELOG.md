@@ -2,6 +2,18 @@
 
 All notable changes to **OpenN3Display** and **Better Open N3** are documented in this file.
 
+## [0.6.3-better-n3.7] — (2026-12-25)
+
+- **DJI O4 Digital: Native On-Goggles & PC `Race Mode Boost` (`mod_n3_menu.c`, `n3_o4_race_boost.h`, `o4_race_boost_logic.h`, `o4_race_boost.py`):**
+  - **Native DJI Transmission Menu Switch:** Injects a native DJI **`Race Mode Boost`** `[OFF / ON]` switch and **`Race Boost Mode`** selector **directly underneath DJI's own `Race Mode` switch (`0x10D`)** in `Transmission` (`UavZa530` / `UavZa5305`), mirrored under `Settings → Analog → DJI O4 Digital` and on the PC `Device` tab.
+  - **100 % RAM-Only Brick-Safe Architecture:** Configuration lives strictly in `/data/local/tmp/odji/o4_race_boost.conf`, hot-switching `dji_media_server` live in `< 200 ms` with **zero process restarts**, **zero `/system` writes**, **zero pixel-clock PLL overclock (`148.500 MHz` max)**, and automatic reset to **100 % Stock DJI (`mode=0`)** on every goggles reboot.
+  - **Dual `displayVsyncCtrl` Sleep FastHook (`dl_iterate_phdr`):** Intercepts both the initial VSYNC phase-lock sleep (`0x1e8f8`, trimmed by `-2,400 µs` `[LIVE]`, `3915 → 1515 µs`, `0` extra frame drops) and DJI's per-frame pacer sleep (`0x1ec28`, `0 µs` bypass in `60 Hz` / `67 Hz` / `Brechstange`, verified `[LIVE]` across `1,044` pacer trims).
+  - **4 Selectable Boost Levels:**
+    - `1: Clean` (`~−2.4 ms` `[LIVE]`, keeps stock `50.17 Hz`, `0` judder, `0` tearing).
+    - `2: 60 Hz` (`~−4.5 ms` `[MODEL]`, promotes `50.17 Hz` → native `60.00 Hz` @ `148.5 MHz` + `0 µs` frame pacer).
+    - `2+: 67 Hz` (`~−5.5 to −6.5 ms` `[MODEL]`, stock `148.500 MHz` PLL `2026×1096 = 66.88 Hz` 3:2 harmonic via `duss_hal_display_timing_detail_set` with automatic `60.00 Hz` fallback, `0` tearing).
+    - `3: Brechstange` (`~−9 to −10.5 ms` `[MODEL]`, 64-scanline burst-aligned NV12 single-buffer tearline scanout + async `OMX` buffer recycler, verified `[LIVE]` across `779+` tearline frames with `0` drops).
+
 ## [0.6.3-better-n3.6] — (2026-12-24)
 
 - **Analog: Zero-Flip CRT Front-Buffer Mode (`LOW_LATENCY_CRT`, `n3_crt.h`, `n3_analog_disp.c`):**

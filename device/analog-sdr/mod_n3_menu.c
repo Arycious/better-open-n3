@@ -55,6 +55,18 @@
 #define ID_ANALOG_STREAM  0x40A
 #define ID_OPTIONS        0x010   /* added to a list row's id: its page of options */
 
+/* DJI O4 Race Mode Boost native goggles menu rows:
+ * Injected directly underneath DJI's own "Race Mode" switch (enum_id 0x10D) inside
+ * Transmission (UavZa530 / UavZa5305), AND mirrored inside Settings > Analog so it
+ * can also be pre-configured before powering on the O4 Air Unit.
+ * Note: IDs keep bit 0x010 == 0 so (id | ID_OPTIONS) never collides. */
+#define ID_DJI_RACE_MODE  0x10D
+#define ID_O4B_SWITCH_TX  0x421
+#define ID_O4B_PRESET_TX  0x422
+#define ID_O4B_LABEL      0x423
+#define ID_O4B_SWITCH_AN  0x424
+#define ID_O4B_PRESET_AN  0x425
+
 /* Row types, from DuThemedControlsMenuItemProvider_NewItem */
 enum { ROW_LABEL = 0x00, ROW_SWITCH = 0x02, ROW_LIST = 0x03, ROW_SUBMENU = 0x04, ROW_OPTIONS = 0x07,
        ROW_ACTION = 0x12 };
@@ -72,8 +84,11 @@ enum { ROW_LABEL = 0x00, ROW_SWITCH = 0x02, ROW_LIST = 0x03, ROW_SUBMENU = 0x04,
 #define PATH_CHOICE_CONF  "/data/dji/analog/choice.conf"
 #define PATH_ANALOG_CONF  "/data/dji/analog/analog.conf"
 #define PATH_OSD_CONF     "/data/dji/analog/osd.conf"
+#define PATH_O4B_CONF     "/data/local/tmp/odji/o4_race_boost.conf"
+#define PATH_O4B_DISABLE  "/data/local/tmp/odji/o4_race_boost.disable"
 
 #include "n3_conf.h"
+#include "o4_race_boost_logic.h"
 
 static const char k_bands[5] = { 'R', 'F', 'E', 'B', 'A' };
 static const char *k_band_labels[5] = {
@@ -97,6 +112,7 @@ typedef struct {
 typedef void *(*fn_ew_new_obj_t)(const void *vmt, void *arg);
 typedef void *(*fn_ew_str_ansi_t)(const char *s);
 typedef void *(*fn_arr_at_t)(void *arr, int idx);
+typedef void  (*fn_arr_set_t)(void *arr, int idx, void *val);
 typedef void *(*fn_add_item2_t)(void *menu, void *title, int enum_id);
 typedef void *(*fn_add_submenu_t)(void *item, void *title, const void *menu_vmt, void *page_title);
 typedef void *(*fn_submenu3_t)(void *coll, void *title, int type, void *arg);
@@ -114,6 +130,7 @@ typedef void *(*fn_item_data_t)(void *coll, int enum_id);
 static fn_ew_new_obj_t  g_ew_new_obj   = NULL;
 static fn_ew_str_ansi_t g_ew_str       = NULL;
 static fn_arr_at_t      g_arr_at       = NULL;
+static fn_arr_set_t     g_arr_set      = NULL;
 static fn_add_item2_t   g_add_item2    = NULL;
 static fn_add_submenu_t g_add_submenu  = NULL;
 static fn_submenu3_t    g_submenu3     = NULL;
@@ -142,6 +159,8 @@ static uint64_t g_ds_vmt_shape[VMT_DS_QWORDS];
 static uint64_t g_ds_vmt_rec[VMT_DS_QWORDS];
 static uint64_t g_ds_vmt_status[VMT_DS_QWORDS];
 static uint64_t g_ds_vmt_stream[VMT_DS_QWORDS];
+static uint64_t g_ds_vmt_o4b_sw[VMT_DS_QWORDS];
+static uint64_t g_ds_vmt_o4b_pr[VMT_DS_QWORDS];
 static uint64_t g_ds_vmt_obj[VMT_DS_QWORDS];
 
 static int g_sel_band = 0; /* R */
@@ -388,6 +407,111 @@ static void set_stream(void *obj, int val)
 static int get_stream_idx(void *obj) { return !get_stream(obj); }
 static void set_stream_idx(void *obj, int val) { set_stream(obj, val == 0); }
 
+/* ---- DJI O4 Race Mode Boost (volatile RAM-only, live hot-switched in dji_media_server) ---- */
+static const char *k_o4b_preset_labels[4] = {
+    "1: Clean (-2.4 ms)",
+    "2: 60 Hz (-4.5 ms)",
+    "2+: 67 Hz (-6 ms)",
+    "3: Brechstange (-9.5 ms)",
+};
+
+static int ds_o4b_preset_size(void *self) { (void)self; return 4; }
+static void *ds_o4b_preset_name(void *self, int idx)
+{
+    (void)self;
+    if (idx < 0 || idx >= 4) idx = 2;
+    return g_ew_str(k_o4b_preset_labels[idx]);
+}
+
+static void load_o4b_conf(o4_boost_conf_t *cfg)
+{
+    o4_boost_conf_default(cfg);
+    int fd = open(PATH_O4B_CONF, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) return;
+    char buf[512];
+    ssize_t n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n <= 0) return;
+    buf[n] = '\0';
+    o4_boost_parse_conf(buf, cfg);
+}
+
+static void save_o4b_conf(int mode, int preset)
+{
+    o4_boost_conf_t cur;
+    load_o4b_conf(&cur);
+    if (mode < O4_BOOST_OFF || mode > O4_BOOST_MAX_MODE) mode = O4_BOOST_OFF;
+    if (preset < O4_BOOST_CLEAN || preset > O4_BOOST_MAX_MODE) preset = O4_BOOST_67HZ;
+
+    (void)mkdir("/data/local/tmp/odji", 0777);
+    (void)unlink(PATH_O4B_DISABLE);
+
+    char out[256];
+    int len = snprintf(out, sizeof(out),
+                       "# OpenN3Display O4 Race Mode Boost v2 (volatile RAM-only test config)\n"
+                       "mode=%d\n"
+                       "preset=%d\n"
+                       "phase_trim_us=%u\n"
+                       "min_sleep_us=%u\n",
+                       mode, preset, cur.phase_trim_us, cur.min_sleep_us);
+    if (len <= 0 || (size_t)len >= sizeof(out)) return;
+
+    const char *tmp = PATH_O4B_CONF ".tmp";
+    (void)unlink(tmp);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0666);
+    if (fd < 0) return;
+    (void)fchmod(fd, 0666);
+    ssize_t wr = write(fd, out, (size_t)len);
+    close(fd);
+    if (wr == (ssize_t)len) {
+        (void)rename(tmp, PATH_O4B_CONF);
+        char logbuf[80];
+        snprintf(logbuf, sizeof(logbuf), "O4 Race Boost menu -> mode=%d preset=%d", mode, preset);
+        mlog(logbuf);
+    }
+}
+
+static int get_o4b_enable(void *obj)
+{
+    (void)obj;
+    o4_boost_conf_t cfg;
+    load_o4b_conf(&cfg);
+    return cfg.mode > O4_BOOST_OFF ? 1 : 0;
+}
+
+static void set_o4b_enable(void *obj, int val)
+{
+    (void)obj;
+    o4_boost_conf_t cfg;
+    load_o4b_conf(&cfg);
+    int preset = (cfg.preset >= O4_BOOST_CLEAN && cfg.preset <= O4_BOOST_MAX_MODE)
+                     ? cfg.preset
+                     : O4_BOOST_67HZ;
+    save_o4b_conf(val ? preset : O4_BOOST_OFF, preset);
+}
+
+static int get_o4b_enable_idx(void *obj) { return !get_o4b_enable(obj); }
+static void set_o4b_enable_idx(void *obj, int val) { set_o4b_enable(obj, val == 0); }
+
+static int get_o4b_preset_idx(void *obj)
+{
+    (void)obj;
+    o4_boost_conf_t cfg;
+    load_o4b_conf(&cfg);
+    int active = (cfg.mode >= O4_BOOST_CLEAN) ? cfg.mode : cfg.preset;
+    if (active < O4_BOOST_CLEAN || active > O4_BOOST_MAX_MODE) active = O4_BOOST_67HZ;
+    return active - 1;
+}
+
+static void set_o4b_preset_idx(void *obj, int idx)
+{
+    (void)obj;
+    if (idx < 0 || idx >= 4) return;
+    int preset = idx + 1;
+    /* Picking a boost preset in the goggles both saves it and activates it live! */
+    save_o4b_conf(preset, preset);
+}
+
 static void *make_ds(uint64_t *dst_vmt, void *fn_size, void *fn_name)
 {
     memcpy(dst_vmt, g_vmt_selds, sizeof(uint64_t) * VMT_DS_QWORDS);
@@ -428,16 +552,78 @@ static const struct {
       (void *)get_status_idx, (void *)set_status_idx },
     { ID_ANALOG_STREAM, "Stream screen", g_ds_vmt_stream, (void *)ds_status_size, (void *)ds_status_name,
       (void *)get_stream_idx, (void *)set_stream_idx },
+    { ID_O4B_SWITCH_TX, "Race Mode Boost", g_ds_vmt_o4b_sw, (void *)ds_status_size, (void *)ds_status_name,
+      (void *)get_o4b_enable_idx, (void *)set_o4b_enable_idx },
+    { ID_O4B_SWITCH_AN, "Race Mode Boost", g_ds_vmt_o4b_sw, (void *)ds_status_size, (void *)ds_status_name,
+      (void *)get_o4b_enable_idx, (void *)set_o4b_enable_idx },
+    { ID_O4B_PRESET_TX, "Race Boost Mode", g_ds_vmt_o4b_pr, (void *)ds_o4b_preset_size, (void *)ds_o4b_preset_name,
+      (void *)get_o4b_preset_idx, (void *)set_o4b_preset_idx },
+    { ID_O4B_PRESET_AN, "Race Boost Mode", g_ds_vmt_o4b_pr, (void *)ds_o4b_preset_size, (void *)ds_o4b_preset_name,
+      (void *)get_o4b_preset_idx, (void *)set_o4b_preset_idx },
 };
+
+static void *insert_item_at(void *menu, const char *title, int id, int32_t ins_idx)
+{
+    void *item = g_add_item2(menu, g_ew_str(title), id);
+    if (!item || !g_arr_set || ins_idx < 0) return item;
+    int32_t n = *(int32_t *)((uint8_t *)menu + 0x60);
+    if (ins_idx >= n - 1 || n > 128) return item;
+    uint8_t *arr = (uint8_t *)menu + 0x38;
+    void *last_wrap = g_arr_at(arr, n - 1);
+    if (!last_wrap) return item;
+    for (int32_t k = n - 1; k > ins_idx; k--) {
+        g_arr_set(arr, k, g_arr_at(arr, k - 1));
+    }
+    g_arr_set(arr, ins_idx, last_wrap);
+    return item;
+}
 
 /* Each SubMenuSelectorMenuItem (ROW_LIST) MUST have a child submenu containing a
  * RadioGroupMenuItem (ROW_OPTIONS) so clicking it renders the selectable options list. */
-static void add_list(void *menu, const char *title, int id)
+static void add_list_at(void *menu, const char *title, int id, int32_t ins_idx)
 {
-    void *item = g_add_item2(menu, g_ew_str(title), id);
+    void *item = insert_item_at(menu, title, id, ins_idx);
     if (!item) return;
     void *page = g_add_submenu(item, g_ew_str(title), g_vmt_level3, g_ew_str(title));
     if (page) g_add_item2(page, g_ew_str(""), id | ID_OPTIONS);
+}
+
+static void add_list(void *menu, const char *title, int id)
+{
+    add_list_at(menu, title, id, -1);
+}
+
+static int menu_has_item(void *menu, int target_id)
+{
+    if (!menu) return 0;
+    int32_t n = *(int32_t *)((uint8_t *)menu + 0x60);
+    for (int32_t j = 0; j < n && j < 128; j++) {
+        void *iw = g_arr_at((uint8_t *)menu + 0x38, j);
+        void *it = iw ? *(void **)((uint8_t *)iw + 0x20) : NULL;
+        if (it && *(int32_t *)((uint8_t *)it + 0x40) == target_id) return 1;
+    }
+    return 0;
+}
+
+static void *find_menu_with_item(void *menu, int target_id, int depth, int32_t *out_idx)
+{
+    if (!menu || depth > 5) return NULL;
+    int32_t n = *(int32_t *)((uint8_t *)menu + 0x60);
+    for (int32_t j = 0; j < n && j < 128; j++) {
+        void *iw = g_arr_at((uint8_t *)menu + 0x38, j);
+        void *it = iw ? *(void **)((uint8_t *)iw + 0x20) : NULL;
+        if (!it) continue;
+        if (*(int32_t *)((uint8_t *)it + 0x40) == target_id) {
+            if (out_idx) *out_idx = j;
+            return menu;
+        }
+        void *sub = *(void **)((uint8_t *)it + 0x30);
+        if (sub) {
+            void *found = find_menu_with_item(sub, target_id, depth + 1, out_idx);
+            if (found) return found;
+        }
+    }
+    return NULL;
 }
 
 /* ---- Hooked Embedded Wizard VMT functions ---- */
@@ -470,19 +656,32 @@ static void hook_define_menu(void *tree)
             }
         }
     }
+    /* 1. Inject "Race Mode Boost" switch + "Race Boost Mode" selector DIRECTLY UNDERNEATH
+     *    DJI's own "Race Mode" switch (enum_id 0x10D) in Transmission (UavZa530 / UavZa5305)! */
+    for (int32_t r = 0; r < n_roots && r < 16; r++) {
+        void *rw = g_arr_at((uint8_t *)tree + 0x20, r);
+        void *root_menu = rw ? *(void **)((uint8_t *)rw + 0x20) : NULL;
+        int32_t race_idx = -1;
+        void *tx_menu = find_menu_with_item(root_menu, ID_DJI_RACE_MODE, 0, &race_idx);
+        if (tx_menu && !menu_has_item(tx_menu, ID_O4B_SWITCH_TX)) {
+            if (g_switch4)
+                insert_item_at(tx_menu, "Race Mode Boost", ID_O4B_SWITCH_TX, race_idx + 1);
+            else
+                add_list_at(tx_menu, "Race Mode Boost", ID_O4B_SWITCH_TX, race_idx + 1);
+            add_list_at(tx_menu, "Race Boost Mode", ID_O4B_PRESET_TX, race_idx + 2);
+            mlog("Injected Race Mode Boost switch + preset directly below DJI Race Mode (0x10D)!");
+            break;
+        }
+    }
+
     if (!settings_menu) {
         mlog("hook_define_menu: settings_menu not found");
         return;
     }
 
     /* Avoid duplicate injection if DefineMenu runs twice */
-    int32_t n_items = *(int32_t *)((uint8_t *)settings_menu + 0x60);
-    for (int32_t j = 0; j < n_items && j < 128; j++) {
-        void *iw = g_arr_at((uint8_t *)settings_menu + 0x38, j);
-        void *it = iw ? *(void **)((uint8_t *)iw + 0x20) : NULL;
-        if (it && *(int32_t *)((uint8_t *)it + 0x40) == ID_ANALOG_MENU) {
-            return;
-        }
+    if (menu_has_item(settings_menu, ID_ANALOG_MENU)) {
+        return;
     }
 
     void *item_analog = g_add_item2(settings_menu, g_ew_str("Analog"), ID_ANALOG_MENU);
@@ -508,7 +707,16 @@ static void hook_define_menu(void *tree)
     else
         add_list(sub_analog, "Stream screen", ID_ANALOG_STREAM);
     if (g_action4) g_add_item2(sub_analog, g_ew_str("Test picture"), ID_ANALOG_TEST);
-    mlog("Appended native Settings > Analog menu with RadioGroup submenus!");
+
+    /* Mirror O4 Race Mode Boost inside Settings > Analog so it is also accessible
+     * before powering on the O4 Air Unit (when UavInvalidUavMenuTree is active). */
+    if (g_label4) g_add_item2(sub_analog, g_ew_str("DJI O4 Digital"), ID_O4B_LABEL);
+    if (g_switch4)
+        g_add_item2(sub_analog, g_ew_str("Race Mode Boost"), ID_O4B_SWITCH_AN);
+    else
+        add_list(sub_analog, "Race Mode Boost", ID_O4B_SWITCH_AN);
+    add_list(sub_analog, "Race Boost Mode", ID_O4B_PRESET_AN);
+    mlog("Appended native Settings > Analog menu with O4 Race Mode Boost!");
 }
 
 static void *hook_menu_item_data(void *coll, int id)
@@ -526,6 +734,14 @@ static void *hook_menu_item_data(void *coll, int id)
     if (id == ID_ANALOG_STATUS && g_switch4) {
         ew_ref_t ref = { make_obj(), (void *)get_status, (void *)set_status };
         return g_switch4(coll, g_ew_str("Status line"), ROW_SWITCH, &ref, NULL, NULL);
+    }
+    if (id == ID_O4B_LABEL && g_label4) {
+        ew_ref_t ref = { make_obj(), (void *)get_no_text, NULL };
+        return g_label4(coll, g_ew_str("DJI O4 Digital"), ROW_LABEL, &ref, NULL, NULL);
+    }
+    if ((id == ID_O4B_SWITCH_TX || id == ID_O4B_SWITCH_AN) && g_switch4) {
+        ew_ref_t ref = { make_obj(), (void *)get_o4b_enable, (void *)set_o4b_enable };
+        return g_switch4(coll, g_ew_str("Race Mode Boost"), ROW_SWITCH, &ref, NULL, NULL);
     }
     if (id == ID_ANALOG_STREAM && g_switch4) {
         ew_ref_t ref = { make_obj(), (void *)get_stream, (void *)set_stream };
@@ -637,6 +853,7 @@ static void mod_n3_menu_init(void)
     g_ew_new_obj  = (fn_ew_new_obj_t)dlsym(RTLD_DEFAULT, "EwNewObjectIndirect");
     g_ew_str      = (fn_ew_str_ansi_t)dlsym(RTLD_DEFAULT, "EwNewStringAnsi");
     g_arr_at      = (fn_arr_at_t)dlsym(RTLD_DEFAULT, "MxContainerDynamicArray_At");
+    g_arr_set     = (fn_arr_set_t)dlsym(RTLD_DEFAULT, "MxContainerDynamicArray__Set");
     g_add_item2   = (fn_add_item2_t)dlsym(RTLD_DEFAULT, "MxMenuDefinitionMenu_AddItem2");
     g_add_submenu = (fn_add_submenu_t)dlsym(RTLD_DEFAULT, "MxMenuDefinitionMenuItem_AddSubMenu");
     g_submenu3    = (fn_submenu3_t)dlsym(RTLD_DEFAULT, "MxMenuDefinitionItemCollection_SubMenu3");

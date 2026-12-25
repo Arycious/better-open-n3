@@ -31,6 +31,7 @@ from .flow import Live, Model, Strip, app_update_notice, device_rows, last_line,
 from .gpu_probe import detect_best_encoder
 from .hotkey import GlobalHotkey
 from .install import MIN_BATTERY, Goggles, Installer, Outcome, steps
+from .o4_race_boost import apply_o4_boost_mode, read_o4_boost_status
 from .integra import (
     apply_integra_analog_latency_patch,
     detect_integra,
@@ -210,13 +211,20 @@ class OpenN3DisplayApp(tk.Tk):
             on_log=self._log,
         )
         self._stream = StreamPage(self._holder, t, self._act, self._change_settings, self.cfg, monitor_count())
+        self._device = DevicePage(
+            self._holder,
+            t,
+            self._act,
+            on_o4_boost_apply=self._on_o4_boost_apply,
+            on_o4_boost_status=self._on_o4_boost_status,
+        )
         self._logs = LogsPage(self._holder, t, self._act, self._on_read_goggles_logs)
         self._pages: dict[str, Page] = {
             "Analog": self._analog,
             "OSD": self._osd,
             "Integra": self._integra,
             "Stream": self._stream,
-            "Device": DevicePage(self._holder, t, self._act),
+            "Device": self._device,
             "Logs": self._logs,
         }
 
@@ -1350,6 +1358,42 @@ class OpenN3DisplayApp(tk.Tk):
             self._safe_after(0, lambda: self._osd.set_sync_feedback(msg))
 
         self._run_serialized_device_op("OSD-SYNC", work, refresh_after=False)
+
+    def _on_o4_boost_status(self) -> None:
+        """Read-only probe of live O4 Race Boost status & active panel Hz."""
+        def work() -> None:
+            dev = DeviceController(self.cfg, on_log=self._log)
+            if self.cfg.auto_enable_adb:
+                ok_adb, msg_adb = dev.enable_adb_session()
+                if not ok_adb:
+                    self._safe_after(0, lambda: self._device.set_o4_boost_feedback(f"ADB Fehler: {msg_adb}", ok=False))
+                    return
+            st = read_o4_boost_status(dev)
+            self._log(f"O4 Race Boost Status: {st.summary_line}")
+            self._safe_after(
+                0,
+                lambda: self._device.set_o4_boost_feedback(st.summary_line, ok=st.connected, status=st),
+            )
+
+        self._tasks.submit_background("o4-boost-status", work)
+
+    def _on_o4_boost_apply(self, mode_key: str) -> None:
+        """Apply or restore the volatile RAM-only O4 Race Boost test switch on Goggles N3."""
+        def work() -> None:
+            dev = DeviceController(self.cfg, on_log=self._log)
+            if self.cfg.auto_enable_adb:
+                ok_adb, msg_adb = dev.enable_adb_session()
+                if not ok_adb:
+                    self._safe_after(0, lambda: self._device.set_o4_boost_feedback(f"ADB Fehler: {msg_adb}", ok=False))
+                    return
+            ok, msg, st = apply_o4_boost_mode(dev, mode_key, on_log=self._log)
+            self._log(f"O4 Race Boost [{mode_key}]: {msg}")
+            self._safe_after(
+                0,
+                lambda: self._device.set_o4_boost_feedback(msg, ok=ok, status=st if ok else None),
+            )
+
+        self._run_serialized_device_op("O4-BOOST", work, refresh_after=False)
 
     def _on_integra_scan(self) -> None:
         """Read-only ADB probe for a connected DJI Goggles Integra / Goggles 2 (HaloOS)."""

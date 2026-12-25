@@ -466,6 +466,8 @@ static void n3_dji_tap_poll_want(int allow_tap)
     __atomic_store_n(&dji_tap_want, want, __ATOMIC_RELEASE);
 }
 
+#include "n3_o4_race_boost.h"
+
 static void *n3_dji_tap_media_loop(void *unused)
 {
     (void)unused;
@@ -488,8 +490,11 @@ static void *n3_dji_tap_media_loop(void *unused)
         }
         int analog_on = (access("/data/local/tmp/odji/analog-on", F_OK) == 0);
         n3_dji_tap_poll_want(!analog_on);
-        /* True low-power sleep: 1 Hz when idle, 3 Hz while streaming */
-        usleep(__atomic_load_n(&dji_tap_want, __ATOMIC_RELAXED) ? 330000 : 1000000);
+        n3_o4b_bg_poll();
+        /* True low-power sleep: 1 Hz when idle, 4 Hz when streaming or O4 Race Boost active */
+        int fast_poll = __atomic_load_n(&dji_tap_want, __ATOMIC_RELAXED) ||
+                        __atomic_load_n(&g_o4b_mode_fast, __ATOMIC_RELAXED) > 0;
+        usleep(fast_poll ? 250000 : 1000000);
     }
     return NULL;
 }
@@ -502,6 +507,7 @@ static void n3_dji_tap_start_media_mode(void)
     if (strcmp(model, "e3t_zv300") || strcmp(fw, "01.00.09.00"))
         return;
     __atomic_store_n(&dji_tap_role, 2, __ATOMIC_RELEASE);
+    n3_o4b_init_media();
     pthread_t thr;
     if (pthread_create(&thr, NULL, n3_dji_tap_media_loop, NULL) == 0)
         pthread_detach(thr);
@@ -531,7 +537,10 @@ int duss_hal_display_push_frame(void *h, int8_t plane, void *desc)
         }
     }
 
-    int rc = next(h, plane, desc);
+    int rc = 0;
+    if (!n3_o4b_try_push_frame(next, h, plane, desc, &rc)) {
+        rc = next(h, plane, desc);
+    }
 
     /* Fast path: single relaxed load — 0.00 ms overhead when no phone is watching */
     if (!__atomic_load_n(&dji_tap_want, __ATOMIC_RELAXED) || rc != 0 || !desc)

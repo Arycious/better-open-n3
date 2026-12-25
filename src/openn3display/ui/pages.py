@@ -10,6 +10,7 @@ from .. import flow
 from ..analog import FPV_BANDS, channel_freq_mhz
 from ..config import StreamConfig
 from ..flow import Model, Offer, Side, Strip
+from ..o4_race_boost import O4_BOOST_BY_KEY, O4_BOOST_MODES, O4BoostStatus
 from .taskcard import RowList, TaskCard, bullet
 from .theme import AMBER, BG, BLUE, CARD, FG, OK, SOFT, SUB, TONES, Theme, blend
 from .widgets import Box, Button, Choice, Goggles, Scroller, Select, Switch, Text, frame, small_button
@@ -465,8 +466,20 @@ class StreamPage(Page):
 class DevicePage(Page):
     name = "Device"
 
-    def __init__(self, parent: tk.Misc, theme: Theme, act: Act) -> None:
+    def __init__(
+        self,
+        parent: tk.Misc,
+        theme: Theme,
+        act: Act,
+        *,
+        on_o4_boost_apply: Callable[[str], None] | None = None,
+        on_o4_boost_status: Callable[[], None] | None = None,
+    ) -> None:
         super().__init__(parent, theme, act)
+        self._on_o4_boost_apply = on_o4_boost_apply
+        self._on_o4_boost_status = on_o4_boost_status
+        self._o4_mode = "off"
+
         self.card, inner = self._panel(22)
         top = frame(inner)
         top.pack(fill="x", pady=(0, theme.px(16)))
@@ -475,7 +488,86 @@ class DevicePage(Page):
         Text(top, "Device", theme.title).pack(side="left")
         self.rows = RowList(inner, theme, act)
         self.rows.pack(fill="x")
+
+        # ---- O4 Race Mode Boost (Test Switch, RAM-only) ----
+        px = theme.px
+        self.o4_card, o4_in = self._panel(18)
+        o4_top = frame(o4_in)
+        o4_top.pack(fill="x")
+        o4_words = frame(o4_top)
+        o4_words.pack(side="left", fill="x", expand=True)
+        Text(o4_words, "O4 Race Mode Boost (Test-Schalter)", theme.bold).pack(anchor="w")
+        Text(
+            o4_words,
+            "100 % RAM-only (/data/local/tmp) — kein /system- oder /vendor-Eingriff, nach Brillen-Neustart automatisch Stock.",
+            theme.small,
+            fg=OK,
+            wrap=True,
+        ).pack(anchor="w", fill="x", pady=(px(2), 0))
+        self.o4_check_btn = small_button(o4_top, theme, "Live-Status", self._o4_status_clicked)
+        self.o4_check_btn.pack(side="right", padx=(px(10), 0))
+
+        self.o4_choice = Choice(
+            o4_in,
+            theme,
+            [(m.key, m.chip_label, m.chip_detail) for m in O4_BOOST_MODES],
+            self._o4_pick_mode,
+            height=54,
+        )
+        self.o4_choice.pack(fill="x", pady=(px(12), px(6)))
+        self.o4_choice.choose("off")
+
+        self._o4_desc = Text(o4_in, O4_BOOST_BY_KEY["off"].summary, theme.small, fg=SUB, wrap=True)
+        self._o4_desc.pack(anchor="w", fill="x", pady=(px(2), px(10)))
+
+        o4_btns = frame(o4_in)
+        o4_btns.pack(fill="x")
+        self.o4_apply_btn = Button(o4_btns, theme, "Modus anwenden", self._o4_apply_clicked)
+        self.o4_apply_btn.pack(side="left", padx=(0, px(10)))
+        self.o4_stock_btn = small_button(o4_btns, theme, "Sofort zurück auf Stock", self._o4_restore_clicked)
+        self.o4_stock_btn.pack(side="left")
+
+        self._o4_status_lbl = Text(
+            o4_in,
+            "Status: Noch nicht abgefragt (Brille per USB anschließen & 'Live-Status' oder Modus wählen).",
+            theme.small,
+            fg=SUB,
+            wrap=True,
+        )
+        self._o4_status_lbl.pack(anchor="w", fill="x", pady=(px(10), 0))
+
         self.uninstall = StripCard(self.home.body, theme, act)
+
+    def _o4_pick_mode(self, key: str) -> None:
+        self._o4_mode = key
+        info = O4_BOOST_BY_KEY.get(key)
+        if info:
+            self._o4_desc.configure(text=info.summary)
+
+    def _o4_apply_clicked(self) -> None:
+        if self._on_o4_boost_apply:
+            self._o4_status_lbl.configure(text=f"Wende Modus '{self._o4_mode}' an...", fg=SUB)
+            self._on_o4_boost_apply(self._o4_mode)
+
+    def _o4_restore_clicked(self) -> None:
+        self._o4_mode = "off"
+        self.o4_choice.choose("off")
+        self._o4_pick_mode("off")
+        if self._on_o4_boost_apply:
+            self._o4_status_lbl.configure(text="Stelle Stock DJI dji_media_server wieder her...", fg=SUB)
+            self._on_o4_boost_apply("off")
+
+    def _o4_status_clicked(self) -> None:
+        if self._on_o4_boost_status:
+            self._o4_status_lbl.configure(text="Lese Live-Status von der Brille...", fg=SUB)
+            self._on_o4_boost_status()
+
+    def set_o4_boost_feedback(self, text: str, *, ok: bool = True, status: O4BoostStatus | None = None) -> None:
+        self._o4_status_lbl.configure(text=text, fg=OK if ok else AMBER)
+        if status is not None and status.connected:
+            self._o4_mode = status.mode_key
+            self.o4_choice.choose(status.mode_key)
+            self._o4_pick_mode(status.mode_key)
 
     def show(self, m: Model, cfg: StreamConfig) -> None:
         if not self._present(m, flow.device_view(m)):
@@ -483,8 +575,16 @@ class DevicePage(Page):
         self.check.update_button(text="Checking" if m.connect == "read" else "Check again",
                                  enabled=flow.allowed(m, "refresh"))
         self.rows.show(flow.device_rows(m), lambda a: flow.allowed(m, a))
+        free = not m.working
+        self.o4_choice.choose(self._o4_mode, enabled=free)
+        self.o4_apply_btn.update_button(enabled=free)
+        self.o4_stock_btn.update_button(enabled=free)
+        self.o4_check_btn.update_button(enabled=free)
         self.uninstall.show(UNINSTALL, m)
-        stack([(self.card, True), (self.uninstall, m.goggles is not None)], self.theme.px(GAP))
+        stack(
+            [(self.card, True), (self.o4_card, True), (self.uninstall, m.goggles is not None)],
+            self.theme.px(GAP),
+        )
 
 
 UNINSTALL = Strip("Uninstall everything", "Puts the goggles back to stock.", (("Uninstall", "uninstall"),))
