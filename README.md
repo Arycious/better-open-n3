@@ -18,7 +18,7 @@
 
 ---
 
-**Better Open N3** is an open-source, upstream-compatible enhancement fork of **[nitinbngowda/OpenN3Display](https://github.com/nitinbngowda/OpenN3Display)** (currently synced with **`v0.6.3`**) for **DJI Goggles N3**.
+**BrightDJI** *(formerly Better Open N3)* is an open-source, upstream-compatible multi-goggles enhancement suite built on **[nitinbngowda/OpenN3Display](https://github.com/nitinbngowda/OpenN3Display)** (synced with **`v0.6.3`**) for **DJI Goggles N3**, **DJI Goggles Integra / Goggles 2 (HaloOS)**, and upcoming **DJI FPV Goggles V2 / Goggles 3** integration.
 
 It keeps **100 % of upstream OpenN3Display** (including the `v0.6.3` 40–50 ms Analog FPV pipeline, MRC4/DC noise fixes, sync holdover, 1080p60 MP4 replay, tile menu, and 25–30 ms PC simulator streaming) and adds **Zero-Flip CRT Front-Buffer Analog Racing (`LOW_LATENCY_CRT`)**, **Goggles-to-Phone / Wi-Fi Live Streaming (for BOTH DJI O4 Digital & 5.8 GHz Analog)**, a **full Custom OSD Studio** with **30 compiled FPV fonts**, **33 custom reticles**, **per-cell battery readout**, and **5 Analog Boost profiles**.
 
@@ -186,7 +186,7 @@ Tested live on **D-Link DWR-932 (150 Mbps Mobile Wi-Fi Hotspot)** + **iPhone 16 
 
 ### Option 2: Direct USB-C to Any Android 8–15 Phone (Zero-Tap Plug & Play)
 
-1. Install **`OpenN3Field-Android.apk`** (from [Releases](https://github.com/Arycious/better-open-n3/releases) or build via [`mobile-motorola/build_apk.ps1`](mobile-motorola/build_apk.ps1)).
+1. Install **`OpenN3Field-Android.apk`** (from [Releases](https://github.com/Arycious/BrightDJI/releases) or build via [`mobile-motorola/build_apk.ps1`](mobile-motorola/build_apk.ps1)).
 2. Plug your Goggles N3 straight into your Android phone via USB-C and approve the one-time USB prompt — **no USB Tethering needed!**
 3. The app streams live over **480 Mbps USB-AOA** with `< 15 ms` latency and **Fullscreen / 90° Rotate** controls.
 4. **Bonus iPhone Relay:** Turn on your Android phone's Wi-Fi Hotspot and open the address shown in the blue bar (`http://192.168.43.1:8080`) on any iPhone in Safari.
@@ -256,12 +256,12 @@ If you start from a brand-new clone of `nitinbngowda/OpenN3Display` and want to 
 git clone https://github.com/nitinbngowda/OpenN3Display.git
 cd OpenN3Display
 
-# 2. Add Better Open N3 as a second remote and pull in the modular files + mini-patch
-git remote add better https://github.com/Arycious/better-open-n3.git
-git fetch better
+# 2. Add BrightDJI as a second remote and pull in the modular files + mini-patch
+git remote add bright https://github.com/Arycious/BrightDJI.git
+git fetch bright
 
-# Option A (cleanest): merge better/main directly
-git merge better/main
+# Option A (cleanest): merge bright/main directly
+git merge bright/main
 
 # Option B (patch-only): apply the exported mini-patch
 git apply --3way patches/better-open-n3-mini.patch
@@ -285,7 +285,7 @@ python -m pytest -q tests/test_custom_osd_and_field_stream.py tests/test_goggles
 ```
 
 > [!TIP]
-> **Für Nutzer der fertigen `.exe`:** Du musst gar nichts selbst kompilieren! Lade einfach die neueste `OpenN3Display.exe` (und optional `OpenN3Field-Android.apk`) aus den **[Releases](https://github.com/Arycious/better-open-n3/releases)** herunter, verbinde deine Goggles N3 und klicke im **Analog**-Tab auf **Update now** — deine Kanäle, Aufnahmen, dein Custom-OSD und dein Font bleiben komplett erhalten.
+> **Für Nutzer der fertigen `.exe`:** Du musst gar nichts selbst kompilieren! Lade einfach die neueste `OpenN3Display.exe` (und optional `OpenN3Field-Android.apk`) aus den **[Releases](https://github.com/Arycious/BrightDJI/releases)** herunter, verbinde deine Goggles N3 und klicke im **Analog**-Tab auf **Update now** — deine Kanäle, Aufnahmen, dein Custom-OSD und dein Font bleiben komplett erhalten.
 
 ---
 
@@ -303,7 +303,7 @@ python -m pytest -q tests/test_custom_osd_and_field_stream.py tests/test_goggles
 
 ### Step 1 — Download & Connect on Windows PC
 
-1. Open **[Releases](https://github.com/Arycious/better-open-n3/releases)** and download:
+1. Open **[Releases](https://github.com/Arycious/BrightDJI/releases)** and download:
    - **`OpenN3Display.exe`** (Windows 10/11 x64 — includes all ARM64 goggles binaries, 30 compiled fonts & 33 reticles)
    - **`OpenN3Field-Android.apk`** *(only needed if you want direct USB-C Android streaming without a D-Link hotspot)*
 2. Power on your **DJI Goggles N3**, connect them to your Windows PC via USB-C, and launch **`OpenN3Display.exe`**.
@@ -410,8 +410,8 @@ Wie hoch ist die **gesamte Glass-to-Glass-Latenz** (von der echten Bewegung vor 
 ### From source (Developers)
 
 ```powershell
-git clone https://github.com/Arycious/better-open-n3.git
-cd better-open-n3
+git clone https://github.com/Arycious/BrightDJI.git
+cd BrightDJI
 python -m pip install -r requirements.txt
 python -m pip install -e .
 python -m openn3display
